@@ -1,0 +1,37 @@
+# One image for every role: setup (migrations and seed), api (web SSR + API), and worker.
+# Build arg NPM_REGISTRY switches the npm registry (e.g. https://registry.npmmirror.com in mainland China).
+ARG NODE_IMAGE=node:24-trixie-slim
+FROM ${NODE_IMAGE} AS base
+WORKDIR /app
+ARG APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
+# pg_dump for the optional database backups (Debian's client matches the PostgreSQL 17 server in compose).
+RUN if [ -n "$APT_MIRROR" ]; then \
+      for f in /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list; do \
+        [ -f "$f" ] && sed -i "s|deb.debian.org|$APT_MIRROR|g" "$f" || true; \
+      done; \
+    fi \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends postgresql-client ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+FROM base AS build
+ARG NPM_REGISTRY=https://registry.npmmirror.com
+COPY package.json package-lock.json ./
+COPY apps/api/package.json apps/api/
+COPY apps/web/package.json apps/web/
+COPY apps/worker/package.json apps/worker/
+COPY packages/backend/package.json packages/backend/
+COPY packages/contracts/package.json packages/contracts/
+COPY industry/package.json industry/
+COPY site/package.json site/
+RUN npm ci --no-audit --no-fund ${NPM_REGISTRY:+--registry=$NPM_REGISTRY}
+COPY . .
+RUN npm run build -w @aihot/web && npm prune --omit=dev --no-audit --no-fund
+
+FROM base
+ENV NODE_ENV=production
+COPY --from=build --chown=node:node /app /app
+RUN mkdir -p /data && chown node:node /data
+USER node
+EXPOSE 3000
+CMD ["node", "apps/api/src/main.ts"]

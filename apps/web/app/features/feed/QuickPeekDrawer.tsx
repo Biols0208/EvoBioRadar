@@ -1,0 +1,414 @@
+// Desktop/mobile slide-over drawer for fast paper preview, insights generation, feedback, and quick note.
+import { useEffect, useState } from "react";
+import { shortAddresses } from "@aihot/contracts/addresses";
+import type { FeedItemSummary } from "@aihot/contracts/site";
+import type { FeedbackLabel, ItemIntelligenceResponse, ResearchInsights } from "../../../../../modules/evobio/shared/types";
+import { Link } from "../../lib/link";
+import { getStarred, markRead, toggleStar } from "../../lib/local-state";
+import { patchCachedFeedbackLabel, useScholarlyBadge } from "../../lib/scholarly-badges";
+import { InsightLogicChain } from "../../../../../modules/evobio/web/ItemIntelligencePanel";
+import { ScoreLabel } from "../../components/ui/Score";
+import { StarButton } from "./parts";
+
+const CORE_INSIGHT_FIELDS: Array<{ key: keyof ResearchInsights; label: string }> = [
+  { key: "coreQuestion", label: "核心科学问题" },
+  { key: "innovation", label: "创新之处" },
+  { key: "evidenceBoundary", label: "证据边界" },
+  { key: "methodTransfer", label: "方法迁移" },
+];
+
+const EXTRA_INSIGHT_FIELDS: Array<{ key: keyof ResearchInsights; label: string }> = [
+  { key: "theoryBackground", label: "理论背景" },
+  { key: "keyHypothesis", label: "关键假设" },
+  { key: "studyDesign", label: "研究设计" },
+  { key: "coreFindings", label: "核心发现" },
+  { key: "limitations", label: "潜在局限" },
+  { key: "openQuestions", label: "后续问题" },
+];
+
+export function QuickPeekDrawer({
+  item,
+  onClose,
+  onPrev,
+  onNext,
+  hasPrev,
+  hasNext,
+  onArchived,
+}: {
+  item: FeedItemSummary | null;
+  onClose: () => void;
+  onPrev?: () => void;
+  onNext?: () => void;
+  hasPrev?: boolean;
+  hasNext?: boolean;
+  onArchived?: (item: FeedItemSummary, label: "neutral" | "noise") => void;
+}) {
+  const badge = useScholarlyBadge(item?.id ?? "");
+  const [detail, setDetail] = useState<ItemIntelligenceResponse | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [insights, setInsights] = useState<ResearchInsights | null>(null);
+  const [showAllFields, setShowAllFields] = useState(false);
+  const [genBusy, setGenBusy] = useState(false);
+  const [genMsg, setGenMsg] = useState<string | null>(null);
+  const [fb, setFb] = useState<FeedbackLabel | null>(null);
+  const [noteDraft, setNoteDraft] = useState("");
+  const [noteMsg, setNoteMsg] = useState<string | null>(null);
+  const [noteBusy, setNoteBusy] = useState(false);
+
+  useEffect(() => {
+    if (!item) return;
+    const ctrl = new AbortController();
+    setLoading(true);
+    setDetail(null);
+    setInsights(null);
+    setShowAllFields(false);
+    setGenMsg(null);
+    setNoteMsg(null);
+    setNoteDraft("");
+    setFb(null);
+
+    void fetch(`/api/site/evobio/items/${encodeURIComponent(item.id)}`, { signal: ctrl.signal })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const json = (await res.json()) as ItemIntelligenceResponse;
+        if (ctrl.signal.aborted) return;
+        setDetail(json);
+        setInsights(json.insights ?? null);
+        if (json.feedback?.label) {
+          setFb(json.feedback.label);
+        } else if (badge?.feedbackLabel) {
+          setFb(badge.feedbackLabel);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!ctrl.signal.aborted) setLoading(false);
+      });
+
+    return () => ctrl.abort();
+  }, [item?.id]);
+
+  useEffect(() => {
+    if (!item) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [item]);
+
+  if (!item) return null;
+
+  const sendFb = async (label: FeedbackLabel) => {
+    setFb(label);
+    patchCachedFeedbackLabel(item.id, label);
+    markRead(item.id);
+    if (label === "must_read" && !getStarred().some((s) => s.id === item.id)) {
+      toggleStar({
+        id: item.id,
+        title: item.title,
+        summary: item.summary ?? null,
+        sourceName: item.source.name,
+        publishedAt: item.publishedAt ?? item.timelineAt ?? null,
+        score: item.score ?? null,
+        aiSelected: item.selected === true,
+      });
+    }
+    if (label === "neutral" || label === "noise") onArchived?.(item, label);
+    try {
+      await fetch("/api/site/evobio/feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ articleId: item.id, label }),
+      });
+    } catch {
+      // Ignore transient error.
+    }
+  };
+
+  const generateInsights = async () => {
+    setGenBusy(true);
+    setGenMsg(null);
+    try {
+      const res = await fetch(`/api/site/evobio/items/${encodeURIComponent(item.id)}/insights`, { method: "POST" });
+      const json = (await res.json()) as { ok: boolean; insights?: ResearchInsights; error?: string };
+      if (!res.ok || !json.ok || !json.insights) {
+        setGenMsg(json.error ?? `生成失败（HTTP ${res.status}）`);
+        return;
+      }
+      setInsights(json.insights);
+      setGenMsg("已按需生成 10 字段拆解。");
+    } catch {
+      setGenMsg("网络异常，请稍后重试。");
+    } finally {
+      setGenBusy(false);
+    }
+  };
+
+  const saveQuickNote = async () => {
+    const trimmed = noteDraft.trim();
+    if (!trimmed) return;
+    setNoteBusy(true);
+    setNoteMsg(null);
+    try {
+      if (!getStarred().some((s) => s.id === item.id)) {
+        toggleStar({
+          id: item.id,
+          title: item.title,
+          summary: item.summary ?? null,
+          sourceName: item.source.name,
+          publishedAt: item.publishedAt ?? item.timelineAt ?? null,
+          score: item.score ?? null,
+          aiSelected: item.selected === true,
+        });
+      }
+      const res = await fetch(`/api/site/evobio/bookmarks/${encodeURIComponent(item.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ note: trimmed }),
+      });
+      if (res.ok) {
+        setNoteMsg("已收藏并保存批注");
+        setNoteDraft("");
+      } else {
+        setNoteMsg(`保存失败（HTTP ${res.status}）`);
+      }
+    } catch {
+      setNoteMsg("网络异常");
+    } finally {
+      setNoteBusy(false);
+    }
+  };
+
+  const doi = detail?.metadata?.doi ?? badge?.doi ?? null;
+  const journal = detail?.metadata?.journal ?? badge?.journal ?? null;
+  const isPreprint = detail?.metadata?.isPreprint ?? badge?.isPreprint ?? false;
+  const repoUrl = detail?.software.find((s) => s.repo || s.homepage)?.repo ?? detail?.software.find((s) => s.homepage)?.homepage ?? null;
+  const dateText = (item.publishedAt ?? item.timelineAt)?.slice(0, 10) ?? null;
+
+  return (
+    <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label="论文快速预览">
+      <div className="fixed inset-0 bg-black/35 backdrop-blur-[1px]" onClick={onClose} />
+      <aside className="relative z-10 flex h-full w-full max-w-[540px] flex-col border-l border-line bg-surface shadow-2xl">
+        <header className="flex items-center justify-between gap-2 border-b border-line-soft px-4 py-2.5 text-ui-caption">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={!hasPrev}
+              onClick={onPrev}
+              className="rounded-md border border-line px-2 py-1 text-ink-2 hover:border-accent hover:text-accent disabled:opacity-40"
+              title="上一篇 (k)"
+            >
+              ↑ k
+            </button>
+            <button
+              type="button"
+              disabled={!hasNext}
+              onClick={onNext}
+              className="rounded-md border border-line px-2 py-1 text-ink-2 hover:border-accent hover:text-accent disabled:opacity-40"
+              title="下一篇 (j)"
+            >
+              ↓ j
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <Link
+              to={`/items/${item.id}`}
+              onClick={onClose}
+              className="rounded-md border border-line bg-bg px-2.5 py-1 font-medium text-ink-2 hover:border-accent hover:text-accent"
+            >
+              完整详情 →
+            </Link>
+            <StarButton item={item} className="size-8" />
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-md px-2 py-1 text-ui-body text-ink-3 hover:bg-bg-sunk hover:text-ink"
+              aria-label="关闭预览"
+            >
+              ×
+            </button>
+          </div>
+        </header>
+
+        <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-1.5 text-ui-caption text-ink-3">
+              <span className="font-medium text-ink-2">{journal || item.source.name}</span>
+              {dateText && (
+                <span className="num text-ink-4">· {dateText}</span>
+              )}
+              {isPreprint && (
+                <span className="rounded-full border border-amber-400/40 bg-amber-500/10 px-2 py-0.5 text-amber-700 dark:text-amber-300">
+                  预印本
+                </span>
+              )}
+              {detail?.metadata?.versionStatus === "preprint_and_published" && (
+                <span className="rounded-full border border-emerald-400/40 bg-emerald-500/10 px-2 py-0.5 text-emerald-700 dark:text-emerald-300">
+                  已正式发表
+                </span>
+              )}
+            </div>
+            <h2 className="text-ui-heading-sm font-semibold leading-[1.45] text-ink">
+              {item.title}
+            </h2>
+            {badge?.originalTitle && (
+              <p className="text-ui-caption leading-snug text-ink-4">{badge.originalTitle}</p>
+            )}
+            <div className="flex flex-wrap items-center gap-2 text-ui-caption">
+              <ScoreLabel score={item.score} compact />
+              {badge?.relevanceScore !== null && badge?.relevanceScore !== undefined && (
+                <span className={`num rounded-full px-2 py-0.5 ${badge.relevanceScore >= 70 ? "bg-accent/15 font-medium text-accent" : "border border-line-soft bg-bg-sunk/60 text-ink-3"}`}>
+                  相关 {badge.relevanceScore}
+                </span>
+              )}
+              {doi && (
+                <a
+                  href={`https://doi.org/${doi}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mono rounded-full border border-line-soft bg-bg-sunk/60 px-2 py-0.5 text-ink-2 hover:border-accent hover:text-accent"
+                >
+                  DOI: {doi}
+                </a>
+              )}
+              {repoUrl && (
+                <a
+                  href={repoUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mono rounded-full border border-line-soft bg-bg-sunk/60 px-2 py-0.5 text-ink-2 hover:border-accent hover:text-accent"
+                >
+                  &lt;/&gt; 代码仓库
+                </a>
+              )}
+            </div>
+          </div>
+
+          {item.summary && (
+            <div className="space-y-1.5 rounded-xl bg-bg-sunk/60 p-3.5 text-ui-body-sm leading-[1.75] text-ink-2">
+              <div className="text-ui-caption font-semibold text-ink-3">中文摘要</div>
+              <p>{shortAddresses(item.summary)}</p>
+            </div>
+          )}
+
+          {item.reason && (
+            <p className="rounded-lg border border-line-soft bg-bg px-3 py-2 text-ui-caption-lg leading-relaxed text-note">
+              推荐理由：{item.reason}
+            </p>
+          )}
+
+          <section className="space-y-2.5 rounded-xl border border-line p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-ui-caption-lg font-semibold text-ink">10 字段创新思路拆解</h3>
+              {insights && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllFields((v) => !v)}
+                  className="text-ui-caption text-accent hover:underline"
+                >
+                  {showAllFields ? "收起其余 6 项" : "展开全部 10 项"}
+                </button>
+              )}
+            </div>
+
+            {loading ? (
+              <p className="text-ui-caption text-ink-4">正在读取文献情报...</p>
+            ) : insights ? (
+              <div className="space-y-2 text-ui-caption-lg">
+                {insights.abstractOnly && (
+                  <p className="rounded bg-amber-500/10 px-2 py-1 text-ui-caption text-amber-700 dark:text-amber-300">
+                    基于摘要/短文生成，实验细节与局限需结合原文核对。
+                  </p>
+                )}
+                <InsightLogicChain insights={insights} compact onSelectStep={() => setShowAllFields(true)} />
+                {CORE_INSIGHT_FIELDS.map(({ key, label }) => {
+                  const val = insights[key];
+                  if (typeof val !== "string" || !val.trim()) return null;
+                  return (
+                    <div key={key} className="rounded-lg bg-bg-sunk/60 p-2.5">
+                      <div className="text-ui-caption font-semibold text-ink-3">{label}</div>
+                      <p className="mt-0.5 leading-relaxed text-ink-2">{val}</p>
+                    </div>
+                  );
+                })}
+                {showAllFields &&
+                  EXTRA_INSIGHT_FIELDS.map(({ key, label }) => {
+                    const val = insights[key];
+                    if (typeof val !== "string" || !val.trim()) return null;
+                    return (
+                      <div key={key} className="rounded-lg border border-line-soft p-2.5">
+                        <div className="text-ui-caption font-semibold text-ink-3">{label}</div>
+                        <p className="mt-0.5 leading-relaxed text-ink-2">{val}</p>
+                      </div>
+                    );
+                  })}
+              </div>
+            ) : (
+              <div className="space-y-2 text-ui-caption">
+                <p className="text-ink-3">尚未生成拆解。点击下方按钮按需消耗 1 次 LLM 调用生成（若遇历史卡住收据会自动释放并重试）。</p>
+                <button
+                  type="button"
+                  disabled={genBusy}
+                  onClick={() => void generateInsights()}
+                  className="rounded-lg bg-accent px-3 py-1.5 font-medium text-white hover:opacity-90 disabled:opacity-50"
+                >
+                  {genBusy ? "生成中..." : "手动生成 10 字段拆解"}
+                </button>
+                {genMsg && <p className="text-ink-2">{genMsg}</p>}
+              </div>
+            )}
+          </section>
+        </div>
+
+        <footer className="space-y-2 border-t border-line-soft bg-bg px-4 py-3 text-ui-caption">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {([
+              { key: "must_read", label: "必读", activeCls: "bg-rose-500/20 text-rose-700 dark:text-rose-300", hoverCls: "hover:border-rose-400" },
+              { key: "useful", label: "有用", activeCls: "bg-emerald-500/20 text-emerald-700 dark:text-emerald-300", hoverCls: "hover:border-emerald-400" },
+              { key: "neutral", label: "一般", activeCls: "bg-blue-500/20 text-blue-700 dark:text-blue-300", hoverCls: "hover:border-blue-400" },
+              { key: "noise", label: "噪声", activeCls: "bg-slate-500/25 text-slate-700 dark:text-slate-300", hoverCls: "hover:border-slate-400" },
+            ] as Array<{ key: FeedbackLabel; label: string; activeCls: string; hoverCls: string }>).map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={() => void sendFb(opt.key)}
+                title="标注并自动设为已读"
+                className={`rounded-full px-2.5 py-1 font-medium transition-colors ${
+                  fb === opt.key ? opt.activeCls : `border border-line bg-surface text-ink-2 ${opt.hoverCls}`
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+            {noteMsg && <span className="ml-auto text-accent">{noteMsg}</span>}
+          </div>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={noteDraft}
+              onChange={(e) => setNoteDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void saveQuickNote();
+                }
+              }}
+              placeholder="一句话批注（回车自动收藏并保存）..."
+              className="flex-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-ink placeholder:text-ink-4 focus:border-accent focus:outline-none"
+            />
+            <button
+              type="button"
+              disabled={noteBusy || !noteDraft.trim()}
+              onClick={() => void saveQuickNote()}
+              className="rounded-lg bg-ink px-3 py-1.5 font-medium text-bg hover:opacity-90 disabled:opacity-40"
+            >
+              保存
+            </button>
+          </div>
+        </footer>
+      </aside>
+    </div>
+  );
+}

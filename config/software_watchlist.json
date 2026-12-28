@@ -1,0 +1,58 @@
+{
+  "$comment": "EvoBioRadar V2.0 重点追踪生信软件清单。可随时增删条目；worker 每 10 分钟同步到 evobio_software_packages 表。",
+  "categories": [
+    { "key": "assembly_structure", "label": "基因组组装与结构分析" },
+    { "key": "comparative_evolution", "label": "比较基因组与进化分析" },
+    { "key": "population_variation", "label": "群体遗传与变异分析" },
+    { "key": "multiomics_singlecell", "label": "多组学与单细胞" }
+  ],
+  "packages": [
+    { "slug": "hifiasm", "name": "hifiasm", "category": "assembly_structure", "repo": "lh3/hifiasm", "homepage": "https://github.com/lh3/hifiasm", "ecosystem": "github", "description": "单倍型分型长读长从头基因组组装工具", "sourceId": "gh-hifiasm" },
+    { "slug": "verkko", "name": "Verkko", "category": "assembly_structure", "repo": "marbl/verkko", "homepage": "https://github.com/marbl/verkko", "ecosystem": "github", "description": "端粒到端粒（T2T）混合长读长组装流程", "sourceId": "gh-verkko" },
+    { "slug": "flye", "name": "Flye", "category": "assembly_structure", "repo": "mikolmogorov/Flye", "homepage": "https://github.com/mikolmogorov/Flye", "ecosystem": "github", "description": "基于重复图的长读长从头组装工具", "sourceId": "gh-flye" },
+    { "slug": "haphic", "name": "HapHiC", "category": "assembly_structure", "repo": "zengxiaofei/HapHiC", "homepage": "https://github.com/zengxiaofei/HapHiC", "ecosystem": "github", "description": "参考无关、等位基因感知的高速 Hi-C 挂载工具", "sourceId": "gh-haphic" },
+    { "slug": "yahs", "name": "YaHS", "category": "assembly_structure", "repo": "c-zhou/yahs", "homepage": "https://github.com/c-zhou/yahs", "ecosystem": "github", "description": "高效 Hi-C 染色体挂载工具", "sourceId": "gh-yahs" },
+    { "slug": "hapfold", "name": "HapFold", "category": "assembly_structure", "repo": null, "homepage": "https://github.com/search?q=HapFold+genome&type=repositories", "ecosystem": "github", "description": "单倍型组装辅助挂载工具（待绑定官方仓库）", "sourceId": null },
+    { "slug": "minimap2", "name": "minimap2", "category": "assembly_structure", "repo": "lh3/minimap2", "homepage": "https://github.com/lh3/minimap2", "ecosystem": "github", "description": "通用长读长与全基因组序列比对器", "sourceId": "gh-minimap2" },
+    { "slug": "minigraph", "name": "minigraph", "category": "assembly_structure", "repo": "lh3/minigraph", "homepage": "https://github.com/lh3/minigraph", "ecosystem": "github", "description": "泛基因组图谱构建与序列到图比对工具", "sourceId": null },
+    { "slug": "pggb", "name": "PGGB", "category": "assembly_structure", "repo": "pangenome/pggb", "homepage": "https://github.com/pangenome/pggb", "ecosystem": "github", "description": "无偏全对全泛基因组图谱构建流程", "sourceId": null },
+    { "slug": "cactus", "name": "Cactus", "category": "assembly_structure", "repo": "ComparativeGenomicsToolkit/cactus", "homepage": "https://github.com/ComparativeGenomicsToolkit/cactus", "ecosystem": "github", "description": "多物种全基因组比对与 Minigraph-Cactus 泛基因组工具", "sourceId": null },
+    { "slug": "syri", "name": "SyRI", "category": "assembly_structure", "repo": "schneebergerlab/syri", "homepage": "https://github.com/schneebergerlab/syri", "ecosystem": "github", "description": "染色体级共线性与结构重排识别工具", "sourceId": "gh-syri" },
+    { "slug": "hite", "name": "HiTE", "category": "assembly_structure", "repo": "CSU-KangHu/HiTE", "homepage": "https://github.com/CSU-KangHu/HiTE", "ecosystem": "github", "description": "高精度转座元件（TE）从头识别与注释工具", "sourceId": "gh-hite" },
+    { "slug": "edta", "name": "EDTA", "category": "assembly_structure", "repo": "oushujun/EDTA", "homepage": "https://github.com/oushujun/EDTA", "ecosystem": "github", "description": "广谱转座元件从头注释与基准整合流程", "sourceId": null },
+    { "slug": "degap", "name": "DEGAP", "category": "assembly_structure", "repo": "fjryan/DEGAP", "homepage": "https://github.com/search?q=DEGAP+gap+closing&type=repositories", "ecosystem": "github", "description": "基因组缺口动态延伸补洞工具", "sourceId": null },
+
+    { "slug": "orthofinder", "name": "OrthoFinder", "category": "comparative_evolution", "repo": "davidemms/OrthoFinder", "homepage": "https://github.com/davidemms/OrthoFinder", "ecosystem": "github", "description": "系统发育直系同源推断与基因家族演化分析工具", "sourceId": "gh-orthofinder" },
+    { "slug": "genespace", "name": "GENESPACE", "category": "comparative_evolution", "repo": "jtlovell/GENESPACE", "homepage": "https://github.com/jtlovell/GENESPACE", "ecosystem": "github", "description": "泛基因组与多物种共线性整合可视化工具", "sourceId": null },
+    { "slug": "scorpios", "name": "SCORPiOs", "category": "comparative_evolution", "repo": "DyogenIBENS/SCORPiOs", "homepage": "https://github.com/DyogenIBENS/SCORPiOs", "ecosystem": "github", "description": "全基因组复制（WGD）物种的基因树校正工具", "sourceId": null },
+    { "slug": "iq-tree", "name": "IQ-TREE", "category": "comparative_evolution", "repo": "iqtree/iqtree3", "homepage": "https://github.com/iqtree/iqtree3", "ecosystem": "github", "description": "高效最大似然系统发育推断软件（IQ-TREE 3）", "sourceId": "gh-iqtree3" },
+    { "slug": "astral", "name": "ASTRAL", "category": "comparative_evolution", "repo": "chaoszhang/ASTER", "homepage": "https://github.com/chaoszhang/ASTER", "ecosystem": "github", "description": "基于溯祖理论的物种树推断工具（ASTER/ASTRAL）", "sourceId": null },
+    { "slug": "hyphy", "name": "HyPhy", "category": "comparative_evolution", "repo": "veg/hyphy", "homepage": "https://github.com/veg/hyphy", "ecosystem": "github", "description": "分子进化假说检验与自然选择压力分析平台", "sourceId": "gh-hyphy" },
+    { "slug": "paml", "name": "PAML", "category": "comparative_evolution", "repo": "abacus-gene/paml", "homepage": "https://github.com/abacus-gene/paml", "ecosystem": "github", "description": "最大似然系统发育与选择分析经典软件包", "sourceId": null },
+    { "slug": "revbayes", "name": "RevBayes", "category": "comparative_evolution", "repo": "revbayes/revbayes", "homepage": "https://github.com/revbayes/revbayes", "ecosystem": "github", "description": "贝叶斯系统发育与宏演化概率图建模框架", "sourceId": null },
+    { "slug": "beast", "name": "BEAST 2", "category": "comparative_evolution", "repo": "CompEvol/beast2", "homepage": "https://github.com/CompEvol/beast2", "ecosystem": "github", "description": "贝叶斯演化分析与分子钟定年平台", "sourceId": null },
+    { "slug": "phytools", "name": "phytools", "category": "comparative_evolution", "repo": "liamrevell/phytools", "homepage": "https://cran.r-project.org/package=phytools", "ecosystem": "cran", "description": "R 语言系统发育比较方法与可视化工具包", "sourceId": null },
+    { "slug": "phylolm", "name": "phylolm", "category": "comparative_evolution", "repo": "lamho86/phylolm", "homepage": "https://cran.r-project.org/package=phylolm", "ecosystem": "cran", "description": "系统发育线性与广义线性回归（PGLS）R 包", "sourceId": null },
+    { "slug": "phylopath", "name": "phylopath", "category": "comparative_evolution", "repo": "Ax3man/phylopath", "homepage": "https://cran.r-project.org/package=phylopath", "ecosystem": "cran", "description": "系统发育路径分析 R 包", "sourceId": null },
+
+    { "slug": "plink", "name": "PLINK 2", "category": "population_variation", "repo": "chrchang/plink-ng", "homepage": "https://www.cog-genomics.org/plink/2.0/", "ecosystem": "github", "description": "大规模基因型数据处理与群体遗传分析工具", "sourceId": null },
+    { "slug": "gatk", "name": "GATK", "category": "population_variation", "repo": "broadinstitute/gatk", "homepage": "https://github.com/broadinstitute/gatk", "ecosystem": "github", "description": "高通量测序变异检测与基因分型工具套件", "sourceId": null },
+    { "slug": "bcftools", "name": "BCFtools", "category": "population_variation", "repo": "samtools/bcftools", "homepage": "https://github.com/samtools/bcftools", "ecosystem": "github", "description": "VCF/BCF 变异文件处理与群体统计命令行工具", "sourceId": "gh-bcftools" },
+    { "slug": "angsd", "name": "ANGSD", "category": "population_variation", "repo": "ANGSD/angsd", "homepage": "https://github.com/ANGSD/angsd", "ecosystem": "github", "description": "基于基因型似然的低深度测序群体遗传分析工具", "sourceId": null },
+    { "slug": "pixy", "name": "pixy", "category": "population_variation", "repo": "ksamuk/pixy", "homepage": "https://github.com/ksamuk/pixy", "ecosystem": "github", "description": "考虑缺失位点的无偏核苷酸多样性（π/dxy/FST）计算工具", "sourceId": null },
+    { "slug": "dsuite", "name": "Dsuite", "category": "population_variation", "repo": "millanek/Dsuite", "homepage": "https://github.com/millanek/Dsuite", "ecosystem": "github", "description": "快速 ABBA-BABA（D/f4-ratio）渐渗检验工具", "sourceId": "gh-dsuite" },
+    { "slug": "relate", "name": "Relate", "category": "population_variation", "repo": "MyersGroup/relate", "homepage": "https://myersgroup.github.io/relate/", "ecosystem": "github", "description": "全基因组祖先重组图（ARG）推断工具", "sourceId": null },
+    { "slug": "tsinfer", "name": "tsinfer", "category": "population_variation", "repo": "tskit-dev/tsinfer", "homepage": "https://github.com/tskit-dev/tsinfer", "ecosystem": "github", "description": "可扩展树序列（tree sequence）推断工具", "sourceId": null },
+    { "slug": "msprime", "name": "msprime", "category": "population_variation", "repo": "tskit-dev/msprime", "homepage": "https://github.com/tskit-dev/msprime", "ecosystem": "github", "description": "高速溯祖群体遗传模拟器", "sourceId": null },
+    { "slug": "slim", "name": "SLiM", "category": "population_variation", "repo": "MesserLab/SLiM", "homepage": "https://github.com/MesserLab/SLiM", "ecosystem": "github", "description": "生态与群体遗传前向演化模拟框架", "sourceId": "gh-slim" },
+    { "slug": "fastsimcoal2", "name": "fastsimcoal2", "category": "population_variation", "repo": null, "homepage": "https://cmpg.unibe.ch/software/fastsimcoal2/", "ecosystem": "github", "description": "基于 SFS 的群体历史参数似然推断工具", "sourceId": null },
+
+    { "slug": "seurat", "name": "Seurat", "category": "multiomics_singlecell", "repo": "satijalab/seurat", "homepage": "https://github.com/satijalab/seurat", "ecosystem": "github", "description": "R 语言单细胞与空间多组学综合分析框架", "sourceId": null },
+    { "slug": "scanpy", "name": "Scanpy", "category": "multiomics_singlecell", "repo": "scverse/scanpy", "homepage": "https://github.com/scverse/scanpy", "ecosystem": "github", "description": "Python scverse 生态单细胞转录组分析框架", "sourceId": "gh-scanpy" },
+    { "slug": "scvi-tools", "name": "scvi-tools", "category": "multiomics_singlecell", "repo": "scverse/scvi-tools", "homepage": "https://github.com/scverse/scvi-tools", "ecosystem": "github", "description": "单细胞深度学习概率建模工具箱", "sourceId": null },
+    { "slug": "archr", "name": "ArchR", "category": "multiomics_singlecell", "repo": "GreenleafLab/ArchR", "homepage": "https://github.com/GreenleafLab/ArchR", "ecosystem": "github", "description": "大规模单细胞 ATAC-seq 染色质可及性分析框架", "sourceId": null },
+    { "slug": "signac", "name": "Signac", "category": "multiomics_singlecell", "repo": "stuart-lab/signac", "homepage": "https://github.com/stuart-lab/signac", "ecosystem": "github", "description": "单细胞染色质与多组学联合分析 R 包", "sourceId": null },
+    { "slug": "nf-core", "name": "nf-core/tools", "category": "multiomics_singlecell", "repo": "nf-core/tools", "homepage": "https://nf-co.re/", "ecosystem": "nf-core", "description": "标准化 Nextflow 生物信息学分析流程生态", "sourceId": "gh-nf-core-tools" },
+    { "slug": "bioconductor", "name": "Bioconductor", "category": "multiomics_singlecell", "repo": null, "homepage": "https://bioconductor.org/", "ecosystem": "bioconductor", "description": "R 语言高通量基因组与生物信息学开源包生态", "sourceId": null }
+  ]
+}

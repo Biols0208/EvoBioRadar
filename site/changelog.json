@@ -1,0 +1,458 @@
+{
+  "latestVersion": "2026-12-29T00:20",
+  "releases": [
+    {
+      "date": "2026-12-29",
+      "time": "00:20",
+      "kind": "更新",
+      "title": "EvoBioRadar V9.19 全面脱敏分享打包工具 + AI 助手改造手册 + 全库期刊按领域关键词回填早期文献",
+      "body": [
+        "彻底清除仓库内硬编码的个人敏感信息：Docker 配置回归官方默认镜像并保留 .env 覆盖变量，移除内网/Tailscale IP、个人 ORCID 示例与本地绝对路径；.gitignore 忽略生成快捷指令与分享包。",
+        "新增 scripts/export-share-bundle.sh（支持 --check 隐私扫描、--db-only 仅导出脱敏公共文献种子库、--bundle 生成干净代码包）与面向人工及 Codex/Claude Code/Antigravity 的改造手册 docs/SETUP-AND-CUSTOMIZE-GUIDE.md（含一键学科改造 Prompt 模板）。",
+        "新增「按领域关键词回填早期历史文献（0 Token）」功能：覆盖全部 38 本内置 Europe PMC 期刊、10 本 RSS 顶刊及自定义期刊，支持自定义年份区间（如 2015–2025）、期刊分组、领域关键词与高被引优先策略，后台异步分页入库并在 /all 管理面板实时展示进度。"
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "time": "23:55",
+      "kind": "修复",
+      "title": "EvoBioRadar V9.18 全库审计修复：跨物种推荐 SQL、详情页 404、定时采集器参数、趋势竞态与安全清理",
+      "body": [
+        "修复两处隐藏崩溃/404：console.ts 跨物种推荐查询改用真实存在的 first_seen_at 与 evobio_article_topics.taxon_group（原报错被前端吞掉导致始终为空），修复 pending_queue 无效状态与合成任务 receipt 键冲突（超时收紧至 55s）；修复详情页与实验室页调用 /items/:id/intelligence 返回 404，并同时补齐后端别名路由。",
+        "修复 Docker 定时采集循环 scripts/collector-loop.sh：为 pubmed.py / ncbi_datasets.py / evoldir.py 补齐 --limit 与 --api-base 参数并透传顶层 summary 摘要字段，避免脚本每次退出报错被静默忽略且 PubMed 摘要丢失。",
+        "修复多项静默逻辑与并发竞态：retention.ts 90 天清理条件补齐 'enriched'；labs-sync.ts 同步全部数据库行（涵盖用户自定义 PI/实验室）；trends-sync.ts 增加单飞防重入锁、单表事务原子替换并将 3 年扫描上限扩至 30,000 篇；journal-backfill.ts 移除 truncate:true 并逐页容错、为后台任务 Map 增加 TTL/上限清理；clips.ts 补齐恢复与重复更新时的 category/categories 字段；github-stars.ts 多账号冲突合并保留 starred_by；queries.ts 修复短姓氏 ILIKE 误匹配并限制翻译防抖 Map 大小；补齐 server.ts 中缺失的 4 张表与 3 个模型用途注册；前端 scholarly-badges.ts 缓存封顶 500 条，/all 轮询增加卸载保护。",
+        "安全清理：移除已废弃未使用的 collectors/bluesky.py 及相关过期注释，.dockerignore 忽略 *.sql / *.shortcut / .DS_Store（阻止 36.7MB 备份 SQL 进入构建上下文），.gitignore 忽略备份 SQL，.env.example 脱敏个人邮箱并去重配置项，升级 scripts/cleanup.sh 支持清理 .DS_Store 并提示根目录大备份 SQL。"
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "time": "23:30",
+      "kind": "优化",
+      "title": "EvoBioRadar V9.17 期刊近3年分页全量补录（上限 500 篇/年）+ 精选页当前热点三栏排版",
+      "body": [
+        "升级额外期刊近 3 年补录逻辑：Europe PMC / Crossref / OpenAlex 全部接入游标分页（cursorMark / next-cursor / next_cursor），单年上限由 25 篇（硬上限 40）提升至 500 篇，返回真实 totalAvailable 与 complete 状态并实时显示写入进度。",
+        "新增期刊时改为复用同一后台异步任务 startJournalBackfillAsync（years: 3, perYear: 500），避免与手动点击重复拉取；/all 按钮与徽章区分「已全量补齐」「均已在库」「已同步 X/Y 篇」，轮询超时延长至 240 秒。",
+        "优化精选首页（/）「当前热点」板块为紧凑三栏卡片网格（桌面 2 行 × 3 列共 6 条，手机端 3 条），缩短首屏纵向高度，保持与热点页一致的高密度浏览体验。"
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "time": "23:00",
+      "kind": "修复",
+      "title": "EvoBioRadar V9.16 剪藏多标签智能分类（新增「文献解读」）+ 异步轮询彻底修复期刊补录超时",
+      "body": [
+        "修复剪藏旧记录全部显示为「通用与生活杂记」问题：新增 categories text[] 多标签字段（迁移 0364）与「文献解读」分类，打开 /clips 时自动 0-Token 回填全部历史剪藏。",
+        "全面升级 clips-math.ts 7 类多标签打分规则（单条支持 1–3 个标签，新增「文献解读」），并接入可选「AI 智能多标签分类」（purpose=classify_clips，走 prefilter 低价模型），编辑弹窗升级为多选标签按钮。",
+        "修复 /all 额外期刊点击「补录近3年」报网络异常（原同步请求触发 Fastify 65s 超时）：改为后台异步任务 + 年份并行拉取 + 8s 单次超时 + 趋势异步重算，前端每 1.8 秒轮询进度并实时显示补录状态与成功篇数。"
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "time": "22:30",
+      "kind": "更新",
+      "title": "EvoBioRadar V9.15 软件自动翻译更新亮点 + 剪藏 6 大领域自动分类与侧滑专注阅读抽屉 + 额外期刊补录成功提示",
+      "body": [
+        "软件追踪（/software）新增 description_zh 与 latest_release_summary_zh 字段（迁移 0361、0362）及 translatePendingSoftwareTexts 批量翻译（purpose=translate_software_info，走 prefilter 低价模型）：自动翻译工具简介并提炼最新版本更新要点（新功能/性能优化/修复），卡片独立区块展示并支持中英切换与展开，顶部提供手动「翻译简介与更新」按钮。",
+        "剪藏收集箱（/clips）新增 6 大领域 0-Token 自动分类（迁移 0363：进化与基因组 / 生信与生统方法 / AI 与编程工具 / 科研写作与基金 / 跨学科与科普 / 通用与生活杂记），支持领域筛选、手动调整及「智能重分类 (0 Token)」一键归类旧数据。",
+        "重构 /clips 全文阅读体验：移除破坏 2 列等高排版的卡片内联展开块，升级为右侧滑出专注阅读抽屉（820px 抽屉 + 680px 居中精排，支持上一篇/下一篇、Esc 关闭、源码切换、重新抓取排版、复制/下载 MD）。",
+        "优化 /all 额外期刊「补录近3年」反馈：新增彩色状态提示横幅、单行绿色「✓ 已补录成功 · 新增 X / 拉取 Y 篇」徽章、按钮状态切换（补录中... / ✓ 已补录）以及持久「库内 N 篇」计数。"
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "time": "22:00",
+      "kind": "优化",
+      "title": "EvoBioRadar V9.14 全站分页与加载更多补齐 + GitHub Star 改为每月同步",
+      "body": [
+        "将 evobio.github_stars 定时任务周期从每日改为每月 1 日 04:20（cron: 20 4 1 * *），降低无效请求与 API 限流风险；仍可在 /software 面板随时手动一键同步。",
+        "补齐 8 个后端列表接口的 offset / total / hasMore 分页能力（software、datasets、versions、my-research、hot-news、clips、archive、feedback/positive），并新增统一轻量分页组件 PaginationBar.tsx。",
+        "全面接入翻页/加载更多：/software、/datasets、/versions、/my-research 支持 URL ?page=N 翻页；/hot、/clips、/archive 与收藏页「必读/有用 标注库」支持「加载更多 / 一次加载全部」；收藏页「全部收藏」及 /labs（PI 卡片与近期论文流）支持前端分页与「展开全部」，彻底消除硬截断。"
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "time": "21:30",
+      "kind": "更新",
+      "title": "EvoBioRadar V9.13 Figshare 自动双语标题 + 多 GitHub 账号 Starred 去重同步 + 全站卡片等高齐底",
+      "body": [
+        "数据资源（/datasets）新增 title_zh 字段（迁移 0358）及 translatePendingDatasetTitles 批量翻译（走 prefilter 低价模型，purpose=translate_dataset_titles 已接入 Token 控制台），同步 Figshare 或浏览含未翻译英文条目的列表时后台自动翻译，卡片双语显示中英文标题。",
+        "软件追踪（/software）新增多 GitHub 账号 Starred 项目同步（迁移 0359、0360）：支持绑定两个或多个 GitHub 账号，智能过滤生信/进化/基因组相关仓库并自动分类；同时跨多账号及已有追踪库按 lower(repo) 精确合并去重（保留 ★ @账号 标记，不冲突原有 slug），轻量补全最新 Release 版本并每日 04:20 自动增量同步。",
+        "全站多列卡片对齐精修：统一移除破坏等高的 items-start，为剪藏、热点、收藏（含必读/有用标注库）、趋势、主题、大佬 PI 与近期论文流、软件追踪、数据资源、文献版本、归档箱及运维控制台信源卡片补齐 h-full min-w-0 flex-col 与底栏 mt-auto，确保同行高度整齐、底部操作栏严格齐平。"
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "time": "21:00",
+      "kind": "优化",
+      "title": "EvoBioRadar V9.12 全站多列卡片网格升级 + 微信剪贴板自动检测快捷指令",
+      "body": [
+        "新增第二份 iPhone 快捷指令「EvoBioRadar剪贴板自动存.shortcut」并升级「EvoBioRadar速存.shortcut」支持无输入自动读剪贴板；quickSaveClip 接口新增 createdFlag（NEW/DUP）字段，配合 iOS「离开微信时自动运行」与 Tailscale 按需连接/断开，实现复制公众号链接切出微信即自动入库且不重复弹窗。",
+        "剪藏收集箱（/clips）取消整体窄栏限制，改为 2 列卡片网格（展开文章阅读快照时自动跨 2 列并以 720px 纸张式居中精排）。",
+        "全面升级各模块桌面端多列卡片排版：热点、收藏（含必读/有用标注库）、趋势（主方向表升级为带迷你折线的卡片）、大佬 PI 与近期新发论文流、归档箱改为 3 列；软件追踪、文献版本改为 4 列；主题与数据资源改为 6 列；反馈校准与运维控制台（Token 分布/试算与失败诊断、信源管理）改为 2 列。"
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "time": "20:30",
+      "kind": "优化",
+      "title": "EvoBioRadar V9.11 移除 WeWe-RSS + iPhone 快捷指令自动生成签名 + 剪藏收窄与公众号「文章阅读视图」",
+      "body": [
+        "彻底移除 WeWe-RSS 相关配置（删除 docker-compose.wewerss.yml 及 content-kind.ts、/clips 中的残留引导），聚焦更轻量的随手转发与本地归档。",
+        "新增 scripts/build-ios-shortcut.py 构建并签名可直接 AirDrop 导入 iPhone 的「EvoBioRadar速存.shortcut」，/clips 配置卡补充 Tailscale 未常开时的三种方案（快捷指令自动拉起/断开 VPN、Tailscale Funnel 加密直连、同局域网直连）。",
+        "收窄 /clips 页面至居中 960px、展开阅读区收窄为 700px 纸张式视图，并按类型区分「文章阅读视图 / 对话阅读视图 / 文档阅读视图」，新增公众号文章头部精排与「重新抓取排版」按钮。",
+        "升级 wechat-dom.ts 清洗与 MarkdownPreview.tsx article 模式：识别微信加粗/大字号伪小标题为真实 H3、剔除空粗体与零宽字符、配图居中成块并优化中文字号/行距/段距。"
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "time": "20:05",
+      "kind": "优化",
+      "title": "EvoBioRadar V9.10 微信 DOM 专项清洗 + 卡片双列紧凑排版 + 详情页加宽去留白",
+      "body": [
+        "新增 wechat-dom.ts 升级 /clips 微信公众号抓取解析：复用项目内置 cheerio 与 bodyToMarkdown（sanitize-html + turndown），专项清理行号列、二维码、广告与装饰 SVG，精准还原微信 .code-snippet__fix 代码块语言标签、GFM 表格及懒加载配图（data-src）。",
+        "优化精选（/）与全部（/all）卡片模式排版：宽屏（xl+）改为响应双列网格，标题与摘要紧凑限 2 行、内边距适度收敛，每张卡片内置发布时间且底部徽章对齐，解决单列过长问题。",
+        "优化文献详情页（/items/:id）ArticleLayout 栅格：左右边栏改为定宽（200px / 250px），中间正文与「科研情报与研究思路」栏从 760px 加宽至最大 960px，大幅减少宽屏两侧空白。"
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "time": "19:30",
+      "kind": "更新",
+      "title": "EvoBioRadar V9.9 上线「剪藏收集箱」(/clips) + 微信聊天记录批量导入 + WeWe-RSS 对接 + 博客自动发现 RSS",
+      "body": [
+        "新增独立「剪藏收集箱」(/clips)：集中保存微信公众号文章（自动抓取 #js_content 生成本地 Markdown 快照防删文）、ChatGPT/AI 对话（分享链接或全文 Markdown）、本地 .md 批量上传与网页剪藏；双写本机 PostgreSQL + .data/clips/evobio-clips.json + .data/clips/md/*.md，支持全文展开、批注标签、导出 .md 及一键「+ 归入项目」。",
+        "新增 iPhone 快捷指令速存接口（POST /api/site/evobio/clips/quick，支持可选 EVOBIO_CLIP_TOKEN 鉴权）以及微信群聊天记录批量提取导入（自动去追踪参数并去重提取全部 mp.weixin.qq.com 链接，支持温和限速补抓正文）。",
+        "新增可选 docker-compose.wewerss.yml 对接自建 WeWe-RSS，hot-news.ts 启用 privateFeedHost 支持内网 http://wewe-rss:4000/feeds/all.atom 自动更新关注公众号。",
+        "热点页（/hot）内置 Dave Tang's Blog（https://davetang.org/muse/feed/），并升级自定义源支持粘贴任意博客主页 URL 自动发现 RSS/Atom 订阅地址。"
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "time": "19:05",
+      "kind": "优化",
+      "title": "EvoBioRadar V9.8 /all 标注按钮紧贴「待标注」右侧 + 新增期刊自动回填近 3 年历史文献并接入趋势评估",
+      "body": [
+        "优化 /all 与精选卡片及紧凑行排版：将「必读 / 有用 / 一般 / 噪声」快捷标注按钮直接移到「待标注 / 未标（或已标注徽章）」正右侧，方便垂直扫读一键标注；底部保留「预览」按钮更清爽。",
+        "新增零 Token 期刊历史回填模块（journal-backfill.ts）：手动添加或收藏自动补录的新期刊（含 ISSN）时，后台自动拉取近 3 年代表性/最新文献（每年最多 25 篇，Europe PMC → Crossref → OpenAlex 兜底），按真实发表日期写入 /all 历史年月（不刷屏今日精选），并在 /all 额外期刊列表新增「补录近3年」手动按钮。",
+        "扩展科研趋势同步窗口（trends-sync.ts）至近 3 年（实时 7d/30d/90d/365d 指标口径保持不变），回填完成后自动重算 /trends，让新期刊过往文献真正纳入 6m/1y/2y 多尺度趋势评估。"
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "time": "18:40",
+      "kind": "更新",
+      "title": "EvoBioRadar V9.7 五类内容精细分流 + 收藏未收录期刊自动补录 + 全站跨模块联动",
+      "body": [
+        "新增纯规则内容分类器（content-kind.ts），精准区分「期刊论文 / 预印本 / 生信软件 / 科研新闻 / 博客观点」。热点页（/hot）、收藏看板（/starred）与「必读/有用 标注库」均上线内容类型筛选与徽章；新闻与博客不再混入论文入库及 10 字段拆解流程，仅保持轻量化标题翻译与独立收藏。",
+        "新增自动期刊发现模块（auto-journal.ts）：通过 DOI 导入、Zotero 批量导入、大佬 PI 代表作入库或现有收藏扫描时，若发现尚未收录的学术期刊，自动补全 ISSN（Europe PMC / Crossref / OpenAlex）并注册到自定义追踪期刊（/all 期刊目录），后续每 12 小时自动抓取更新。",
+        "打通全站跨模块联动：/software 补齐「+ 归入项目」（默认方法参考）与「搜相关论文 →」；/datasets 补齐「+ 归入项目」（默认对比数据）；/trends 代表性研究补齐「+ 归入项目」与「去全部动态检索该方向 →」；/starred 卡片直接回显「已归入：<项目名>」并同步收录热点中的有用/必读条目。"
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "time": "18:10",
+      "kind": "更新",
+      "title": "EvoBioRadar V9.6 导入/热点收藏文献自动翻译标题与 10 字段解析 + 全站批注可改",
+      "body": [
+        "新增统一后台管线 bookmarks-enrich.ts：凡是通过 DOI 导入、Zotero 批量导入或从热点（含 Google 学术）收藏/标必读进入 /starred 的文献，自动将 hot-item 晋升为本地完整文章，批量翻译英文标题（保留中英双语）并自动生成 10 字段创新思路拆解（全部计入控制台监控）。",
+        "导入/标必读时立即异步触发，后台每 10 分钟定时补全大批量队列，刷新 /starred 亦会自动检测触发并同步最新中文标题至浏览器缓存；顶部提供「↻ 刷新翻译与解析」按钮。",
+        "收藏看板与「必读/有用 标注库」均支持随时再次修改批注，修改后同步写入 evobio_bookmarks、evobio_reading_feedback、evobio_hot_items 与全局缓存。"
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "time": "17:50",
+      "kind": "优化",
+      "title": "EvoBioRadar V9.5 修复 card-badges 500 报错 + 热点支持四档标注与批注",
+      "body": [
+        "修复 /api/site/evobio/card-badges 因查询不存在列（repo_urls / s.article_id）导致 HTTP 500 的根本问题，恢复所有历史已标文献的徽章/归档自动回显以及 /all 卡片视图中的英文原标题双语显示（同时兜底读取 publications.original_title）。",
+        "热点页（/hot，含 Google 学术邮件快讯）新增四档标注（必读 / 有用 / 一般 / 噪声）、行内批注、「隐藏已标注」与「一般/噪声」归档筛选及一键撤销放回；标记「必读」自动双写本地收藏夹。"
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "time": "17:30",
+      "kind": "优化",
+      "title": "EvoBioRadar V9.4 支持 bioRxiv 版本化 DOI + 打通全站标注同步 + 全站双语标题",
+      "body": [
+        "DOI 导入与批量导入新增 bioRxiv / medRxiv 官方 API 直连前置检索与 HTML meta 标签兜底，自动剥离 v1/v2 等版本号与 .full/.pdf 后缀，解决新预印本（如 10.64898/2026.12.23.776442v1）抓取失败问题。",
+        "修复 /api/site/evobio/card-badges 60 秒缓存及 useScholarlyBadge(s) 命中缓存时漏注册监听器的问题，并将详情页、归档箱、收藏标注库的反馈操作统一接入全局缓存同步，彻底解决切换「隐藏已读/已标注」后状态丢失。",
+        "大佬 PI 的近期最新研究、奠基与高被引代表作与演进代表作新增批量中文翻译（走最便宜 prefilter 路由并计入控制台 translate_lab_titles 监控），且全站（精选/全部卡片与紧凑行、晨报、快览抽屉、热点页、首页热点条、PI 追踪）统一采用中英双语标题显示。"
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "time": "17:00",
+      "kind": "更新",
+      "title": "EvoBioRadar V9.3 隐藏已标注过滤 + 修复 PI 入库/收藏 + Zotero 批量导入 + Google 学术标题翻译",
+      "body": [
+        "精选（/）与全部（/all）在「只看未读 / 自动隐藏已读」旁新增持久化「隐藏已标注」开关，快速聚焦尚未阅读和尚未标注的新文献。",
+        "修复 /labs 点击「★ 必读入库」时报 UNDEFINED_VALUE 与 gold_decision NOT NULL 约束错误，以及收藏 ID 含斜杠/冒号被前端过滤器丢弃的问题。",
+        "收藏页（/starred）新增「批量导入 / Zotero」入口，支持上传或粘贴 BibTeX (.bib)、RIS (.ris)、CSV (.csv)、CSL JSON (.json) 与多行 DOI 列表（单次最多 100 篇，自动去重与元数据兜底）。",
+        "热点页（/hot）与首页热点条自动为 Google 学术英文论文标题批量生成中文翻译（走最便宜 prefilter 路由并计入控制台监控），同时保留英文原标题。",
+        "优化「精读笔记与灵感想法」表单排版，将 4 列布局改为两行自适应宽布局并加 overflow-hidden，解决标题与标签输入框溢出问题。"
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "time": "16:30",
+      "kind": "优化",
+      "title": "EvoBioRadar V9.2 拆分 PI 代表作入库/解析 + 详情页自由笔记块 + 收藏页 DOI 导入",
+      "body": [
+        "大佬 PI 代表作卡片拆分为「★ 必读入库」（0 Token）与内联「科研情报与思路 ▾」按需解析面板，完全对齐详情页的「手动生成 10 字段拆解」交互体验。",
+        "「科研情报与研究思路」面板末尾新增「精读笔记与灵感想法」自由编写块（支持文献精读/灵感假说/基金思路/分析实验类型、绑定项目、置顶、编辑、删除，直接存入服务端本地数据库与 JSON 镜像并同步到 /my-research）。",
+        "收藏页（/starred）新增「+ 按 DOI 添加文献」功能（依次通过 Europe PMC → Crossref → OpenAlex 自动补全元数据，0 Token 入库本地收藏夹并可直达精读详情页）。"
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "time": "16:00",
+      "kind": "更新",
+      "title": "EvoBioRadar V9.1 PI 代表作必读入库与 10 字段解析 + Figshare 数据集 + 在研基金",
+      "body": [
+        "大佬 PI 追踪页（/labs）奠基/高被引与近期代表作全面接入本地文献库：支持一键「★ 必读入库」（0 Token，自动写入文章库、标注必读并双写本地数据库 + JSON 收藏夹）或「✦ 入库并 10 字段解析」（按需调用并计入控制台监控），入库后可直跳 /items/:articleId 精读详情。",
+        "公共数据资源（/datasets）正式接入 Figshare：自动从论文/预印本提取 10.6084/m9.figshare.* DOI 与 figshare.com 文章/分享链接（自动去重），并提供一键「同步 Figshare 数据集 (0 Token)」入口。",
+        "我的研究工作台（/my-research）新增「在研基金/项目」类型与专属快速模板，区分在研任务管理与基金申报准备；启动时自动从本地磁盘 JSON 镜像水合恢复，确保清空浏览器缓存零丢失。",
+        "修复更新日志页（/changelog）因历史记录使用了未定义类型标签导致的无法显示问题，并增加渲染防御兜底。"
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "time": "15:10",
+      "kind": "更新",
+      "title": "EvoBioRadar V9.0 上线「我的研究工作台」(/my-research) 与全站素材归集",
+      "body": [
+        "新增独立研究工作台 /my-research（项目与基金 / 笔记与灵感 / 智能推荐三大板块），支持按「立项依据 / 争议空白 / 方法参考 / 对比数据 / 跨界灵感」归集素材并零 Token 导出 Markdown 立项大纲。",
+        "全站卡片、热点（Google Scholar）、大佬 PI、收藏库与详情页统一接入「+ 归入项目」入口，数据全部存储于本地 PostgreSQL 并原子镜像至 .data/workspace/evobio-workspace.json。"
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "time": "14:40",
+      "kind": "优化",
+      "title": "EvoBioRadar V8.8 Google 学术快讯解析 + 32 位大佬 PI 追踪与 Europe PMC 免费兜底",
+      "body": [
+        "邮件热点采集器支持 Google 学术中文/英文快讯与手动/自动 Gmail 转发解析（自动还原 scholar_url 原始链接并过滤无效确认链接）。",
+        "大佬 PI 追踪库扩展至 32 位核心学者，同步流程增加 Europe PMC 免 Key 自动兜底与 0 Token 摘要重建，代表作卡片补全作者、期刊、OA 徽章与可展开简介。",
+        "精选与全部文献流增强已标注状态高亮（左侧语义色条、已标徽章、待标注提示与行内批注显示）。"
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "time": "14:00",
+      "kind": "优化",
+      "title": "EvoBioRadar V8.7 自定义期刊自动兜底 + 趋势页聚焦改版与图文结合升级",
+      "body": [
+        "新增自定义期刊追踪支持 Europe PMC → Crossref → OpenAlex 自动兜底，解决新创刊期刊抓取 0 篇的问题。",
+        "科研趋势页 /trends 重构为三卡决策简报条 + 三视图切换 + 迷你火花线；首页新增「研究晨报」模式，卡片与快览抽屉补全 0 Token 缩略图、四象限散点微图与 5 步创新逻辑链。",
+        "侧边栏调整为两级可折叠结构，常用阅读入口常驻展开。"
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "time": "13:35",
+      "kind": "更新",
+      "title": "EvoBioRadar V8.6 /hot 内置订阅源扩展至 12 路并与首页热点联动",
+      "body": [
+        "内置零 Token RSS/Atom 源新增 Heng Li's Blog、The Molecular Ecologist、Quanta Biology、ScienceDaily Genetics / Marine Biology、Phys.org Genetics 与 nf-core Blog，并支持在 /hot 卡片内一键开关。",
+        "首页热点条切换为实时读取 /api/site/evobio/hot-news，与热点页保持同步。"
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "time": "13:15",
+      "kind": "更新",
+      "title": "EvoBioRadar V8.5 新增只读 IMAP 邮件订阅热点采集器（生物通 / Nature Briefing / eTOC）",
+      "body": [
+        "新增纯标准库 Python 采集器 collectors/email_hot.py（只读 IMAP4_SSL，兼容 QQ/163/Gmail/单位邮箱，自动处理 163 IMAP ID 握手），支持自动识别并解析生物通、Nature Briefing、Science、领研网邮件与各期刊 eTOC 订阅邮件。",
+        "新增 /api/site/evobio/hot-news/ingest 接口（复用零 Token 领域关键词过滤），syncHotNewsFeeds 自动跳过 email:// 虚拟源，/hot 管理面板支持「邮件订阅」徽章与一键启停。",
+        "scripts/collector-loop.sh 自动替换已下线的 bluesky.py：配置 EMAIL_HOT_IMAP_HOST/USER/PASS 后即自动定时拉取推送。"
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "time": "13:00",
+      "kind": "更新",
+      "title": "EvoBioRadar V8.4 零 Token 科研热点重构 + 必读自动收藏与正反馈库",
+      "body": [
+        "重构 /hot（方案 A + B）：清理全部 28 个旧 hot_signal / X / Reddit 热点信源；接入科学网生命科学论文/科技头条（国内直连）与 Nature / Phys.org / ScienceDaily 进化频道，零 LLM Token 仅做关键词过滤与去噪直出。",
+        "热点页新增自定义 RSS 管理面板（也支持 .env 的 EVOBIO_HOT_FEEDS 扩展），可随时增删/启停热点源并一键刷新。",
+        "闭环四档标注去向：点击「必读」自动加入收藏（双写 DB + 本地 JSON + localStorage，自动带 #必读 标签）；/starred 新增「必读 / 有用 标注库」标签页，集中回看并支持一键「★ 加入收藏」、改标或移入 /archive。"
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "time": "12:15",
+      "kind": "更新",
+      "title": "EvoBioRadar V8.3 一般/噪声自动归档箱 + /all 自动隐藏已读",
+      "body": [
+        "点击「一般」或「噪声」后自动移出「精选」与「全部」（后端 SQL 过滤 + 列表缓存即时失效 + 前端秒级隐藏与撤销放回提示条）。",
+        "新增独立「归档箱」页面（/archive，侧边栏工具箱与 /all 均可直达）：仅展示一般与噪声文献，支持筛选、搜索、补充批注、切换一般/噪声、改标必读/有用及一键「放回信息流」。",
+        "/all 新增持久化「自动隐藏已读」开关（与精选共用本地偏好），自动隐藏本页已读文献并提示隐藏数量。"
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "time": "12:00",
+      "kind": "优化",
+      "title": "EvoBioRadar V8.2.1 修复在检期刊目录空列表 + 补齐四档快速标注并自动已读",
+      "body": [
+        "修复 /api/site/evobio/journals/catalog 因误用 articles.first_seen_at 列名及 date/timestamptz 混用导致的 500 报错（改为 articles.discovered_at 并显式转换 ::timestamptz），/all 改为服务端首屏直出目录并在失败时显示错误与重试按钮。",
+        "卡片型、紧凑型列表与右侧快览抽屉统一补齐四档快速标注「必读 / 有用 / 一般 / 噪声」，点击任意标注即自动将该篇设为已读并同步回显三处状态。"
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "time": "11:45",
+      "kind": "更新",
+      "title": "EvoBioRadar V8.2 文献流五项体验升级 + 在检期刊目录",
+      "body": [
+        "文献流快捷筛选条与视图切换（首页 / 全部）：一键筛出仅预印本、仅正式发表、含代码、高相关 ≥70 或未读；支持卡片视图与高密度紧凑列表视图切换（本地持久化记忆）。",
+        "右侧快速预览抽屉 QuickPeekDrawer（支持 j/k 切换、Enter 预览、Esc 关闭）：无需跳转页面即可查看中文摘要、DOI/代码链接、10 字段创新思路拆解（可抽屉内按需生成）、必读/噪声反馈与一句话批注。",
+        "收藏库 /starred 升级为轻量文献看板：新增阅读状态（待读 / 精读中 / 已写笔记 / 可引用）、标题/标签/批注全文检索，以及多选批量导出 BibTeX / Markdown 和合并生成综述草稿（0 Token 或 AI 深度合成）。",
+        "视觉与图表精修：卡片徽章主次降噪与语义色收敛；/trends 升级为可切换柱状/折线且悬浮显示同比变化的交互式 SVG 图表与四周期本期/上期对比图；/labs 增加个人研究重合度徽章、高亮研究方向标签与可折叠演进时间轴。",
+        "新增「在检期刊目录」（/all 面板与 /console 直达链接，接口 /api/site/evobio/journals/catalog）：自动解析展示全部内置直连 RSS、Europe PMC 按 ISSN 追踪的领域期刊群、预印本通道与自定义期刊，显示健康状态、近 30 天收录量与一键「搜本刊」。"
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "time": "11:20",
+      "kind": "优化",
+      "title": "EvoBioRadar V8.1.1 修复手动 10 字段拆解卡在 unknown 收据的问题",
+      "body": [
+        "修复手动点击「生成 10 字段拆解」或 AI 基金选题合成时因历史请求中断遗留 status='unknown' 收据（如 Receipt 19142）导致的报错：后端会自动释放卡住收据并重试一次，同时将 ReceiptBusyError / BudgetExceededError 转为中文提示。",
+        "后台批量拆解遇到单个卡住/并发中的收据时会自动跳过，不再中断整批任务。",
+        "控制台 /console 顶部系统健康条新增卡住收据计数，仅在存在 unknown 收据时显示「释放卡住收据」一键按钮。"
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "time": "11:00",
+      "kind": "更新",
+      "title": "EvoBioRadar V8.1 四层深度省 Token 与控制台诊断/试算器升级",
+      "body": [
+        "四层省 Token 流水线（默认全部开启）：垂直进化/基因组期刊跳过 LLM 预筛；历史回填走 0 Token 归档；低于 60 分跳过 LLM 摘要；双评分临界带从 ±12 收窄到 ±6（另支持 EVOBIO_SCORE_SINGLE_VOTE=true 单票模式）。",
+        "控制台 /console 升级：新增顶部系统健康卡（总库存/待分析积压/收藏/一键重算趋势）、参考人民币花费估算、近期 LLM 失败原因 Top 8 诊断卡、基于近 30 天真实分布的「前 5% 精选阈值试算滑块」。",
+        "信源管理增强：新增「一键恢复期刊源」按钮与单源行内 12h/24h 抓取周期切换。"
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "time": "10:45",
+      "kind": "更新",
+      "title": "Token 极简控本：前 5% 精选门槛、手动按需拆解、批量暂停与 12h/月度轮询",
+      "body": [
+        "收紧 industry/selection.ts 至约前 5% 精选门槛（T1=84 / T1_5=86 / T2=88，understandFloor=82，browseFloor=60），大幅降低 understand_article 与 selection_value 的 Token 消耗。",
+        "10 字段创新思路拆解改为默认手动按需模式（EVOBIO_INSIGHTS_ENABLED 需显式设为 true 才自动跑后台任务），详情页一键手动生成。",
+        "控制台 /console 补齐 selection_value、group_gray 等步骤中文名与优化提示，并新增「一键暂停无 Key 信源」与「一键暂停全部失败/降级信源」。",
+        "统一调整抓取频率：所有期刊/预印本/新闻源改为 12 小时（720m）一次，所有 GitHub 软件仓库改为每月（next_fetch_at +30d）一次，并同步修正自适应调频函数不再拉回 10 分钟。"
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "time": "10:30",
+      "kind": "更新",
+      "title": "EvoBioRadar V8.0 统一运维控制台、Token 成本治理与基金选题合成器上线",
+      "body": [
+        "上线统一运维控制台（/console）：提供 Token 消耗监控（24h/7d/30d、各步骤占比、14天趋势、调用次数熔断预算编辑）、全量信源健康管理（一键立即抓取/暂停/启用）、微信早报可视化测试。",
+        "10 字段创新思路拆解新增 Token 成本门控（仅自动拆解收藏或高分/高相关论文，支持日上限 EVOBIO_INSIGHTS_DAILY_CAP），并在论文详情页高亮 4 项核心字段、折叠其余 6 项及提供一键「按需生成」。",
+        "上线「基金选题与研究空白合成器」（默认零 Token 结构化合成，可选单次 AI 深度立项合成并导出 Markdown）、「新数据 × 论文」跨物种比较机会提醒（/my-research）、首页「今日科研简报条」及列表卡片一键「必读/噪声」快速标注。"
+      ]
+    },
+    {
+      "date": "2026-12-28",
+      "time": "10:00",
+      "kind": "更新",
+      "title": "修复自定义期刊/软件/导出 Bug 并新增 24 本领域核心期刊",
+      "body": [
+        "修复致命 SQL Bug：移除已被核心迁移 0153 删除的 sources.first_party 列引用（影响自定义期刊添加、自定义软件添加/关注与 SelectBench 导出），确保全部交互正常写入与查询。",
+        "升级自定义期刊管理（/all）：移除 Europe PMC 的 SRC:MED 限制以完整收录 Aquaculture 等非 MEDLINE 期刊；检索支持 ISSN 直查与 Crossref Journals API 兜底；支持添加后即时抓取、行内「立即抓取」与等级切换（T1/T1.5/T2）。",
+        "基础信源库新增 3 组共 24 本高相关期刊（鱼类遗传与水产基因组、遗传学/性染色体/TE 演化、综合顶刊与发育演化精选），并同步扩容 collectors/backfill_papers.py 历史回填期刊名单。"
+      ]
+    },
+    {
+      "date": "2026-12-27",
+      "time": "21:30",
+      "kind": "更新",
+      "title": "EvoBioRadar V7.0 科研界面升级、一键文献导出、Mac mini 自动部署与微信早报推送",
+      "body": [
+        "界面科研化升级：列表卡片新增学术徽章行（期刊、预印本/已正式发表、个人相关分与推荐策略、代码仓库/数据资源/引用数）；侧边栏精简收拢为「阅读」「发现」「工具箱」三组。",
+        "收藏与导出升级：新增收藏标签与批注（数据库 + 本地 JSON 双写持久化，含预设标签筛选与行内编辑）；论文详情页与收藏页支持一键复制/导出 BibTeX (.bib) 与 Obsidian 风格 Markdown 文献笔记 (.md)。",
+        "Mac mini 全自动部署与微信早报推送：新增 docker-compose.macmini.yml（日志轮转 + 自动定时 Python 采集容器）、launchd 开机自启模板及部署指南 docs/macmini-deploy.md；内置企业微信群机器人、Server酱（含 Server酱³）和 PushPlus 三通道微信早报推送（每日 08:10 自动发送，提供状态与测试接口）。"
+      ]
+    },
+    {
+      "date": "2026-12-27",
+      "time": "21:00",
+      "kind": "更新",
+      "title": "本地收藏双写持久化、自动清理机制与批量回填限流重试",
+      "body": [
+        "将「收藏」（/starred）升级为浏览器 localStorage + 本机 PostgreSQL（evobio_bookmarks）+ 本地 JSON 文件（.data/bookmarks/evobio-bookmarks.json）双写持久化，不上传外部云端；清除浏览器缓存或换本机浏览器时自动恢复，并支持一键下载服务端 JSON 备份。",
+        "补齐 evobio 模块每日 retention 自动清理钩子（偏好快照保留最近 50 条、压缩 90 天以上已完成/耗尽重试的 OA 摘录与报错、清理零权重共现边与 180 天无引用软件占位记录），在 .gitignore/.dockerignore 中忽略 __pycache__/*.pyc，并新增安全一键清理脚本 scripts/cleanup.sh（绝不触碰 Docker volumes）。",
+        "修复 collectors/backfill_papers.py 大批量推送触发 HTTP 429 rate limited 的问题：为 push_items 增加批次进度、HTTP 429 Retry-After 自动等待重试及临时错误退避，并在回填超过 10 批时自动节流（默认 6.2s/批，支持 --delay 参数自定义）。"
+      ]
+    },
+    {
+      "date": "2026-12-27",
+      "time": "20:00",
+      "kind": "更新",
+      "title": "EvoBioRadar V6.0 交互式自管理、收藏偏好微调与年月折叠时间线上线",
+      "body": [
+        "支持在网页端直接交互式添加与管理软件（/software 自动注册 GitHub Releases 采集源）、重点实验室（/labs 支持 OpenAlex PI 搜索并即时拉取研究脉络）以及自定义额外期刊（/all 支持 OpenAlex 检索自动填 ISSN 或直连 RSS）。",
+        "升级「全部进化生物学动态」（/all）：新增可折叠的年/月时间线导航与按天折叠功能，后端 /pool 支持北京时区年月精准筛选。",
+        "打通浏览器收藏（/starred）到个人偏好的渐进自适应闭环：一键解析收藏生成阻尼小步长权重微调（单次 ±2~4 分）、候选关键词与重复出现机构，并支持自定义关键词/物种词编辑与一键历史回滚。"
+      ]
+    },
+    {
+      "date": "2026-12-27",
+      "time": "19:40",
+      "kind": "更新",
+      "title": "EvoBioRadar V5.0 热点接入、多周期趋势与重点实验室脉络上线",
+      "body": [
+        "修复热点榜长期为空问题：新增 13 个科学新闻与科研社区热点信源（Nature/Science/Quanta/Phys.org/ScienceDaily/EurekAlert、Reddit 三板块、Biostars、Bluesky），并将热点统计窗口调整为 168h / 半衰期 72h（可配置）。",
+        "升级科研趋势为「每月 1M / 每半年 6M / 每年 1Y / 每两年 2Y」四周期对比总览 + OpenAlex 10 年历史发文基线融合曲线；修复 /topics 隐藏小主题的展示限制并将主题库扩充至 49 个、核心趋势主题扩充至 25 个。",
+        "新增「重点实验室」板块 /labs：精选 15 个与鲑科 WGD、性别演化、组装算法、跨物种单细胞及 TE 相关的核心团队，自动通过 OpenAlex 重建 10 年产出与三阶段研究演进脉络。"
+      ]
+    },
+    {
+      "date": "2026-12-27",
+      "time": "19:20",
+      "kind": "更新",
+      "title": "EvoBioRadar V4.0 学术图谱补全与反馈校准版上线",
+      "body": [
+        "接入 Crossref、OpenAlex 与 Europe PMC OA 全文补全任务（evobio.enrich）：精准配对预印本与正式版 DOI（兼容改标题场景）、用 ROR/ORCID 消歧独立研究团队 ID、补充引用与机构信息，并为 OA 论文提取 Methods/Results 片段升级 10 字段创新思路拆解。",
+        "上线阅读反馈与权重校准闭环（/calibration）：支持在论文详情页一键标注「必读收藏 / 有用 / 一般 / 噪声误判」与批注，自动统计信源信噪比（SNR）、门槛扫描（T1/T1_5/T2 推荐）、一键应用专题权重微调，并可导出兼容 SelectBench 的 Gold JSONL。"
+      ]
+    },
+    {
+      "date": "2026-12-27",
+      "time": "19:00",
+      "kind": "更新",
+      "title": "EvoBioRadar V3.0 科研趋势版上线",
+      "body": [
+        "新增动态科研趋势引擎：内置 15 个核心进化生物学主题与跨团队新短语自动发现，按多时间窗口增长率 G = log2((N30+1)/(Nprev90/3+1))、领域发文量校正与独立作者团队过滤识别快速增长与潜在新兴方向，抑制单一课题组集中发表噪声。",
+        "上线「科研趋势」可视化页面 /trends（含 SVG 主题共现网络图、方法跨类群扩散与代表性论文联动），新增 /api/v1/trends、/api/v1/trends/network、MCP 工具 get_trends / get_trend_network 与零依赖月报导出脚本 analysis/trend_report.py。"
+      ]
+    },
+    {
+      "date": "2026-12-27",
+      "time": "18:50",
+      "kind": "更新",
+      "title": "EvoBioRadar V2.0 科研情报版上线",
+      "body": [
+        "新增独立扩展模块 modules/evobio/：上线「我的研究」双维度推荐（科学价值分与个人相关性分分离）、「生信软件追踪」（关注清单与论文新仓库自动发现）、「公共数据资源」（NCBI Assembly/BioProject/ENA/GEO/Dryad/Zenodo）以及「文献版本与思路拆解」四大页面与对应 API / MCP 工具。",
+        "接入科研创新思路 10 字段结构化拆解提示词与 NCBI Datasets Python 采集器，严格区分仅摘要初步判断与完整证据。"
+      ]
+    },
+    {
+      "date": "2026-12-27",
+      "time": "17:00",
+      "kind": "公告",
+      "title": "EvoBioRadar V1.0 科研日报版上线",
+      "body": [
+        "完成从 AI 资讯站向进化生物学与生物信息学科研追踪平台的 V1.0 改造：新增 12 个一级科研分类与个人关注专题，接入 PubMed/Europe PMC、bioRxiv、arXiv q-bio、核心期刊 RSS、GitHub 生信软件 Releases 与 EvolDir 社区动态。",
+        "重构科研价值评分与中文摘要提示词，并支持跨信源 DOI 去重、确定性预印本标记、14 天收录延迟归档窗口与按期刊分桶的日报配额规则。"
+      ]
+    }
+  ]
+}

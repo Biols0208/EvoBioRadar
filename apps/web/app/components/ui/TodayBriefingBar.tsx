@@ -1,0 +1,60 @@
+// Compact client-hydrated daily research briefing bar displayed on the home page.
+import { useEffect, useState } from "react";
+import { Link } from "../../lib/link";
+import { canSyncLocalServer } from "../../lib/local-state";
+import type { TodayBriefingResponse } from "../../../../../modules/evobio/shared/types";
+
+function fmtTokens(n: number): string {
+  if (!n || n <= 0) return "0";
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(Math.round(n));
+}
+
+export function TodayBriefingBar() {
+  const [data, setData] = useState<TodayBriefingResponse | null>(null);
+
+  useEffect(() => {
+    if (!canSyncLocalServer()) return;
+    let cancelled = false;
+    void fetch("/api/site/evobio/briefing", { headers: { Accept: "application/json" } })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const json = (await res.json()) as TodayBriefingResponse;
+        if (!cancelled) setData(json);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  if (!data) return null;
+
+  const wechatText = !data.wechatConfigured
+    ? "微信未配置"
+    : data.wechatLastPushedDate === data.date
+      ? "微信早报已发"
+      : "微信待发送";
+
+  return (
+    <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-tile border border-line bg-surface px-3.5 py-2 text-ui-caption text-ink-3">
+      <span className="font-semibold text-ink">今日简报</span>
+      <span className="num">入库 <strong className="text-ink">{data.todayArticles}</strong></span>
+      <span className="num">精选 <strong className="text-accent">{data.todaySelected}</strong></span>
+      {data.recentPreprintUpgrades7d > 0 && (
+        <span className="num">7天转正 <strong className="text-emerald-700 dark:text-emerald-300">{data.recentPreprintUpgrades7d}</strong></span>
+      )}
+      {data.recentSoftwareUpdates7d > 0 && (
+        <span className="num">7天软件更新 <strong className="text-ink">{data.recentSoftwareUpdates7d}</strong></span>
+      )}
+      <Link to="/console?tab=tokens" className="num hover:text-accent">
+        今日 Token <strong className="text-ink">{fmtTokens(data.todayTokens)}</strong>
+      </Link>
+      <Link to="/console?tab=wechat" className="hover:text-accent">{wechatText}</Link>
+      <Link to="/console" className="ml-auto font-medium text-accent hover:underline">
+        控制台 →
+      </Link>
+    </div>
+  );
+}

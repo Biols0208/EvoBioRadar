@@ -1,0 +1,147 @@
+{
+  "profileVersion": "2026-v2.0",
+  "description": "个人研究相关性独立画像：严格与科学价值评分分离，用于生成“我的研究”双维度推荐与跨界启发提醒。",
+  "focalTaxa": {
+    "weight": 18,
+    "keywords": [
+      "salmonid", "salmonids", "oncorhynchus", "salmo", "trout", "coho", "rainbow trout",
+      "teleost", "fish", "fishes", "cichlid", "cyprinid", "carp", "zebrafish", "medaka",
+      "aquaculture", "鲑科", "虹鳟", "银鲑", "硬骨鱼", "鱼类", "鲤科", "鲷科", "水产"
+    ]
+  },
+  "topics": [
+    {
+      "slug": "sex-determination",
+      "label": "性别决定机制演化",
+      "weight": 26,
+      "tags": ["性别决定"],
+      "keywords": ["sex determination", "master sex-determining", "sex-determining gene", "sdY", "amhy", "dmrt1", "性别决定"],
+      "hint": "可对照鱼类主效性别决定基因（如 sdY/amhy/dmrt1）的起源与替换机制。"
+    },
+    {
+      "slug": "sexual-systems",
+      "label": "性别系统演化",
+      "weight": 22,
+      "tags": ["性别系统"],
+      "keywords": ["sexual system", "hermaphrodit", "gonochorism", "sex reversal", "性逆转", "雌雄同体", "雌雄异体", "性别系统"],
+      "hint": "可为硬骨鱼类性别可塑性与性别系统转换提供比较视角。"
+    },
+    {
+      "slug": "sex-chromosomes",
+      "label": "性染色体演化",
+      "weight": 25,
+      "tags": ["性染色体"],
+      "keywords": ["sex chromosome", "turnover", "recombination suppression", "heteromorphic", "homomorphic", "性染色体", "重组抑制"],
+      "hint": "可关联同型/年轻性染色体演替、重组抑制与剂量补偿研究。"
+    },
+    {
+      "slug": "wgd",
+      "label": "全基因组复制与重二倍化",
+      "weight": 26,
+      "tags": ["全基因组复制"],
+      "keywords": ["whole-genome duplication", "wgd", "ohnolog", "rediploidization", "lore", "aore", "ss4r", "ts3r", "polyploid", "全基因组复制", "重二倍化", "多倍化"],
+      "hint": "可结合鲑科 Ss4R 后的 AORe/LORe 区域比较重复基因保留与分化。"
+    },
+    {
+      "slug": "transposable-elements",
+      "label": "转座元件演化",
+      "weight": 20,
+      "tags": ["转座元件"],
+      "keywords": ["transposable element", "retrotransposon", "te domestication", "te exaptation", "te insertion", "repeat expansion", "转座元件", "转座子"],
+      "hint": "关注转座元件扩增与调控驯化对性别区域或重复基因分化的潜在影响。"
+    },
+    {
+      "slug": "genome-size",
+      "label": "基因组大小演化",
+      "weight": 15,
+      "tags": ["基因组大小"],
+      "keywords": ["genome size", "genome expansion", "c-value", "基因组大小", "基因组扩张"],
+      "hint": "可对比重复序列扩张与基因组紧凑化/扩张的演化约束。"
+    },
+    {
+      "slug": "cis-regulatory",
+      "label": "顺式调控演化",
+      "weight": 22,
+      "tags": ["顺式调控", "表观遗传"],
+      "keywords": ["cis-regulatory", "enhancer turnover", "cre", "atac-seq", "chromatin accessibility", "dna methylation", "3d genome", "顺式调控", "增强子", "甲基化"],
+      "hint": "可迁移到性腺或复制后重复基因的调控分化与染色质状态分析。"
+    },
+    {
+      "slug": "cross-species-single-cell",
+      "label": "跨物种单细胞",
+      "weight": 20,
+      "tags": ["跨物种单细胞"],
+      "keywords": ["cross-species single-cell", "cell type evolution", "scrna-seq", "snrna-seq", "ancestral cell", "单细胞", "细胞类型演化"],
+      "hint": "可探索在性腺细胞类型层面解析重复基因与性别调控网络的分化。"
+    },
+    {
+      "slug": "domestication-adaptation",
+      "label": "驯化与快速适应",
+      "weight": 18,
+      "tags": ["驯化与适应", "物种形成"],
+      "keywords": ["domestication", "rapid adaptation", "parallel evolution", "adaptive introgression", "selective sweep", "驯化", "快速适应", "平行演化", "渐渗"],
+      "hint": "可关联养殖群体人工驯化历史重建、本地适应与平行选择信号。"
+    },
+    {
+      "slug": "structural-variation",
+      "label": "结构变异与适应",
+      "weight": 20,
+      "tags": ["结构变异"],
+      "keywords": ["structural variation", "inversion", "supergene", "copy number variation", "cnv", "结构变异", "倒位", "超基因"],
+      "hint": "关注染色体倒位/超基因对重组抑制、性别连锁或适应性表型的贡献。"
+    },
+    {
+      "slug": "genome-assembly",
+      "label": "基因组组装与泛基因组",
+      "weight": 22,
+      "tags": ["基因组组装", "泛基因组", "长读长测序"],
+      "keywords": ["haplotype-resolved", "t2t", "telomere-to-telomere", "pangenome", "hifiasm", "verkko", "hi-c", "haphic", "基因组组装", "泛基因组"],
+      "hint": "可评估是否适用于高杂合、高重复或多倍体水生物种的单倍型/T2T 组装。"
+    },
+    {
+      "slug": "phylogenetic-stats",
+      "label": "系统发育比较统计",
+      "weight": 17,
+      "tags": ["系统发育统计"],
+      "keywords": ["phylogenetic comparative", "pgls", "trait evolution", "diversification rate", "gene tree discordance", "系统发育统计", "系统发育比较"],
+      "hint": "可用于跨物种性状关联检验与排除系统发育非独立性混淆。"
+    }
+  ],
+  "crossDisciplinaryBridges": [
+    {
+      "id": "plant-polyploidy-to-salmonid",
+      "label": "植物多倍化 → 鲑科重复基因演化",
+      "matchTaxon": ["plant"],
+      "keywords": ["polyploid", "allopolyploid", "autopolyploid", "wgd", "rediploidization", "subgenome", "ohnolog", "多倍体", "全基因组复制"],
+      "note": "来自植物多倍化与亚基因组分化研究的分析设计，可迁移至鲑科 Ss4R 重复基因保留与重二倍化研究。"
+    },
+    {
+      "id": "bird-insect-sex-chr-to-fish",
+      "label": "鸟类/昆虫/爬行性染色体 → 鱼类性别决定",
+      "matchTaxon": ["vertebrate", "invertebrate"],
+      "keywords": ["bird", "avian", "drosophila", "insect", "reptile", "mammal", "z chromosome", "w chromosome", "sex chromosome", "鸟类", "昆虫", "性染色体"],
+      "note": "跨类群性染色体演替与重组抑制机制，可为鱼类年轻性染色体与性别决定转换提供对照假说。"
+    },
+    {
+      "id": "tumor-evolution-to-popgen",
+      "label": "肿瘤克隆演化 → 群体演化建模",
+      "matchTaxon": ["microbe", "vertebrate", "other"],
+      "keywords": ["tumor evolution", "clonal evolution", "cancer evolution", "somatic evolution", "肿瘤演化", "克隆演化"],
+      "note": "肿瘤克隆演化中的分支选择与谱系追踪模型，可启发自然/人工选择下的群体动态建模。"
+    },
+    {
+      "id": "ancient-dna-to-domestication",
+      "label": "古基因组 → 驯化历史重建",
+      "matchTaxon": ["vertebrate", "plant", "other"],
+      "keywords": ["ancient dna", "paleogenomics", "adna", "archaic", "古基因组", "古dna"],
+      "note": "古基因组时间序列与渐渗检验策略，可迁移至鱼类及农林物种的人工驯化历史重建。"
+    },
+    {
+      "id": "language-phylo-to-traits",
+      "label": "语言演化系统发育 → 性状演化统计",
+      "matchTaxon": ["other"],
+      "keywords": ["language evolution", "cultural evolution", "linguistic phylogen", "语言演化", "文化演化"],
+      "note": "语言与文化演化中的离散性状系统发育统计框架，可为生物宏观性状演化建模提供方法启发。"
+    }
+  ]
+}

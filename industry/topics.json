@@ -1,0 +1,367 @@
+{
+  "groups": [
+    {
+      "key": "company",
+      "name": "核心工具与平台",
+      "blurb": "追踪重点生信软件的版本更新与主要学术数据库、社区平台"
+    },
+    {
+      "key": "field",
+      "name": "研究专题与方向",
+      "blurb": "个人长期关注的进化生物学专题与跨学科探索方向"
+    },
+    {
+      "key": "genre",
+      "name": "文献与资源形态",
+      "blurb": "按形态浏览：正式论文、预印本、新方法、软件更新与数据资源"
+    }
+  ],
+  "topics": [
+    {
+      "slug": "biorxiv",
+      "name": "bioRxiv 预印本",
+      "group": "company",
+      "entityId": "biorxiv",
+      "definition": "来自 bioRxiv 的进化生物学、基因组学与生物信息学最新预印本。"
+    },
+    {
+      "slug": "evoldir",
+      "name": "EvolDir 社区",
+      "group": "company",
+      "entityId": "evoldir",
+      "definition": "进化生物学学术会议、研讨会、方法培训课程与研究联盟动态。"
+    },
+    {
+      "slug": "nf-core",
+      "name": "nf-core 流程",
+      "group": "company",
+      "entityId": "nf-core",
+      "aliases": ["Nextflow"],
+      "definition": "nf-core 标准化生物信息学分析流程与工具链版本更新。"
+    },
+    {
+      "slug": "hifiasm",
+      "name": "hifiasm",
+      "group": "company",
+      "entityId": "hifiasm",
+      "definition": "单倍型分型长读长基因组组装工具 hifiasm 的版本发布与改进。"
+    },
+    {
+      "slug": "verkko",
+      "name": "Verkko",
+      "group": "company",
+      "entityId": "verkko",
+      "definition": "端粒到端粒（T2T）混合基因组组装流程 Verkko 的版本更新。"
+    },
+    {
+      "slug": "minimap2",
+      "name": "minimap2",
+      "group": "company",
+      "entityId": "minimap2",
+      "definition": "通用长读长与基因组序列比对工具 minimap2 的新版本与性能优化。"
+    },
+    {
+      "slug": "iq-tree",
+      "name": "IQ-TREE",
+      "group": "company",
+      "entityId": "iq-tree",
+      "aliases": ["iqtree3", "iqtree2"],
+      "definition": "最大似然系统发育推断软件 IQ-TREE 的新模型、算法与版本发布。"
+    },
+    {
+      "slug": "orthofinder",
+      "name": "OrthoFinder",
+      "group": "company",
+      "entityId": "orthofinder",
+      "definition": "比较基因组学直系同源推断与基因家族演化分析工具 OrthoFinder 动态。"
+    },
+    {
+      "slug": "hyphy",
+      "name": "HyPhy",
+      "group": "company",
+      "entityId": "hyphy",
+      "definition": "分子进化与自然选择压力检验软件 HyPhy 的方法更新与新模型。"
+    },
+    {
+      "slug": "slim",
+      "name": "SLiM",
+      "group": "company",
+      "entityId": "slim",
+      "definition": "群体遗传学前向演化模拟框架 SLiM 的版本更新与建模功能。"
+    },
+    {
+      "slug": "haphic",
+      "name": "HapHiC",
+      "group": "company",
+      "entityId": "haphic",
+      "definition": "多倍体与高杂合基因组等位基因感知 Hi-C 挂载工具 HapHiC 更新。"
+    },
+    {
+      "slug": "hite",
+      "name": "HiTE",
+      "group": "company",
+      "entityId": "hite",
+      "definition": "高精度转座元件（TE）从头注释工具 HiTE 的版本更新与改进。"
+    },
+    {
+      "slug": "scanpy",
+      "name": "Scanpy",
+      "group": "company",
+      "entityId": "scanpy",
+      "aliases": ["scverse"],
+      "definition": "单细胞转录组分析框架 Scanpy 及 scverse 生态工具的更新。"
+    },
+    {
+      "slug": "syri",
+      "name": "SyRI",
+      "group": "company",
+      "entityId": "syri",
+      "definition": "染色体级别共线性与结构重排识别工具 SyRI 的版本与分析动态。"
+    },
+    {
+      "slug": "sex-determination",
+      "name": "性别决定机制演化",
+      "group": "field",
+      "tags": ["性别决定"],
+      "definition": "主效性别决定基因起源与替换、遗传与环境性别决定机制演化研究。"
+    },
+    {
+      "slug": "sexual-systems",
+      "name": "性别系统演化",
+      "group": "field",
+      "tags": ["性别系统"],
+      "definition": "雌雄同体、雌雄异体、性逆转及交配系统演化的比较与理论研究。"
+    },
+    {
+      "slug": "sex-chromosomes",
+      "name": "性染色体演化",
+      "group": "field",
+      "tags": ["性染色体"],
+      "definition": "性染色体起源、转换（turnover）、重组抑制与退化演化研究。"
+    },
+    {
+      "slug": "wgd",
+      "name": "全基因组复制",
+      "group": "field",
+      "tags": ["全基因组复制", "植物多倍体"],
+      "definition": "WGD、重复基因（ohnolog）保留与分化、重二倍化（LORe/AORe）及多倍体演化。"
+    },
+    {
+      "slug": "transposable-elements",
+      "name": "转座元件演化",
+      "group": "field",
+      "tags": ["转座元件"],
+      "definition": "转座元件（TE）扩张、调控驯化（domestication/exaptation）与基因组稳定性。"
+    },
+    {
+      "slug": "genome-size",
+      "name": "基因组大小演化",
+      "group": "field",
+      "tags": ["基因组大小"],
+      "definition": "跨物种基因组扩张、收缩、内含子与重复序列动态及演化约束。"
+    },
+    {
+      "slug": "cis-regulatory",
+      "name": "顺式调控演化",
+      "group": "field",
+      "tags": ["顺式调控", "表观遗传"],
+      "definition": "增强子与顺式调控元件（CRE）周转、染色质可及性与甲基化演化。"
+    },
+    {
+      "slug": "cross-species-single-cell",
+      "name": "跨物种单细胞",
+      "group": "field",
+      "tags": ["跨物种单细胞"],
+      "definition": "跨物种单细胞图谱比较、细胞类型演化创新与祖先细胞状态重建。"
+    },
+    {
+      "slug": "domestication-adaptation",
+      "name": "驯化与快速适应",
+      "group": "field",
+      "tags": ["驯化与适应", "物种形成"],
+      "definition": "人工驯化、平行演化、适应性渐渗与快速环境适应的群体基因组机制。"
+    },
+    {
+      "slug": "structural-variation",
+      "name": "结构变异与适应",
+      "group": "field",
+      "tags": ["结构变异"],
+      "definition": "染色体倒位、超基因（supergene）、拷贝数变异与适应性演化。"
+    },
+    {
+      "slug": "genome-assembly",
+      "name": "基因组组装",
+      "group": "field",
+      "tags": ["基因组组装", "长读长测序"],
+      "definition": "单倍型分型组装、T2T 无缺口基因组与高杂合/多倍体物种组装技术。"
+    },
+    {
+      "slug": "phylogenetic-stats",
+      "name": "系统发育统计",
+      "group": "field",
+      "tags": ["系统发育统计"],
+      "definition": "系统发育比较统计方法（PCM/PGLS）、基因树冲突与宏观性状演化建模。"
+    },
+    {
+      "slug": "pangenome",
+      "name": "泛基因组与图谱",
+      "group": "field",
+      "tags": ["泛基因组"],
+      "definition": "泛基因组图谱构建、多物种比对及基于图谱的结构变异分析。"
+    },
+    {
+      "slug": "genome-foundation-models",
+      "name": "基因组基础模型",
+      "group": "field",
+      "tags": ["基因组基础模型"],
+      "definition": "DNA/RNA 与蛋白质语言模型、生物生成模型在演化与调控预测中的探索。"
+    },
+    {
+      "slug": "cross-disciplinary",
+      "name": "陌生领域与跨界启发",
+      "group": "field",
+      "tags": ["跨界迁移", "跨界启发"],
+      "definition": "植物、微生物、肿瘤克隆演化、古基因组与语言演化等可迁移至本研究领域的新思路。"
+    },
+    {
+      "slug": "fish-aquaculture",
+      "name": "鱼类与水产基因组演化",
+      "group": "field",
+      "tags": ["水生与鱼类演化"],
+      "definition": "硬骨鱼、鲑科、鲤科、鲷科等水生物种的基因组演化、驯化育种与环境适应研究。"
+    },
+    {
+      "slug": "ancient-dna",
+      "name": "古 DNA 与古基因组",
+      "group": "field",
+      "tags": ["古基因组"],
+      "definition": "古DNA提取测序、灭绝谱系重建、历史种群动态与驯化起源追踪。"
+    },
+    {
+      "slug": "three-d-genome",
+      "name": "三维基因组与染色质构象",
+      "group": "field",
+      "tags": ["三维基因组"],
+      "definition": "TAD、染色质环、核区室（A/B compartment）重塑及其对基因调控演化的影响。"
+    },
+    {
+      "slug": "spatial-omics",
+      "name": "空间转录组与多组学演化",
+      "group": "field",
+      "tags": ["空间转录组"],
+      "definition": "跨物种空间转录组与多组学图谱比较、组织结构创新与空间表达分化。"
+    },
+    {
+      "slug": "ancestral-recombination-graph",
+      "name": "祖先重组图（ARG）",
+      "group": "field",
+      "tags": ["祖先重组图"],
+      "definition": "大规模 tree sequence 与 ARG 重建、基因树沿基因组变异及精细群体历史推断。"
+    },
+    {
+      "slug": "adaptive-introgression",
+      "name": "适应性渐渗与杂交",
+      "group": "field",
+      "tags": ["适应性渐渗"],
+      "definition": "跨物种基因流、杂交带演化、渐渗适应及网状系统发育分析。"
+    },
+    {
+      "slug": "microbiome-coevolution",
+      "name": "宿主与微生物共演化",
+      "group": "field",
+      "tags": ["微生物共演化"],
+      "definition": "共生微生物群落与宿主的协同演化、水平基因转移及生态适应机制。"
+    },
+    {
+      "slug": "organelle-genomes",
+      "name": "细胞器与线粒体基因组",
+      "group": "field",
+      "tags": ["细胞器基因组"],
+      "definition": "线粒体/叶绿体基因组结构演化、核质互作、母系/双亲遗传与系统发育应用。"
+    },
+    {
+      "slug": "reproductive-isolation",
+      "name": "生殖隔离与物种形成",
+      "group": "field",
+      "tags": ["生殖隔离"],
+      "definition": "遗传不相容性、交配前后隔离机制、染色体屏障与新物种形成动态。"
+    },
+    {
+      "slug": "evo-devo-topics",
+      "name": "演化发育与形态创新",
+      "group": "field",
+      "tags": ["演化发育"],
+      "definition": "发育调控网络（GRN）演化、发育约束、同源模块重组与器官发生创新。"
+    },
+    {
+      "slug": "comparative-transcriptomics",
+      "name": "比较转录组与表达演化",
+      "group": "field",
+      "tags": ["比较转录组"],
+      "definition": "跨物种组织与发育阶段转录组比较、剂量补偿与重复基因表达分配演化。"
+    },
+    {
+      "slug": "cancer-evolution",
+      "name": "进化医学与肿瘤克隆演化",
+      "group": "field",
+      "tags": ["进化医学与肿瘤"],
+      "definition": "体细胞突变克隆演化、耐药选择模型及对经典群体遗传方法的交叉启发。"
+    },
+    {
+      "slug": "peer-reviewed",
+      "name": "正式论文",
+      "group": "genre",
+      "tags": ["正式论文"],
+      "definition": "经同行评审在期刊正式发表的进化生物学与基因组学研究论文。"
+    },
+    {
+      "slug": "preprints",
+      "name": "预印本",
+      "group": "genre",
+      "tags": ["预印本"],
+      "definition": "bioRxiv、arXiv q-bio 等平台最新发布的预印本（标注未经同行评审）。"
+    },
+    {
+      "slug": "new-methods",
+      "name": "新方法与软件",
+      "group": "genre",
+      "tags": ["新方法/软件"],
+      "definition": "解决分析瓶颈的新算法、统计模型、生物信息学工具与分析流程。"
+    },
+    {
+      "slug": "software-releases",
+      "name": "软件版本更新",
+      "group": "genre",
+      "tags": ["软件更新"],
+      "definition": "重点关注的开源生信软件在 GitHub 上的新版本发布与功能变化。"
+    },
+    {
+      "slug": "data-resources",
+      "name": "数据资源",
+      "group": "genre",
+      "tags": ["数据资源"],
+      "definition": "具有重要跨物种比较与复用价值的新基因组、多组学图谱与公共数据库。"
+    },
+    {
+      "slug": "reviews-perspectives",
+      "name": "综述与观点",
+      "group": "genre",
+      "tags": ["理论/综述"],
+      "definition": "系统性综述、前沿观点、新概念框架与理论争议讨论。"
+    },
+    {
+      "slug": "benchmarks",
+      "name": "基准评测",
+      "group": "genre",
+      "tags": ["基准评测"],
+      "definition": "针对组装、比对、注释、系统发育或单细胞方法的系统基准评估与最佳实践。"
+    },
+    {
+      "slug": "community-news",
+      "name": "学术社区动态",
+      "group": "genre",
+      "tags": ["学术动态"],
+      "definition": "新设立的会议专题、研讨会、方法培训课程与研究联盟征集公告。"
+    }
+  ]
+}

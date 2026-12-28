@@ -1,0 +1,913 @@
+{
+  "$comment": "EvoBioRadar V1.0 科研信源：涵盖 PubMed(经 Europe PMC API)、bioRxiv、arXiv q-bio、核心期刊直连 RSS、12 个重点生信软件 GitHub Releases 以及 EvolDir / 自定义 PubMed 外部推送通道。字段校验见 packages/backend/src/sources/config-keys.ts。",
+  "sources": [
+    {
+      "id": "epmc-pubmed-evo-journals",
+      "name": "PubMed · 核心进化生物学期刊",
+      "kind": "json_list",
+      "config": {
+        "url": "https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=SRC%3AMED%20AND%20(ISSN%3A0737-4038%20OR%20ISSN%3A1759-6653%20OR%20ISSN%3A0014-3820%20OR%20ISSN%3A2056-3744%20OR%20ISSN%3A1063-5157%20OR%20ISSN%3A0962-1083%20OR%20ISSN%3A0962-8452%20OR%20ISSN%3A0003-0147)&resultType=core&pageSize=30&sort=P_PDATE_D%20desc&format=json",
+        "mode": "json_api",
+        "itemsPath": "resultList.result",
+        "titlePaths": ["title"],
+        "urlTemplate": "https://doi.org/{raw:doi}",
+        "urlTemplateFallback": "https://pubmed.ncbi.nlm.nih.gov/{pmid}/",
+        "summaryPaths": ["abstractText"],
+        "summaryIsBody": true,
+        "authorPaths": ["authorString"],
+        "publishedAtPath": "firstPublicationDate",
+        "publishedAtUtcOffset": "+00:00",
+        "externalIdPath": "id",
+        "_aihot": {
+          "initialBackfillLimit": 15
+        }
+      },
+      "tier": "T1",
+      "owner_entity_id": "pubmed",
+      "participation_mode": "editorial",
+      "interval_minutes": 720,
+      "tags": ["数据库", "核心期刊", "进化"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "epmc-pubmed-bioinfo-journals",
+      "name": "PubMed · 基因组与生信方法期刊",
+      "kind": "json_list",
+      "config": {
+        "url": "https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=SRC%3AMED%20AND%20(ISSN%3A1367-4803%20OR%20ISSN%3A1088-9051%20OR%20ISSN%3A2041-210X%20OR%20ISSN%3A2047-217X%20OR%20ISSN%3A1467-5463%20OR%20ISSN%3A0305-1048)&resultType=core&pageSize=30&sort=P_PDATE_D%20desc&format=json",
+        "mode": "json_api",
+        "itemsPath": "resultList.result",
+        "titlePaths": ["title"],
+        "urlTemplate": "https://doi.org/{raw:doi}",
+        "urlTemplateFallback": "https://pubmed.ncbi.nlm.nih.gov/{pmid}/",
+        "summaryPaths": ["abstractText"],
+        "summaryIsBody": true,
+        "authorPaths": ["authorString"],
+        "publishedAtPath": "firstPublicationDate",
+        "publishedAtUtcOffset": "+00:00",
+        "externalIdPath": "id",
+        "_aihot": {
+          "initialBackfillLimit": 15
+        }
+      },
+      "tier": "T1",
+      "owner_entity_id": "pubmed",
+      "participation_mode": "editorial",
+      "interval_minutes": 720,
+      "tags": ["数据库", "核心期刊", "生信方法"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "epmc-pubmed-evobio-focus",
+      "name": "PubMed · 跨刊进化基因组与重点专题",
+      "kind": "json_list",
+      "config": {
+        "url": "https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=SRC%3AMED%20AND%20(%22sex%20determination%22%20OR%20%22sex%20chromosome%22%20OR%20%22whole-genome%20duplication%22%20OR%20%22rediploidization%22%20OR%20%22transposable%20element%22%20OR%20%22pangenome%22%20OR%20%22cis-regulatory%20evolution%22%20OR%20%22cell%20type%20evolution%22%20OR%20%22phylogenetic%20comparative%22%20OR%20%22genome%20language%20model%22)&resultType=core&pageSize=30&sort=P_PDATE_D%20desc&format=json",
+        "mode": "json_api",
+        "itemsPath": "resultList.result",
+        "titlePaths": ["title"],
+        "urlTemplate": "https://doi.org/{raw:doi}",
+        "urlTemplateFallback": "https://pubmed.ncbi.nlm.nih.gov/{pmid}/",
+        "summaryPaths": ["abstractText"],
+        "summaryIsBody": true,
+        "authorPaths": ["authorString"],
+        "publishedAtPath": "firstPublicationDate",
+        "publishedAtUtcOffset": "+00:00",
+        "externalIdPath": "id",
+        "_aihot": {
+          "initialBackfillLimit": 15
+        }
+      },
+      "tier": "T1",
+      "owner_entity_id": "pubmed",
+      "participation_mode": "editorial",
+      "interval_minutes": 720,
+      "tags": ["数据库", "聚合", "重点专题"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-biorxiv-evobio",
+      "name": "bioRxiv · Evolutionary Biology",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://connect.biorxiv.org/biorxiv_xml.php?subject=evolutionary_biology",
+        "summaryIsBody": true,
+        "_aihot": {
+          "initialBackfillLimit": 12
+        }
+      },
+      "tier": "T1_5",
+      "owner_entity_id": "biorxiv",
+      "participation_mode": "editorial",
+      "interval_minutes": 720,
+      "tags": ["预印本", "进化"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-biorxiv-genomics",
+      "name": "bioRxiv · Genomics",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://connect.biorxiv.org/biorxiv_xml.php?subject=genomics",
+        "summaryIsBody": true,
+        "_aihot": {
+          "initialBackfillLimit": 12
+        }
+      },
+      "tier": "T1_5",
+      "owner_entity_id": "biorxiv",
+      "participation_mode": "editorial",
+      "interval_minutes": 720,
+      "tags": ["预印本", "基因组"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-biorxiv-bioinformatics",
+      "name": "bioRxiv · Bioinformatics",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://connect.biorxiv.org/biorxiv_xml.php?subject=bioinformatics",
+        "summaryIsBody": true,
+        "_aihot": {
+          "initialBackfillLimit": 12
+        }
+      },
+      "tier": "T1_5",
+      "owner_entity_id": "biorxiv",
+      "participation_mode": "editorial",
+      "interval_minutes": 720,
+      "tags": ["预印本", "生信方法"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-arxiv-qbio-pe",
+      "name": "arXiv · Populations and Evolution (q-bio.PE)",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://rss.arxiv.org/rss/q-bio.PE",
+        "summaryIsBody": true,
+        "_aihot": {
+          "initialBackfillLimit": 10
+        }
+      },
+      "tier": "T1_5",
+      "owner_entity_id": "arxiv-qbio",
+      "participation_mode": "editorial",
+      "interval_minutes": 720,
+      "tags": ["预印本", "群体进化"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-arxiv-qbio-gn",
+      "name": "arXiv · Genomics (q-bio.GN)",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://rss.arxiv.org/rss/q-bio.GN",
+        "summaryIsBody": true,
+        "_aihot": {
+          "initialBackfillLimit": 10
+        }
+      },
+      "tier": "T1_5",
+      "owner_entity_id": "arxiv-qbio",
+      "participation_mode": "editorial",
+      "interval_minutes": 720,
+      "tags": ["预印本", "基因组"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-nature-ecolevol",
+      "name": "Nature Ecology & Evolution",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://www.nature.com/natecolevol.rss",
+        "summaryIsBody": true,
+        "_aihot": {
+          "initialBackfillLimit": 10
+        }
+      },
+      "tier": "T1",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 720,
+      "tags": ["核心期刊", "进化"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-nature-methods",
+      "name": "Nature Methods",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://www.nature.com/nmeth.rss",
+        "summaryIsBody": true,
+        "_aihot": {
+          "initialBackfillLimit": 10
+        }
+      },
+      "tier": "T1",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 720,
+      "tags": ["核心期刊", "生信方法"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-nature-genetics",
+      "name": "Nature Genetics",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://www.nature.com/ng.rss",
+        "summaryIsBody": true,
+        "_aihot": {
+          "initialBackfillLimit": 10
+        }
+      },
+      "tier": "T1",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 720,
+      "tags": ["核心期刊", "基因组"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-nature-biotech",
+      "name": "Nature Biotechnology",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://www.nature.com/nbt.rss",
+        "summaryIsBody": true,
+        "_aihot": {
+          "initialBackfillLimit": 10
+        }
+      },
+      "tier": "T1",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 720,
+      "tags": ["核心期刊", "生信方法"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-genome-biology",
+      "name": "Genome Biology",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://genomebiology.biomedcentral.com/articles/most-recent/rss.xml",
+        "summaryIsBody": true,
+        "_aihot": {
+          "initialBackfillLimit": 10
+        }
+      },
+      "tier": "T1",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 720,
+      "tags": ["核心期刊", "基因组"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-plos-compbiol",
+      "name": "PLOS Computational Biology",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://journals.plos.org/ploscompbiol/feed/atom",
+        "summaryIsBody": true,
+        "_aihot": {
+          "initialBackfillLimit": 10
+        }
+      },
+      "tier": "T1",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 720,
+      "tags": ["核心期刊", "生信方法"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-plos-biology",
+      "name": "PLOS Biology",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://journals.plos.org/plosbiology/feed/atom",
+        "summaryIsBody": true,
+        "_aihot": {
+          "initialBackfillLimit": 10
+        }
+      },
+      "tier": "T1",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 720,
+      "tags": ["核心期刊", "综合"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-elife-evobio",
+      "name": "eLife · Evolutionary Biology",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://elifesciences.org/rss/subject/evolutionary-biology.xml",
+        "summaryIsBody": true,
+        "_aihot": {
+          "initialBackfillLimit": 10
+        }
+      },
+      "tier": "T1",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 720,
+      "tags": ["核心期刊", "进化"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-trends-ecolevol",
+      "name": "Trends in Ecology & Evolution",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://www.cell.com/trends/ecology-evolution/current.rss",
+        "summaryIsBody": true,
+        "_aihot": {
+          "initialBackfillLimit": 10
+        }
+      },
+      "tier": "T1",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 720,
+      "tags": ["核心期刊", "综述"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-current-biology",
+      "name": "Current Biology",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://www.cell.com/current-biology/current.rss",
+        "summaryIsBody": true,
+        "_aihot": {
+          "initialBackfillLimit": 10
+        }
+      },
+      "tier": "T1",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 720,
+      "tags": ["核心期刊", "综合"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "gh-hifiasm",
+      "name": "hifiasm · GitHub Releases",
+      "kind": "json_list",
+      "config": {
+        "url": "https://api.github.com/repos/lh3/hifiasm/releases?per_page=8",
+        "mode": "json_api",
+        "titlePaths": ["name", "tag_name"],
+        "urlTemplate": "{raw:html_url}",
+        "summaryPaths": ["body"],
+        "summaryIsBody": true,
+        "authorPaths": ["author.login"],
+        "publishedAtPath": "published_at",
+        "publishedAtUtcOffset": "+00:00",
+        "externalIdPath": "id",
+        "requireBoolean": { "path": "draft", "equals": false },
+        "_aihot": { "initialBackfillLimit": 3 }
+      },
+      "tier": "T1",
+      "owner_entity_id": "hifiasm",
+      "participation_mode": "editorial",
+      "interval_minutes": 1440,
+      "tags": ["软件更新", "GitHub"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "gh-verkko",
+      "name": "Verkko · GitHub Releases",
+      "kind": "json_list",
+      "config": {
+        "url": "https://api.github.com/repos/marbl/verkko/releases?per_page=8",
+        "mode": "json_api",
+        "titlePaths": ["name", "tag_name"],
+        "urlTemplate": "{raw:html_url}",
+        "summaryPaths": ["body"],
+        "summaryIsBody": true,
+        "authorPaths": ["author.login"],
+        "publishedAtPath": "published_at",
+        "publishedAtUtcOffset": "+00:00",
+        "externalIdPath": "id",
+        "requireBoolean": { "path": "draft", "equals": false },
+        "_aihot": { "initialBackfillLimit": 3 }
+      },
+      "tier": "T1",
+      "owner_entity_id": "verkko",
+      "participation_mode": "editorial",
+      "interval_minutes": 1440,
+      "tags": ["软件更新", "GitHub"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "gh-minimap2",
+      "name": "minimap2 · GitHub Releases",
+      "kind": "json_list",
+      "config": {
+        "url": "https://api.github.com/repos/lh3/minimap2/releases?per_page=8",
+        "mode": "json_api",
+        "titlePaths": ["name", "tag_name"],
+        "urlTemplate": "{raw:html_url}",
+        "summaryPaths": ["body"],
+        "summaryIsBody": true,
+        "authorPaths": ["author.login"],
+        "publishedAtPath": "published_at",
+        "publishedAtUtcOffset": "+00:00",
+        "externalIdPath": "id",
+        "requireBoolean": { "path": "draft", "equals": false },
+        "_aihot": { "initialBackfillLimit": 3 }
+      },
+      "tier": "T1",
+      "owner_entity_id": "minimap2",
+      "participation_mode": "editorial",
+      "interval_minutes": 1440,
+      "tags": ["软件更新", "GitHub"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "gh-iqtree3",
+      "name": "IQ-TREE 3 · GitHub Releases",
+      "kind": "json_list",
+      "config": {
+        "url": "https://api.github.com/repos/iqtree/iqtree3/releases?per_page=8",
+        "mode": "json_api",
+        "titlePaths": ["name", "tag_name"],
+        "urlTemplate": "{raw:html_url}",
+        "summaryPaths": ["body"],
+        "summaryIsBody": true,
+        "authorPaths": ["author.login"],
+        "publishedAtPath": "published_at",
+        "publishedAtUtcOffset": "+00:00",
+        "externalIdPath": "id",
+        "requireBoolean": { "path": "draft", "equals": false },
+        "_aihot": { "initialBackfillLimit": 3 }
+      },
+      "tier": "T1",
+      "owner_entity_id": "iq-tree",
+      "participation_mode": "editorial",
+      "interval_minutes": 1440,
+      "tags": ["软件更新", "GitHub"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "gh-orthofinder",
+      "name": "OrthoFinder · GitHub Releases",
+      "kind": "json_list",
+      "config": {
+        "url": "https://api.github.com/repos/davidemms/OrthoFinder/releases?per_page=8",
+        "mode": "json_api",
+        "titlePaths": ["name", "tag_name"],
+        "urlTemplate": "{raw:html_url}",
+        "summaryPaths": ["body"],
+        "summaryIsBody": true,
+        "authorPaths": ["author.login"],
+        "publishedAtPath": "published_at",
+        "publishedAtUtcOffset": "+00:00",
+        "externalIdPath": "id",
+        "requireBoolean": { "path": "draft", "equals": false },
+        "_aihot": { "initialBackfillLimit": 3 }
+      },
+      "tier": "T1",
+      "owner_entity_id": "orthofinder",
+      "participation_mode": "editorial",
+      "interval_minutes": 1440,
+      "tags": ["软件更新", "GitHub"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "gh-hyphy",
+      "name": "HyPhy · GitHub Releases",
+      "kind": "json_list",
+      "config": {
+        "url": "https://api.github.com/repos/veg/hyphy/releases?per_page=8",
+        "mode": "json_api",
+        "titlePaths": ["name", "tag_name"],
+        "urlTemplate": "{raw:html_url}",
+        "summaryPaths": ["body"],
+        "summaryIsBody": true,
+        "authorPaths": ["author.login"],
+        "publishedAtPath": "published_at",
+        "publishedAtUtcOffset": "+00:00",
+        "externalIdPath": "id",
+        "requireBoolean": { "path": "draft", "equals": false },
+        "_aihot": { "initialBackfillLimit": 3 }
+      },
+      "tier": "T1",
+      "owner_entity_id": "hyphy",
+      "participation_mode": "editorial",
+      "interval_minutes": 1440,
+      "tags": ["软件更新", "GitHub"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "gh-slim",
+      "name": "SLiM · GitHub Releases",
+      "kind": "json_list",
+      "config": {
+        "url": "https://api.github.com/repos/MesserLab/SLiM/releases?per_page=8",
+        "mode": "json_api",
+        "titlePaths": ["name", "tag_name"],
+        "urlTemplate": "{raw:html_url}",
+        "summaryPaths": ["body"],
+        "summaryIsBody": true,
+        "authorPaths": ["author.login"],
+        "publishedAtPath": "published_at",
+        "publishedAtUtcOffset": "+00:00",
+        "externalIdPath": "id",
+        "requireBoolean": { "path": "draft", "equals": false },
+        "_aihot": { "initialBackfillLimit": 3 }
+      },
+      "tier": "T1",
+      "owner_entity_id": "slim",
+      "participation_mode": "editorial",
+      "interval_minutes": 1440,
+      "tags": ["软件更新", "GitHub"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "gh-haphic",
+      "name": "HapHiC · GitHub Releases",
+      "kind": "json_list",
+      "config": {
+        "url": "https://api.github.com/repos/zengxiaofei/HapHiC/releases?per_page=8",
+        "mode": "json_api",
+        "titlePaths": ["name", "tag_name"],
+        "urlTemplate": "{raw:html_url}",
+        "summaryPaths": ["body"],
+        "summaryIsBody": true,
+        "authorPaths": ["author.login"],
+        "publishedAtPath": "published_at",
+        "publishedAtUtcOffset": "+00:00",
+        "externalIdPath": "id",
+        "requireBoolean": { "path": "draft", "equals": false },
+        "_aihot": { "initialBackfillLimit": 3 }
+      },
+      "tier": "T1",
+      "owner_entity_id": "haphic",
+      "participation_mode": "editorial",
+      "interval_minutes": 1440,
+      "tags": ["软件更新", "GitHub"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "gh-hite",
+      "name": "HiTE · GitHub Releases",
+      "kind": "json_list",
+      "config": {
+        "url": "https://api.github.com/repos/CSU-KangHu/HiTE/releases?per_page=8",
+        "mode": "json_api",
+        "titlePaths": ["name", "tag_name"],
+        "urlTemplate": "{raw:html_url}",
+        "summaryPaths": ["body"],
+        "summaryIsBody": true,
+        "authorPaths": ["author.login"],
+        "publishedAtPath": "published_at",
+        "publishedAtUtcOffset": "+00:00",
+        "externalIdPath": "id",
+        "requireBoolean": { "path": "draft", "equals": false },
+        "_aihot": { "initialBackfillLimit": 3 }
+      },
+      "tier": "T1",
+      "owner_entity_id": "hite",
+      "participation_mode": "editorial",
+      "interval_minutes": 1440,
+      "tags": ["软件更新", "GitHub"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "gh-scanpy",
+      "name": "Scanpy · GitHub Releases",
+      "kind": "json_list",
+      "config": {
+        "url": "https://api.github.com/repos/scverse/scanpy/releases?per_page=8",
+        "mode": "json_api",
+        "titlePaths": ["name", "tag_name"],
+        "urlTemplate": "{raw:html_url}",
+        "summaryPaths": ["body"],
+        "summaryIsBody": true,
+        "authorPaths": ["author.login"],
+        "publishedAtPath": "published_at",
+        "publishedAtUtcOffset": "+00:00",
+        "externalIdPath": "id",
+        "requireBoolean": { "path": "draft", "equals": false },
+        "_aihot": { "initialBackfillLimit": 3 }
+      },
+      "tier": "T1",
+      "owner_entity_id": "scanpy",
+      "participation_mode": "editorial",
+      "interval_minutes": 1440,
+      "tags": ["软件更新", "GitHub"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "gh-syri",
+      "name": "SyRI · GitHub Releases",
+      "kind": "json_list",
+      "config": {
+        "url": "https://api.github.com/repos/schneebergerlab/syri/releases?per_page=8",
+        "mode": "json_api",
+        "titlePaths": ["name", "tag_name"],
+        "urlTemplate": "{raw:html_url}",
+        "summaryPaths": ["body"],
+        "summaryIsBody": true,
+        "authorPaths": ["author.login"],
+        "publishedAtPath": "published_at",
+        "publishedAtUtcOffset": "+00:00",
+        "externalIdPath": "id",
+        "requireBoolean": { "path": "draft", "equals": false },
+        "_aihot": { "initialBackfillLimit": 3 }
+      },
+      "tier": "T1",
+      "owner_entity_id": "syri",
+      "participation_mode": "editorial",
+      "interval_minutes": 1440,
+      "tags": ["软件更新", "GitHub"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "gh-nf-core-tools",
+      "name": "nf-core/tools · GitHub Releases",
+      "kind": "json_list",
+      "config": {
+        "url": "https://api.github.com/repos/nf-core/tools/releases?per_page=8",
+        "mode": "json_api",
+        "titlePaths": ["name", "tag_name"],
+        "urlTemplate": "{raw:html_url}",
+        "summaryPaths": ["body"],
+        "summaryIsBody": true,
+        "authorPaths": ["author.login"],
+        "publishedAtPath": "published_at",
+        "publishedAtUtcOffset": "+00:00",
+        "externalIdPath": "id",
+        "requireBoolean": { "path": "draft", "equals": false },
+        "_aihot": { "initialBackfillLimit": 3 }
+      },
+      "tier": "T1",
+      "owner_entity_id": "nf-core",
+      "participation_mode": "editorial",
+      "interval_minutes": 1440,
+      "tags": ["软件更新", "GitHub"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "external-evoldir",
+      "name": "EvolDir · 进化生物学社区",
+      "kind": "external",
+      "config": {},
+      "tier": "T2",
+      "owner_entity_id": "evoldir",
+      "participation_mode": "editorial",
+      "interval_minutes": 720,
+      "tags": ["社区", "会议与培训"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "external-pubmed",
+      "name": "PubMed · 自定义检索推送",
+      "kind": "external",
+      "config": {},
+      "tier": "T1",
+      "owner_entity_id": "pubmed",
+      "participation_mode": "editorial",
+      "interval_minutes": 720,
+      "tags": ["数据库", "聚合"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "external-ncbi-datasets",
+      "name": "NCBI Datasets · 新发布参考基因组",
+      "kind": "external",
+      "config": {},
+      "tier": "T1",
+      "owner_entity_id": "ncbi",
+      "participation_mode": "editorial",
+      "interval_minutes": 720,
+      "tags": ["数据资源", "基因组"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "gh-flye",
+      "name": "Flye · GitHub Releases",
+      "kind": "json_list",
+      "config": {
+        "url": "https://api.github.com/repos/mikolmogorov/Flye/releases?per_page=8",
+        "mode": "json_api",
+        "titlePaths": ["name", "tag_name"],
+        "urlTemplate": "{raw:html_url}",
+        "summaryPaths": ["body"],
+        "summaryIsBody": true,
+        "authorPaths": ["author.login"],
+        "publishedAtPath": "published_at",
+        "publishedAtUtcOffset": "+00:00",
+        "externalIdPath": "id",
+        "requireBoolean": { "path": "draft", "equals": false },
+        "_aihot": { "initialBackfillLimit": 3 }
+      },
+      "tier": "T1",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 1440,
+      "tags": ["软件更新", "GitHub"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "gh-yahs",
+      "name": "YaHS · GitHub Releases",
+      "kind": "json_list",
+      "config": {
+        "url": "https://api.github.com/repos/c-zhou/yahs/releases?per_page=8",
+        "mode": "json_api",
+        "titlePaths": ["name", "tag_name"],
+        "urlTemplate": "{raw:html_url}",
+        "summaryPaths": ["body"],
+        "summaryIsBody": true,
+        "authorPaths": ["author.login"],
+        "publishedAtPath": "published_at",
+        "publishedAtUtcOffset": "+00:00",
+        "externalIdPath": "id",
+        "requireBoolean": { "path": "draft", "equals": false },
+        "_aihot": { "initialBackfillLimit": 3 }
+      },
+      "tier": "T1",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 1440,
+      "tags": ["软件更新", "GitHub"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "gh-bcftools",
+      "name": "BCFtools · GitHub Releases",
+      "kind": "json_list",
+      "config": {
+        "url": "https://api.github.com/repos/samtools/bcftools/releases?per_page=8",
+        "mode": "json_api",
+        "titlePaths": ["name", "tag_name"],
+        "urlTemplate": "{raw:html_url}",
+        "summaryPaths": ["body"],
+        "summaryIsBody": true,
+        "authorPaths": ["author.login"],
+        "publishedAtPath": "published_at",
+        "publishedAtUtcOffset": "+00:00",
+        "externalIdPath": "id",
+        "requireBoolean": { "path": "draft", "equals": false },
+        "_aihot": { "initialBackfillLimit": 3 }
+      },
+      "tier": "T1",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 1440,
+      "tags": ["软件更新", "GitHub"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "gh-dsuite",
+      "name": "Dsuite · GitHub Releases",
+      "kind": "json_list",
+      "config": {
+        "url": "https://api.github.com/repos/millanek/Dsuite/releases?per_page=8",
+        "mode": "json_api",
+        "titlePaths": ["name", "tag_name"],
+        "urlTemplate": "{raw:html_url}",
+        "summaryPaths": ["body"],
+        "summaryIsBody": true,
+        "authorPaths": ["author.login"],
+        "publishedAtPath": "published_at",
+        "publishedAtUtcOffset": "+00:00",
+        "externalIdPath": "id",
+        "requireBoolean": { "path": "draft", "equals": false },
+        "_aihot": { "initialBackfillLimit": 3 }
+      },
+      "tier": "T1",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 1440,
+      "tags": ["软件更新", "GitHub"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "epmc-journals-fish-aquaculture",
+      "name": "PubMed · 鱼类遗传与水产基因组核心期刊",
+      "kind": "json_list",
+      "config": {
+        "url": "https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=(ISSN%3A%220044-8486%22%20OR%20ISSN%3A%221753-5131%22%20OR%20ISSN%3A%221436-2228%22%20OR%20ISSN%3A%221874-7787%22%20OR%20ISSN%3A%220022-1112%22%20OR%20ISSN%3A%221752-4571%22%20OR%20ISSN%3A%221755-098X%22%20OR%20ISSN%3A%220999-193X%22)&resultType=core&pageSize=30&sort=P_PDATE_D%20desc&format=json",
+        "mode": "json_api",
+        "itemsPath": "resultList.result",
+        "titlePaths": ["title"],
+        "urlTemplate": "https://doi.org/{raw:doi}",
+        "urlTemplateFallback": "https://pubmed.ncbi.nlm.nih.gov/{pmid}/",
+        "summaryPaths": ["abstractText"],
+        "summaryIsBody": true,
+        "authorPaths": ["authorString"],
+        "publishedAtPath": "firstPublicationDate",
+        "publishedAtUtcOffset": "+00:00",
+        "externalIdPath": "id",
+        "_aihot": { "initialBackfillLimit": 15 }
+      },
+      "tier": "T1",
+      "owner_entity_id": "pubmed",
+      "participation_mode": "editorial",
+      "interval_minutes": 720,
+      "tags": ["核心期刊", "鱼类水产", "基因组"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "epmc-journals-genetics-evodevo",
+      "name": "PubMed · 遗传学、性染色体与 TE 演化期刊",
+      "kind": "json_list",
+      "config": {
+        "url": "https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=(ISSN%3A%221553-7390%22%20OR%20ISSN%3A%220016-6731%22%20OR%20ISSN%3A%222160-1836%22%20OR%20ISSN%3A%221759-8753%22%20OR%20ISSN%3A%220018-067X%22%20OR%20ISSN%3A%221010-061X%22%20OR%20ISSN%3A%222730-7182%22%20OR%20ISSN%3A%221471-2164%22%20OR%20ISSN%3A%221055-7903%22)&resultType=core&pageSize=30&sort=P_PDATE_D%20desc&format=json",
+        "mode": "json_api",
+        "itemsPath": "resultList.result",
+        "titlePaths": ["title"],
+        "urlTemplate": "https://doi.org/{raw:doi}",
+        "urlTemplateFallback": "https://pubmed.ncbi.nlm.nih.gov/{pmid}/",
+        "summaryPaths": ["abstractText"],
+        "summaryIsBody": true,
+        "authorPaths": ["authorString"],
+        "publishedAtPath": "firstPublicationDate",
+        "publishedAtUtcOffset": "+00:00",
+        "externalIdPath": "id",
+        "_aihot": { "initialBackfillLimit": 15 }
+      },
+      "tier": "T1",
+      "owner_entity_id": "pubmed",
+      "participation_mode": "editorial",
+      "interval_minutes": 720,
+      "tags": ["核心期刊", "遗传演化", "转座元件"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "epmc-journals-general-evobio",
+      "name": "PubMed · 综合顶刊与发育生物学演化精选",
+      "kind": "json_list",
+      "config": {
+        "url": "https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=(ISSN%3A%220027-8424%22%20OR%20ISSN%3A%222375-2548%22%20OR%20ISSN%3A%222041-1723%22%20OR%20ISSN%3A%222399-3642%22%20OR%20ISSN%3A%220950-1991%22%20OR%20ISSN%3A%221534-5807%22%20OR%20ISSN%3A%220962-8436%22)%20AND%20(%22evolution%22%20OR%20%22whole-genome%20duplication%22%20OR%20%22sex%20chromosome%22%20OR%20%22sex%20determination%22%20OR%20%22transposable%20element%22%20OR%20%22teleost%22%20OR%20%22salmonid%22%20OR%20%22pangenome%22%20OR%20%22comparative%20genomics%22)&resultType=core&pageSize=30&sort=P_PDATE_D%20desc&format=json",
+        "mode": "json_api",
+        "itemsPath": "resultList.result",
+        "titlePaths": ["title"],
+        "urlTemplate": "https://doi.org/{raw:doi}",
+        "urlTemplateFallback": "https://pubmed.ncbi.nlm.nih.gov/{pmid}/",
+        "summaryPaths": ["abstractText"],
+        "summaryIsBody": true,
+        "authorPaths": ["authorString"],
+        "publishedAtPath": "firstPublicationDate",
+        "publishedAtUtcOffset": "+00:00",
+        "externalIdPath": "id",
+        "_aihot": { "initialBackfillLimit": 15 }
+      },
+      "tier": "T1",
+      "owner_entity_id": "pubmed",
+      "participation_mode": "editorial",
+      "interval_minutes": 720,
+      "tags": ["核心期刊", "综合顶刊", "演化发育"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.evobioradar.stack</string>
+  <key>WorkingDirectory</key>
+  <string>/Users/YOUR_USERNAME/EvoBioRadar</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/docker</string>
+    <string>compose</string>
+    <string>-f</string>
+    <string>docker-compose.yml</string>
+    <string>-f</string>
+    <string>docker-compose.macmini.yml</string>
+    <string>up</string>
+    <string>-d</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/tmp/evobioradar-launchd.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/evobioradar-launchd.err.log</string>
+</dict>
+</plist>

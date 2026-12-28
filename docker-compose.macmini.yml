@@ -1,0 +1,62 @@
+# Production override for running EvoBioRadar 24/7 on a Mac mini.
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.macmini.yml up -d --build
+#
+# Adds:
+#   - Docker JSON log rotation (prevents SSD growth on 24/7 hosts)
+#   - Automatic scheduled Python collector container (PubMed / Email newsletters / NCBI Datasets / EvolDir)
+#   - Production collection & model flags enabled by default
+
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  db:
+    logging: *default-logging
+
+  api:
+    logging: *default-logging
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://aihot:${POSTGRES_PASSWORD:-aihot}@db:5432/aihot
+      AIHOT_DATA_DIR: /data
+      API_HOST: 0.0.0.0
+      API_PORT: "3000"
+      SITE_URL: ${SITE_URL:-http://localhost:3000}
+      AIHOT_RELEASE: ${AIHOT_RELEASE:-}
+      COLLECT_ENABLED: ${COLLECT_ENABLED:-true}
+      MODEL_CALLS_ENABLED: ${MODEL_CALLS_ENABLED:-true}
+      INGEST_RATE_LIMIT: ${INGEST_RATE_LIMIT:-30}
+      EVOBIO_WRITE_PROTECT: ${EVOBIO_WRITE_PROTECT:-false}
+
+  worker:
+    logging: *default-logging
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://aihot:${POSTGRES_PASSWORD:-aihot}@db:5432/aihot
+      AIHOT_DATA_DIR: /data
+      COLLECT_ENABLED: ${COLLECT_ENABLED:-true}
+      MODEL_CALLS_ENABLED: ${MODEL_CALLS_ENABLED:-true}
+      INGEST_RATE_LIMIT: ${INGEST_RATE_LIMIT:-30}
+      EVOBIO_WRITE_PROTECT: ${EVOBIO_WRITE_PROTECT:-false}
+
+  collector:
+    build:
+      context: .
+      dockerfile: Dockerfile.collector
+      args:
+        PYTHON_IMAGE: ${PYTHON_IMAGE:-python:3.12-slim}
+    image: evobioradar-collector
+    restart: unless-stopped
+    logging: *default-logging
+    env_file: .env
+    environment:
+      EVOBIORADAR_API_URL: http://api:3000
+      COLLECTOR_FAST_INTERVAL_SEC: ${COLLECTOR_FAST_INTERVAL_SEC:-21600}
+      COLLECTOR_SLOW_INTERVAL_SEC: ${COLLECTOR_SLOW_INTERVAL_SEC:-43200}
+    depends_on:
+      api:
+        condition: service_started

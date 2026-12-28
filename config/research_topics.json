@@ -1,0 +1,255 @@
+{
+  "version": "2026-v5.0",
+  "topics": [
+    {
+      "slug": "pangenome-graph",
+      "name": "泛基因组图谱与结构变异",
+      "nameEn": "Pangenome Graph",
+      "openalexQuery": "pangenome graph variation graph",
+      "description": "多基因组图谱构建、图上比对与复杂结构变异解析。",
+      "tags": ["泛基因组", "结构变异"],
+      "keywords": ["pangenome graph", "pangenome", "variation graph", "pggb", "minigraph", "cactus", "vg giraffe", "pan-genome", "泛基因组"],
+      "excludeKeywords": []
+    },
+    {
+      "slug": "cell-type-evolution",
+      "name": "跨物种单细胞与细胞类型演化",
+      "nameEn": "Cell Type Evolution",
+      "openalexQuery": "cell type evolution single-cell",
+      "description": "利用单细胞与空间多组学重建祖先细胞状态及细胞类型创新。",
+      "tags": ["跨物种单细胞", "细胞类型演化"],
+      "keywords": ["cell type evolution", "cross-species single-cell", "single-cell atlas", "single-nucleus", "snrna-seq", "scrna-seq", "orthologous cell type", "细胞类型演化", "跨物种单细胞"],
+      "excludeKeywords": []
+    },
+    {
+      "slug": "regulatory-evolution",
+      "name": "顺式调控与增强子演化",
+      "nameEn": "Regulatory Evolution",
+      "openalexQuery": "cis-regulatory enhancer evolution",
+      "description": "CRE、增强子周转、染色质可及性与顺式调控演化。",
+      "tags": ["顺式调控演化", "顺式调控", "表观遗传"],
+      "keywords": ["cis-regulatory", "enhancer turnover", "regulatory evolution", "atac-seq", "chromatin accessibility", "mpra", "顺式调控", "增强子演化"],
+      "excludeKeywords": []
+    },
+    {
+      "slug": "evo-devo-constraints",
+      "name": "演化发育约束与形态创新",
+      "nameEn": "Evo-Devo Constraints",
+      "openalexQuery": "evo-devo developmental constraint evolution",
+      "description": "发育调控网络约束、同源模块重组与器官发生演化。",
+      "tags": ["演化发育", "发育约束"],
+      "keywords": ["evo-devo", "developmental constraint", "gene regulatory network", "grn", "morphological innovation", "organogenesis", "hox", "演化发育", "发育约束"],
+      "excludeKeywords": []
+    },
+    {
+      "slug": "ancestral-recombination-graph",
+      "name": "祖先重组图（ARG）推断",
+      "nameEn": "Ancestral Recombination Graph",
+      "openalexQuery": "ancestral recombination graph tree sequence",
+      "description": "大规模 ARG 重建、基因树沿基因组变异及群体历史推断。",
+      "tags": ["群体遗传", "祖先重组图"],
+      "keywords": ["ancestral recombination graph", "tree sequence", "tsinfer", "tskit", "relate", "singer", "arg-needle", "msprime", "祖先重组图"],
+      "excludeKeywords": []
+    },
+    {
+      "slug": "genome-foundation-models",
+      "name": "基因组基础模型与 AI 生物学",
+      "nameEn": "Genome Foundation Models",
+      "openalexQuery": "DNA language model genome foundation model",
+      "description": "DNA/蛋白质语言模型、零样本变异效应预测与生成式序列设计。",
+      "tags": ["基因组基础模型", "基因组大模型", "蛋白质模型"],
+      "keywords": ["genome language model", "dna language model", "foundation model", "evo 2", "nucleotide transformer", "esm", "alphafold", "protein language model", "基因组基础模型", "基因组大模型"],
+      "excludeKeywords": []
+    },
+    {
+      "slug": "lineage-rediploidization",
+      "name": "全基因组复制与重二倍化演化",
+      "nameEn": "Lineage-specific Rediploidization",
+      "openalexQuery": "whole-genome duplication rediploidization ohnolog",
+      "description": "WGD 后亚基因组优势、AORe/LORe 重二倍化分化与重复基因命运。",
+      "tags": ["全基因组复制", "重二倍化", "植物多倍体"],
+      "keywords": ["whole-genome duplication", "whole genome duplication", "rediploidization", "ohnolog", "aore", "lore", "subgenome dominance", "allopolyploid", "polyploid", "全基因组复制", "重二倍化", "多倍体"],
+      "excludeKeywords": []
+    },
+    {
+      "slug": "te-exaptation",
+      "name": "转座元件驯化与基因组扩张",
+      "nameEn": "Transposable Element Exaptation",
+      "openalexQuery": "transposable element evolution exaptation",
+      "description": "TE 爆发、顺式调控元件借用、基因组大小演化与宿主抑制机制。",
+      "tags": ["转座元件", "基因组大小"],
+      "keywords": ["transposable element", "retrotransposon", "te domestication", "te exaptation", "genome size evolution", "genome expansion", "hite", "edta", "转座元件", "转座子"],
+      "excludeKeywords": []
+    },
+    {
+      "slug": "sex-chromosome-turnover",
+      "name": "性染色体周转与性别决定演化",
+      "nameEn": "Sex Chromosome Turnover",
+      "openalexQuery": "sex chromosome turnover sex determination evolution",
+      "description": "主效性别决定基因起源、重组抑制、性逆转与性别系统转换。",
+      "tags": ["性染色体", "性别决定", "性别系统"],
+      "keywords": ["sex chromosome", "sex determination", "sex-determining", "sex reversal", "recombination suppression", "hermaphroditism", "gonochorism", "sdy", "dmrt", "性染色体", "性别决定", "性逆转"],
+      "excludeKeywords": []
+    },
+    {
+      "slug": "adaptive-introgression",
+      "name": "适应性渐渗与杂交物种形成",
+      "nameEn": "Adaptive Introgression",
+      "openalexQuery": "adaptive introgression hybridization speciation",
+      "description": "跨物种基因流、渐渗适应、杂交带演化与网状系统发育。",
+      "tags": ["适应性渐渗", "物种形成"],
+      "keywords": ["adaptive introgression", "introgression", "hybridization", "gene flow", "hybrid speciation", "dsuite", "ab-baba", "d-statistic", "适应性渐渗", "杂交物种形成"],
+      "excludeKeywords": []
+    },
+    {
+      "slug": "t2t-haplotype-assembly",
+      "name": "端粒到端粒（T2T）与单倍型组装",
+      "nameEn": "T2T & Haplotype Assembly",
+      "openalexQuery": "telomere-to-telomere haplotype-resolved genome assembly",
+      "description": "超长读长 HiFi/ONT 端粒到端粒组装、多倍体分型与着丝粒结构。",
+      "tags": ["基因组组装", "长读长测序"],
+      "keywords": ["telomere-to-telomere", "t2t", "haplotype-resolved", "phased assembly", "hifiasm", "verkko", "yahs", "haphic", "centromere", "端粒到端粒", "单倍型组装"],
+      "excludeKeywords": []
+    },
+    {
+      "slug": "supergene-inversions",
+      "name": "超级基因与染色体倒位适应",
+      "nameEn": "Supergenes & Inversions",
+      "openalexQuery": "supergene chromosomal inversion adaptation",
+      "description": "染色体倒位维持共适应等位基因组合、平衡选择与生态分化。",
+      "tags": ["结构变异", "超级基因"],
+      "keywords": ["supergene", "chromosomal inversion", "inversion polymorphism", "structural variant", "balancing selection", "ecotype", "超级基因", "染色体倒位"],
+      "excludeKeywords": []
+    },
+    {
+      "slug": "phylogenetic-comparative",
+      "name": "系统发育比较与宏演化统计",
+      "nameEn": "Phylogenetic Comparative Methods",
+      "openalexQuery": "phylogenetic comparative methods diversification rate",
+      "description": "系统发育广义最小二乘、性状演化模型与物种多样化速率推断。",
+      "tags": ["系统发育统计", "宏演化"],
+      "keywords": ["phylogenetic comparative", "pgls", "phylolm", "diversification rate", "trait evolution", "revbayes", "beast", "iq-tree", "astral", "系统发育比较", "性状演化"],
+      "excludeKeywords": []
+    },
+    {
+      "slug": "domestication-rapid-adaptation",
+      "name": "驯化、平行演化与快速适应",
+      "nameEn": "Domestication & Rapid Adaptation",
+      "openalexQuery": "domestication parallel evolution rapid adaptation genomics",
+      "description": "人工驯化选择印记、多基因平行适应及环境压力下的快速演化。",
+      "tags": ["驯化与适应", "平行演化"],
+      "keywords": ["domestication", "rapid adaptation", "parallel evolution", "convergent evolution", "selective sweep", "aquaculture breeding", "artificial selection", "驯化", "平行演化", "快速适应"],
+      "excludeKeywords": []
+    },
+    {
+      "slug": "selection-scans",
+      "name": "常规自然选择扫描与群体分化",
+      "nameEn": "Selection Scans",
+      "openalexQuery": "genome-wide selection scan positive selection",
+      "description": "基于 Fst、Tajima's D、XP-EHH 等经典统计量的全基因组选择扫描（稳定对照基线）。",
+      "tags": ["选择扫描", "群体遗传"],
+      "keywords": ["selection scan", "positive selection", "fst", "xp-ehh", "ihs", "tajima", "sweepfinder", "genome-wide scan", "选择扫描", "正选择"],
+      "excludeKeywords": []
+    },
+    {
+      "slug": "fish-aquaculture-genomics",
+      "name": "鱼类与水产基因组演化",
+      "nameEn": "Fish & Aquaculture Genomics",
+      "openalexQuery": "salmonid teleost fish comparative genomics aquaculture",
+      "description": "鲑科、硬骨鱼、鲤科与鲷科的基因组演化、驯化育种与环境适应。",
+      "tags": ["水生与鱼类演化"],
+      "keywords": ["salmonid", "rainbow trout", "oncorhynchus", "salmo salar", "coho", "teleost", "cichlid", "cyprinid", "aquaculture genomics", "鲑科", "虹鳟", "银鲑", "硬骨鱼"],
+      "excludeKeywords": []
+    },
+    {
+      "slug": "ancient-dna-paleogenomics",
+      "name": "古 DNA 与古基因组学",
+      "nameEn": "Ancient DNA & Paleogenomics",
+      "openalexQuery": "ancient DNA paleogenomics evolution",
+      "description": "古DNA重建历史种群动态、灭绝谱系、驯化起源与气候适应。",
+      "tags": ["古基因组"],
+      "keywords": ["ancient dna", "adna", "paleogenomics", "paleogenome", "archaeogenomics", "ancient genome", "古基因组", "古dna"],
+      "excludeKeywords": []
+    },
+    {
+      "slug": "three-d-genome-chromatin",
+      "name": "三维基因组与染色质构象演化",
+      "nameEn": "3D Genome & Chromatin Evolution",
+      "openalexQuery": "3D genome chromatin evolution TAD",
+      "description": "TAD 边界、染色质环与核区室重塑及其在调控演化中的作用。",
+      "tags": ["三维基因组", "表观遗传"],
+      "keywords": ["3d genome", "chromatin conformation", "tad boundary", "hi-c", "a/b compartment", "chromatin loop", "三维基因组", "染色质构象"],
+      "excludeKeywords": []
+    },
+    {
+      "slug": "spatial-transcriptomics-evo",
+      "name": "空间转录组与多组学演化",
+      "nameEn": "Spatial Transcriptomics Evolution",
+      "openalexQuery": "spatial transcriptomics cross-species evolution",
+      "description": "跨物种空间转录组与原位多组学图谱比较与组织结构创新。",
+      "tags": ["空间转录组"],
+      "keywords": ["spatial transcriptomics", "spatial omics", "stereo-seq", "visium", "merfish", "spatial atlas", "空间转录组", "空间组学"],
+      "excludeKeywords": []
+    },
+    {
+      "slug": "protein-structure-evolution",
+      "name": "蛋白质结构与分子共演化",
+      "nameEn": "Protein Structure Evolution",
+      "openalexQuery": "protein structure evolution Foldseek AlphaFold",
+      "description": "基于结构比对的深层同源识别、蛋白质折叠演化与共演化网络。",
+      "tags": ["蛋白质演化"],
+      "keywords": ["protein structure evolution", "foldseek", "structural homology", "protein folding evolution", "ancestral sequence reconstruction", "coevolution", "蛋白质结构演化", "深层同源"],
+      "excludeKeywords": []
+    },
+    {
+      "slug": "host-microbiome-coevolution",
+      "name": "宿主与微生物共演化",
+      "nameEn": "Host-Microbiome Coevolution",
+      "openalexQuery": "host microbiome coevolution hologenome",
+      "description": "共生微生物群落与宿主协同演化、水平基因转移与生态位分化。",
+      "tags": ["微生物共演化"],
+      "keywords": ["host-microbiome", "coevolution", "holobiont", "hologenome", "symbiont evolution", "horizontal gene transfer", "微生物共演化", "水平基因转移"],
+      "excludeKeywords": []
+    },
+    {
+      "slug": "organelle-mitogenomics",
+      "name": "细胞器与线粒体基因组演化",
+      "nameEn": "Organelle & Mitogenomics",
+      "openalexQuery": "mitochondrial genome evolution mitogenome chloroplast",
+      "description": "线粒体/叶绿体基因组重排、核质互作、线粒体适应与系统发育。",
+      "tags": ["细胞器基因组"],
+      "keywords": ["mitogenome", "mitochondrial genome", "chloroplast genome", "plastid genome", "mito-nuclear", "organelle evolution", "线粒体基因组", "叶绿体基因组"],
+      "excludeKeywords": []
+    },
+    {
+      "slug": "hybridization-speciation",
+      "name": "生殖隔离与物种形成基因组",
+      "nameEn": "Reproductive Isolation & Speciation",
+      "openalexQuery": "reproductive isolation speciation genomics",
+      "description": "遗传不相容性、交配前后隔离、生殖屏障与物种形成机制。",
+      "tags": ["生殖隔离", "物种形成"],
+      "keywords": ["reproductive isolation", "bateson-dobzhansky-muller", "speciation barrier", "speciation genomics", "postzygotic", "prezygotic", "生殖隔离", "物种形成"],
+      "excludeKeywords": []
+    },
+    {
+      "slug": "comparative-transcriptomics",
+      "name": "比较转录组与表达演化",
+      "nameEn": "Comparative Transcriptomics",
+      "openalexQuery": "comparative transcriptomics gene expression evolution",
+      "description": "跨物种表达保守与创新、剂量补偿、重复基因亚功能化与新功能化。",
+      "tags": ["比较转录组"],
+      "keywords": ["comparative transcriptomics", "expression evolution", "dosage compensation", "subfunctionalization", "neofunctionalization", "orthologous expression", "比较转录组", "表达演化"],
+      "excludeKeywords": []
+    },
+    {
+      "slug": "cancer-clonal-evolution",
+      "name": "进化医学与肿瘤克隆演化",
+      "nameEn": "Cancer & Clonal Evolution",
+      "openalexQuery": "cancer clonal evolution somatic selection",
+      "description": "肿瘤克隆演化建模、体细胞选择统计及对群体演化研究的跨界启发。",
+      "tags": ["进化医学与肿瘤", "跨界迁移"],
+      "keywords": ["clonal evolution", "cancer evolution", "somatic evolution", "tumor phylogeny", "evolutionary medicine", "肿瘤演化", "克隆演化"],
+      "excludeKeywords": []
+    }
+  ]
+}
