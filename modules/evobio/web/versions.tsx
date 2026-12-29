@@ -1,5 +1,6 @@
 import { useLoaderData } from "react-router";
 import { apiGet, cachedPage } from "@aihot/web/lib/api.server";
+import { pageReuse } from "@aihot/web/lib/page-reuse";
 import { Link } from "@aihot/web/lib/link";
 import { L } from "@aihot/web/lib/i18n";
 import { PhoneBar } from "@aihot/web/components/shell/PhoneBar";
@@ -11,6 +12,8 @@ export const handle: Screen = { tab: "me", name: L("文献版本", "Versions") }
 export { pageHeaders as headers } from "@aihot/web/lib/api.server";
 
 const PAGE_SIZE = 48;
+
+export const { clientLoader, shouldRevalidate } = pageReuse<typeof loader>();
 
 const STATUS_TABS = [
   { key: "all", label: "全部文献" },

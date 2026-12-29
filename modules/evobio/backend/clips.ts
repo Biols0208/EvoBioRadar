@@ -42,6 +42,7 @@ interface ClipRow {
   published_at: string | null;
   summary: string | null;
   content_md: string | null;
+  content_length?: number | null;
   cover_url: string | null;
   tags: string[] | null;
   note: string | null;
@@ -75,6 +76,10 @@ function rowToClip(row: ClipRow, projectNames?: string[]): ClipItem {
   const catsFromArr = normalizeClipCategories(row.categories);
   const singleCat = normalizeClipCategory(row.category) ?? "general";
   const categories: ClipCategory[] = catsFromArr.length > 0 ? catsFromArr : [singleCat];
+  const contentLength = row.content_md != null
+    ? row.content_md.length
+    : Math.max(0, Number(row.content_length ?? 0) || 0);
+  const hasContent = contentLength > 0;
   return {
     id: row.id,
     kind,
@@ -86,7 +91,9 @@ function rowToClip(row: ClipRow, projectNames?: string[]): ClipItem {
     author: row.author,
     publishedAt: row.published_at,
     summary: row.summary,
-    contentMd: row.content_md,
+    contentMd: row.content_md ?? null,
+    hasContent,
+    contentLength,
     coverUrl: row.cover_url,
     tags: Array.isArray(row.tags) ? row.tags : [],
     note: row.note,
@@ -237,6 +244,8 @@ async function fetchUrlSnapshot(url: string): Promise<{
   }
 }
 
+let legacyCategoriesChecked = false;
+
 export async function listClips(opts?: {
   kind?: string;
   category?: string;
@@ -254,38 +263,41 @@ export async function listClips(opts?: {
   const tagFilter = opts?.tag?.trim() || null;
   const kw = opts?.q?.trim() ? `%${opts.q.trim()}%` : null;
 
-  // Auto-backfill legacy rows where categories[] is still empty (0-Token, fast, once per unmigrated clip)
-  try {
-    const emptyRows = await sql<{
-      id: string;
-      title: string;
-      source_name: string;
-      summary: string | null;
-      content_md: string | null;
-      tags: string[] | null;
-      url: string | null;
-    }[]>`
-      SELECT id, title, source_name, summary, content_md, tags, url
-      FROM evobio_clips
-      WHERE cardinality(categories) = 0
-      LIMIT 300`;
-    for (const r of emptyRows) {
-      const nextCats = classifyClipCategories({
-        title: r.title,
-        sourceName: r.source_name,
-        summary: r.summary,
-        contentMd: r.content_md,
-        tags: r.tags ?? [],
-        url: r.url,
-      });
-      await sql`
-        UPDATE evobio_clips
-        SET category = ${nextCats[0]!},
-            categories = ${nextCats}
-        WHERE id = ${r.id}`;
+  // Auto-backfill legacy rows where categories[] is still empty (0-Token, fast, once per process once drained)
+  if (!legacyCategoriesChecked) {
+    try {
+      const emptyRows = await sql<{
+        id: string;
+        title: string;
+        source_name: string;
+        summary: string | null;
+        content_md: string | null;
+        tags: string[] | null;
+        url: string | null;
+      }[]>`
+        SELECT id, title, source_name, summary, content_md, tags, url
+        FROM evobio_clips
+        WHERE cardinality(categories) = 0
+        LIMIT 300`;
+      for (const r of emptyRows) {
+        const nextCats = classifyClipCategories({
+          title: r.title,
+          sourceName: r.source_name,
+          summary: r.summary,
+          contentMd: r.content_md,
+          tags: r.tags ?? [],
+          url: r.url,
+        });
+        await sql`
+          UPDATE evobio_clips
+          SET category = ${nextCats[0]!},
+              categories = ${nextCats}
+          WHERE id = ${r.id}`;
+      }
+      if (emptyRows.length < 300) legacyCategoriesChecked = true;
+    } catch {
+      // Non-fatal if column isn't populated yet.
     }
-  } catch {
-    // Non-fatal if column isn't populated yet.
   }
 
   const [countRows, catRows, totalRows, rows] = await Promise.all([
@@ -318,7 +330,7 @@ export async function listClips(opts?: {
           OR coalesce(url, '') ILIKE ${kw}
         )` : sql``}`,
     sql<ClipRow[]>`
-      SELECT id, kind, category, categories, title, url, source_name, author, published_at, summary, content_md, cover_url, tags, note, fetch_status, created_at, updated_at
+      SELECT id, kind, category, categories, title, url, source_name, author, published_at, summary, NULL::text AS content_md, length(coalesce(content_md, ''))::int AS content_length, cover_url, tags, note, fetch_status, created_at, updated_at
       FROM evobio_clips
       WHERE 1=1
         ${kindFilter ? sql`AND kind = ${kindFilter}` : sql``}
@@ -735,6 +747,26 @@ export async function importMarkdownClips(input: {
     if (res.ok && res.item) items.push(res.item);
   }
   return { ok: true, imported: items.length, items };
+}
+
+export async function getClipById(id: string): Promise<ClipItem | null> {
+  const [row] = await sql<ClipRow[]>`
+    SELECT id, kind, category, categories, title, url, source_name, author, published_at, summary, content_md, cover_url, tags, note, fetch_status, created_at, updated_at
+    FROM evobio_clips
+    WHERE id = ${id}
+    LIMIT 1`;
+  if (!row) return null;
+  const projRows = await sql<{ title: string }[]>`
+    SELECT rp.title
+    FROM evobio_project_items pi
+    JOIN evobio_research_projects rp ON rp.id = pi.project_id
+    WHERE pi.item_key = ${`clip:${row.id}`}
+    ORDER BY pi.added_at DESC`;
+  const projectNames: string[] = [];
+  for (const p of projRows) {
+    if (!projectNames.includes(p.title)) projectNames.push(p.title);
+  }
+  return rowToClip(row, projectNames);
 }
 
 export async function updateClip(

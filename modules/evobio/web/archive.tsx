@@ -2,7 +2,8 @@
 // with note editing, label switching, and 1-click restore back to 精选 / 全部.
 import { useMemo, useState } from "react";
 import { useLoaderData } from "react-router";
-import { apiGet, cachedPage } from "@aihot/web/lib/api.server";
+import { apiGet, clientReusePage } from "@aihot/web/lib/api.server";
+import { invalidatePageReuse, pageReuse } from "@aihot/web/lib/page-reuse";
 import { Link } from "@aihot/web/lib/link";
 import { L } from "@aihot/web/lib/i18n";
 import { clearArchivedFeedbackId, patchCachedFeedbackLabel } from "@aihot/web/lib/scholarly-badges";
@@ -16,6 +17,8 @@ export { pageHeaders as headers } from "@aihot/web/lib/api.server";
 
 const ARCHIVE_PAGE_SIZE = 48;
 
+export const { clientLoader, shouldRevalidate } = pageReuse<typeof loader>();
+
 export async function loader({ request }: { request: Request }) {
   const url = new URL(request.url);
   const label = url.searchParams.get("label") ?? "all";
@@ -26,7 +29,7 @@ export async function loader({ request }: { request: Request }) {
   const data = await apiGet<ArchivedFeedbackResponse>(`/api/site/evobio/archive?${qs.toString()}`, {
     signal: request.signal,
   });
-  return cachedPage(0, data);
+  return clientReusePage(20, data);
 }
 
 export function meta() {
@@ -110,6 +113,7 @@ export default function ArchivePage() {
         return next;
       });
       clearArchivedFeedbackId(item.articleId);
+      invalidatePageReuse("/archive");
       setNotice(`已将《${item.title}》放回信息流，精选与全部页面将重新显示。`);
     } catch {
       setNotice("网络异常，请稍后重试。");
@@ -142,6 +146,7 @@ export default function ArchivePage() {
       }
       const cleanNote = noteToSave && noteToSave.trim() ? noteToSave.trim() : null;
       patchCachedFeedbackLabel(item.articleId, nextLabel, cleanNote);
+      invalidatePageReuse("/archive");
       if (nextLabel === "must_read" || nextLabel === "useful") {
         setItems((prev) => {
           const next = prev.filter((x) => x.articleId !== item.articleId);

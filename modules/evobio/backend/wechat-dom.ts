@@ -24,6 +24,53 @@ const NOISE_SELECTOR = [
   "mp-style-type",
 ].join(", ");
 
+const WEB_NOISE_SELECTOR = [
+  "nav",
+  "header",
+  "footer",
+  "aside",
+  "form",
+  "button",
+  '[role="navigation"]',
+  '[role="banner"]',
+  '[role="contentinfo"]',
+  '[role="complementary"]',
+  ".sidebar",
+  "#sidebar",
+  ".comments",
+  "#comments",
+  ".comment-respond",
+  ".related-posts",
+  ".related-articles",
+  ".share-buttons",
+  ".social-share",
+  ".social-links",
+  ".newsletter",
+  ".cookie-banner",
+  ".ad",
+  ".ads",
+  ".advertisement",
+  ".breadcrumb",
+  ".breadcrumbs",
+  ".pagination",
+  ".nav-links",
+].join(", ");
+
+const WEB_ARTICLE_SELECTORS = [
+  "article",
+  '[itemprop="articleBody"]',
+  ".article-content",
+  ".article-body",
+  ".entry-content",
+  ".post-content",
+  ".post-body",
+  ".story-body",
+  "#content1",
+  "#artibody",
+  "#zoom",
+  "main",
+];
+
 const PROMO_TAIL_RE = /^(?:点击蓝字关注|扫码关注|点赞|在看|分享|往期推荐|精选文章|长按识别二维码|欢迎关注|阅读原文)/;
 const HEADING_PREFIX_RE = /^(?:[一二三四五六七八九十]+[、.．]|0?[1-9][、.．]|\d+\.\d+\s|Part\s*\d+|Step\s*\d+)/i;
 const END_PUNCT_RE = /[。，；：.,;:!?！？]$/;
@@ -36,12 +83,35 @@ export function extractWechatArticleDom(html: string, url: string): ParsedWechat
 
   try {
     const $ = cheerio.load(html);
-    let root = isWechat ? $("#js_content").first() : $("article, main").first();
+    let root = isWechat ? $("#js_content").first() : $();
+    if (!isWechat) {
+      for (const sel of WEB_ARTICLE_SELECTORS) {
+        const candidate = $(sel).first();
+        if (candidate.length && candidate.text().replace(/\s+/g, " ").trim().length >= 180) {
+          root = candidate;
+          break;
+        }
+      }
+      if (!root.length) root = $("article, main").first();
+    }
     if (!root.length) root = $("body").first();
     if (!root.length) return base;
 
     // 1. Remove WeChat chrome, scripts, SVGs, line-number columns, and profile widgets
     root.find(NOISE_SELECTOR).remove();
+    if (!isWechat) {
+      root.find(WEB_NOISE_SELECTOR).remove();
+      root.find("a[href]").each((_, el) => {
+        const a = $(el);
+        const rawHref = (a.attr("href") || "").trim();
+        if (!rawHref || /^(?:#|javascript:|mailto:|data:)/i.test(rawHref)) return;
+        try {
+          a.attr("href", new URL(rawHref, url).href);
+        } catch {
+          // Leave malformed href untouched.
+        }
+      });
+    }
 
     // 2. Reconstruct WeChat code blocks (.code-snippet__fix / .code-snippet) -> <pre><code class="language-...">
     root.find(".code-snippet__fix, .code-snippet").each((_, el) => {
@@ -97,7 +167,15 @@ export function extractWechatArticleDom(html: string, url: string): ParsedWechat
         img.remove();
         return;
       }
-      img.attr("src", src);
+      let resolvedSrc = src;
+      if (!isWechat && !/^data:/i.test(src)) {
+        try {
+          resolvedSrc = new URL(src, url).href;
+        } catch {
+          resolvedSrc = src;
+        }
+      }
+      img.attr("src", resolvedSrc);
       if (!img.attr("alt")) img.attr("alt", "image");
     });
 

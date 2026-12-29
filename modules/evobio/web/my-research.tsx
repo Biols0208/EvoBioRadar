@@ -4,7 +4,8 @@
 // Tab 3: Smart Recommendations & Cross-Species Opportunities (existing 5-strategy feed with + 归入项目)
 import { useMemo, useState } from "react";
 import { useLoaderData } from "react-router";
-import { apiGet, cachedPage } from "@aihot/web/lib/api.server";
+import { apiGet, clientReusePage } from "@aihot/web/lib/api.server";
+import { invalidatePageReuse, pageReuse } from "@aihot/web/lib/page-reuse";
 import { Link } from "@aihot/web/lib/link";
 import { L } from "@aihot/web/lib/i18n";
 import { copyText } from "@aihot/web/lib/clipboard";
@@ -75,6 +76,8 @@ import { UrlPaginationBar } from "./PaginationBar";
 
 const RECOMMEND_PAGE_SIZE = 30;
 
+export const { clientLoader, shouldRevalidate } = pageReuse<typeof loader>();
+
 export async function loader({ request }: { request: Request }) {
   const url = new URL(request.url);
   const strategy = url.searchParams.get("strategy") || "all";
@@ -95,7 +98,7 @@ export async function loader({ request }: { request: Request }) {
     apiGet<{ items: CrossSpeciesOpportunity[] }>("/api/site/evobio/cross-links?limit=6", { signal: request.signal }).catch(() => ({ items: [] as CrossSpeciesOpportunity[] })),
     apiGet<WorkspaceOverviewResponse>("/api/site/evobio/workspace", { signal: request.signal }).catch(() => EMPTY_WORKSPACE),
   ]);
-  return cachedPage(30, { ...data, crossLinks: crossRes.items ?? [], workspace, initialTab, page });
+  return clientReusePage(30, { ...data, crossLinks: crossRes.items ?? [], workspace, initialTab, page });
 }
 
 export function meta() {
@@ -148,6 +151,7 @@ export default function MyResearchPage() {
   const totalRecommend = data.counts.focus + data.counts.method + data.counts.cross_disciplinary + data.counts.frontier + data.counts.data_resource;
 
   const reloadWorkspace = async (selectId?: string | null) => {
+    invalidatePageReuse("/my-research");
     const res = await fetch("/api/site/evobio/workspace", { headers: { Accept: "application/json" } });
     if (!res.ok) return;
     const json = (await res.json()) as WorkspaceOverviewResponse;

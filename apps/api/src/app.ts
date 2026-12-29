@@ -11,6 +11,7 @@ import { registerMedia } from "./routes/media.ts";
 import { registerFeeds } from "./routes/feeds.ts";
 import { registerStatic } from "./routes/static.ts";
 import { registerMcp } from "./routes/mcp.ts";
+import { attachResponseCompression } from "./http/compression.ts";
 import { attachL0Snapshots, isInternalL0Warmup, type L0SnapshotsOptions } from "./http/l0-snapshots.ts";
 import { attachOriginCache, isInternalPrefresh, type OriginCacheOptions } from "./http/origin-cache.ts";
 import { createHttpServer, registerFallback } from "./http/server.ts";
@@ -53,6 +54,7 @@ export async function buildApp(options: { originCache?: boolean | OriginCacheOpt
       },
     });
   }
+  attachResponseCompression(app);
 
   const webHandler = options.web
     ? await createWebSsrHandler(app, {

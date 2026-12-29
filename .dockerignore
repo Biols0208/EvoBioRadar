@@ -13,7 +13,11 @@ __pycache__/
 *.pyc
 *.pyo
 .pytest_cache/
-*.sql
+/*.sql
+*.sql.gz
+*.sql.bak
+!**/migrations/*.sql
 *.shortcut
 .DS_Store
 .privacy-deny.txt
+.deploy.macmini.local

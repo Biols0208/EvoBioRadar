@@ -68,7 +68,7 @@ run_privacy_check() {
 
   if command -v git >/dev/null 2>&1 && [[ -d .git ]]; then
     matches="$(git ls-files -co --exclude-standard \
-      | grep -v -E '^(\.env$|\.env\.|\.privacy-deny\.txt$|share-bundle/|deploy/.*\.shortcut$|\.data/)' \
+      | grep -v -E '^(\.env$|\.env\.|\.privacy-deny\.txt$|\.deploy\.macmini\.local$|share-bundle/|deploy/.*\.shortcut$|\.data/)' \
       | grep -v -E '\.(sql|gz|png|jpg|jpeg|webp|ttf|ico|woff2?)$' \
       | while IFS= read -r f; do
           [[ -f "$f" ]] || continue
@@ -83,6 +83,7 @@ run_privacy_check() {
       --exclude='.env' \
       --exclude='.env.*' \
       --exclude='.privacy-deny.txt' \
+      --exclude='.deploy.macmini.local' \
       --exclude='*.sql' \
       --exclude='*.gz' \
       --exclude='*.shortcut' \
@@ -159,6 +160,11 @@ build_clean_bundle() {
   mkdir -p "$out_dir"
   local archive="$out_dir/evobioradar-share-clean.tar.gz"
   echo "==> Creating clean code archive: $archive"
+  local root_sql_excludes=()
+  local f
+  for f in ./*.sql ./*.sql.gz; do
+    [[ -e "$f" ]] && root_sql_excludes+=(--exclude="$f")
+  done
   tar -czf "$archive" \
     --exclude='./.git' \
     --exclude='./node_modules' \
@@ -170,16 +176,23 @@ build_clean_bundle() {
     --exclude='./.env.local' \
     --exclude='./.env.production' \
     --exclude='./.privacy-deny.txt' \
+    --exclude='./.deploy.macmini.local' \
     --exclude='./share-bundle' \
     --exclude='./deploy/*.shortcut' \
-    --exclude='./*.sql' \
-    --exclude='./*.sql.gz' \
-    --exclude='./*.tar.gz' \
+    "${root_sql_excludes[@]}" \
+    --exclude='*.sql.gz' \
+    --exclude='*.sql.bak' \
+    --exclude='*.tar.gz' \
     --exclude='__pycache__' \
     --exclude='*.pyc' \
     --exclude='*.pyo' \
     --exclude='.DS_Store' \
     .
+
+  if ! tar -tzf "$archive" | grep -q '0365_evobio_hot_items_content_md.sql'; then
+    echo "Error: migration 0365_evobio_hot_items_content_md.sql missing from archive!" >&2
+    exit 1
+  fi
 
   ls -lh "$archive"
   if [[ -n "$WITH_DB" ]]; then

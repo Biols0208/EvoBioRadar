@@ -30,3 +30,4 @@ deploy/*.shortcut
 share-bundle/
 *.tar.gz
 .privacy-deny.txt
+.deploy.macmini.local

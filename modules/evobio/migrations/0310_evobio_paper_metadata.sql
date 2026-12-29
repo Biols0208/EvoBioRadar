@@ -1,0 +1,20 @@
+CREATE TABLE IF NOT EXISTS evobio_paper_metadata (
+  article_id text PRIMARY KEY REFERENCES articles(id) ON DELETE CASCADE,
+  doi text,
+  pmid text,
+  journal text,
+  version_status text NOT NULL DEFAULT 'unknown',
+  is_preprint boolean NOT NULL DEFAULT false,
+  preprint_doi text,
+  published_doi text,
+  linked_article_id text REFERENCES articles(id) ON DELETE SET NULL,
+  title_fingerprint text,
+  preprint_date date,
+  online_date date,
+  indexed_date date,
+  first_seen_at timestamptz NOT NULL DEFAULT now(),
+  evidence_scope text NOT NULL DEFAULT 'unknown',
+  insights jsonb,
+  insights_revision int,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);

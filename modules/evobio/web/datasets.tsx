@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useLoaderData, useRevalidator } from "react-router";
 import { apiGet, cachedPage } from "@aihot/web/lib/api.server";
+import { invalidatePageReuse, pageReuse } from "@aihot/web/lib/page-reuse";
 import { Link } from "@aihot/web/lib/link";
 import { L } from "@aihot/web/lib/i18n";
 import { PhoneBar } from "@aihot/web/components/shell/PhoneBar";
@@ -13,6 +14,8 @@ export const handle: Screen = { tab: "me", name: L("数据资源", "Datasets") }
 export { pageHeaders as headers } from "@aihot/web/lib/api.server";
 
 const PAGE_SIZE = 48;
+
+export const { clientLoader, shouldRevalidate } = pageReuse<typeof loader>();
 
 const REPOS = ["all", "NCBI Assembly", "NCBI BioProject", "ENA", "GEO", "Dryad", "Zenodo", "Figshare"];
 const TAXA: Array<{ key: string; label: string }> = [
@@ -79,6 +82,7 @@ export default function DatasetsPage() {
         + (json.apiError ? `（公共 API 暂不可达：${json.apiError}）` : "")
         + "。",
       );
+      invalidatePageReuse("/datasets");
       revalidator.revalidate();
     } catch {
       setSyncMsg("网络异常，同步 Figshare 失败。");

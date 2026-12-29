@@ -2,7 +2,8 @@
 // ChatGPT/AI chat links & Markdown transcripts, local .md uploads, and web clips.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLoaderData } from "react-router";
-import { apiGet, cachedPage } from "@aihot/web/lib/api.server";
+import { apiGet, clientReusePage } from "@aihot/web/lib/api.server";
+import { invalidatePageReuse, pageReuse } from "@aihot/web/lib/page-reuse";
 import { copyText } from "@aihot/web/lib/clipboard";
 import { Link } from "@aihot/web/lib/link";
 import { L } from "@aihot/web/lib/i18n";
@@ -13,7 +14,18 @@ import type { ClipCategory, ClipItem, ClipKind, ClipsListResponse } from "../sha
 import { MarkdownPreview } from "./MarkdownPreview";
 import { LoadMoreBar } from "./PaginationBar";
 
-const CLIPS_PAGE_SIZE = 40;
+const CLIPS_PAGE_SIZE = 24;
+
+export const { clientLoader, shouldRevalidate } = pageReuse<typeof loader>();
+
+function clipHasFulltext(clip: ClipItem): boolean {
+  return Boolean(clip.hasContent || clip.contentMd);
+}
+
+function formatCharHint(len?: number): string {
+  if (!len || len < 200) return "";
+  return len >= 1000 ? ` (${(len / 1000).toFixed(1)}k字)` : ` (${len}字)`;
+}
 
 const CATEGORY_ORDER: readonly ClipCategory[] = [
   "paper_reading",
@@ -66,7 +78,7 @@ const EMPTY_CLIPS: ClipsListResponse = {
 export async function loader({ request }: { request: Request }) {
   const data = await apiGet<ClipsListResponse>(`/api/site/evobio/clips?limit=${CLIPS_PAGE_SIZE}&offset=0`, { signal: request.signal })
     .catch(() => EMPTY_CLIPS);
-  return cachedPage(0, data);
+  return clientReusePage(30, data);
 }
 
 export function meta() {
@@ -137,6 +149,10 @@ export default function ClipsPage() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [readerClipId, setReaderClipId] = useState<string | null>(null);
+  const [readerLoading, setReaderLoading] = useState(false);
+  const [readerError, setReaderError] = useState<string | null>(null);
+  const [serverSearchActive, setServerSearchActive] = useState(false);
+  const clipContentCacheRef = useRef<Map<string, string | null>>(new Map());
   const [rawModeIds, setRawModeIds] = useState<Record<string, boolean>>({});
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
@@ -144,7 +160,98 @@ export default function ClipsPage() {
   const [editTags, setEditTags] = useState("");
   const [editNote, setEditNote] = useState("");
 
+  const ensureClipContent = async (clip: ClipItem, force = false): Promise<string | null> => {
+    if (!force && clip.contentMd) {
+      clipContentCacheRef.current.set(clip.id, clip.contentMd);
+      return clip.contentMd;
+    }
+    if (!force && clipContentCacheRef.current.has(clip.id)) {
+      return clipContentCacheRef.current.get(clip.id) ?? null;
+    }
+    const res = await fetch(`/api/site/evobio/clips/${encodeURIComponent(clip.id)}`, {
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const json = (await res.json()) as { ok?: boolean; item?: ClipItem };
+    if (!json.ok || !json.item) {
+      throw new Error("未找到剪藏正文");
+    }
+    const md = json.item.contentMd ?? null;
+    clipContentCacheRef.current.set(clip.id, md);
+    setItems((prev) => prev.map((x) => (
+      x.id === clip.id
+        ? {
+          ...x,
+          contentMd: md,
+          hasContent: Boolean(md || json.item!.hasContent),
+          contentLength: md ? md.length : (json.item!.contentLength ?? x.contentLength),
+        }
+        : x
+    )));
+    return md;
+  };
+
+  const openClipReader = async (clip: ClipItem) => {
+    setReaderClipId(clip.id);
+    setReaderError(null);
+    if (clip.contentMd || clipContentCacheRef.current.has(clip.id)) {
+      setReaderLoading(false);
+      return;
+    }
+    setReaderLoading(true);
+    try {
+      await ensureClipContent(clip);
+    } catch (err) {
+      setReaderError(err instanceof Error ? `正文加载失败（${err.message}）` : "正文加载失败，请重试。");
+    } finally {
+      setReaderLoading(false);
+    }
+  };
+
+  const handleDownloadMarkdown = async (clip: ClipItem) => {
+    if (clipHasFulltext(clip) && !clip.contentMd) {
+      try {
+        const md = await ensureClipContent(clip);
+        downloadMarkdown({ ...clip, contentMd: md });
+        return;
+      } catch {
+        setMsg("拉取全文失败，暂仅导出摘要与元信息。");
+      }
+    }
+    downloadMarkdown(clip);
+  };
+
+  const runServerSearch = async (query = searchQ) => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setServerSearchActive(false);
+      await reloadClips();
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/site/evobio/clips?q=${encodeURIComponent(trimmed)}&limit=40&offset=0`, {
+        headers: { Accept: "application/json" },
+      });
+      if (!res.ok) {
+        setMsg(`全文检索失败（HTTP ${res.status}）`);
+        return;
+      }
+      const json = (await res.json()) as ClipsListResponse;
+      setItems(json.items);
+      setCounts(json.counts);
+      setTotal(json.total ?? json.counts.total);
+      setHasMore(Boolean(json.hasMore));
+      setServerSearchActive(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const reloadClips = async () => {
+    invalidatePageReuse("/clips");
     const res = await fetch(`/api/site/evobio/clips?limit=${Math.max(CLIPS_PAGE_SIZE, items.length)}&offset=0`, { headers: { Accept: "application/json" } });
     if (!res.ok) return;
     const json = (await res.json()) as ClipsListResponse;
@@ -152,6 +259,7 @@ export default function ClipsPage() {
     setCounts(json.counts);
     setTotal(json.total ?? json.counts.total);
     setHasMore(Boolean(json.hasMore));
+    setServerSearchActive(false);
   };
 
   const loadMoreClips = async (batch = CLIPS_PAGE_SIZE) => {
@@ -477,9 +585,13 @@ export default function ClipsPage() {
 
   const refetchOne = async (id: string) => {
     setBusy(true);
+    clipContentCacheRef.current.delete(id);
     try {
       const res = await fetch(`/api/site/evobio/clips/${encodeURIComponent(id)}/refetch`, { method: "POST" });
-      const json = (await res.json()) as { ok?: boolean; error?: string };
+      const json = (await res.json()) as { ok?: boolean; item?: ClipItem; error?: string };
+      if (json.ok && json.item?.contentMd) {
+        clipContentCacheRef.current.set(id, json.item.contentMd);
+      }
       await reloadClips();
       setMsg(json.ok ? "已重新抓取正文并更新本地快照。" : (json.error ?? "重新抓取未成功。"));
     } finally {
@@ -846,13 +958,31 @@ export default function ClipsPage() {
             {label}
           </button>
         ))}
-        <input
-          type="search"
-          value={searchQ}
-          onChange={(e) => setSearchQ(e.target.value)}
-          placeholder="全文搜索标题、正文、公众号、标签或批注..."
-          className="min-w-[200px] flex-1 rounded-full border border-line bg-surface px-3 py-1.5 text-ink placeholder:text-ink-4 focus:border-accent focus:outline-none"
-        />
+        <div className="flex min-w-[220px] flex-1 items-center gap-1.5">
+          <input
+            type="search"
+            value={searchQ}
+            onChange={(e) => {
+              const v = e.target.value;
+              setSearchQ(v);
+              if (!v.trim() && serverSearchActive) void reloadClips();
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void runServerSearch(searchQ);
+            }}
+            placeholder="搜索标题/标签/批注，回车搜正文全文..."
+            className="min-w-0 flex-1 rounded-full border border-line bg-surface px-3 py-1.5 text-ink placeholder:text-ink-4 focus:border-accent focus:outline-none"
+          />
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void runServerSearch(searchQ)}
+            className="shrink-0 rounded-full border border-line bg-surface px-2.5 py-1.5 text-ink-2 hover:border-accent hover:text-accent disabled:opacity-50"
+            title="在服务端数据库中检索全部剪藏正文"
+          >
+            {serverSearchActive ? "重搜" : "搜全文"}
+          </button>
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5 text-ui-caption">
@@ -948,10 +1078,10 @@ export default function ClipsPage() {
                 </div>
 
                 <h2 className="line-clamp-2 text-ui-body-plus font-semibold leading-snug text-ink">
-                  {clip.contentMd ? (
+                  {clipHasFulltext(clip) ? (
                     <button
                       type="button"
-                      onClick={() => setReaderClipId(clip.id)}
+                      onClick={() => void openClipReader(clip)}
                       className="text-left hover:text-accent"
                     >
                       {clip.title}
@@ -1050,13 +1180,13 @@ export default function ClipsPage() {
                     url={clip.url ?? "/clips"}
                     sourceName={clip.sourceName}
                   />
-                  {clip.contentMd && (
+                  {clipHasFulltext(clip) && (
                     <button
                       type="button"
-                      onClick={() => setReaderClipId(clip.id)}
+                      onClick={() => void openClipReader(clip)}
                       className="font-medium text-accent hover:underline"
                     >
-                      阅读全文 →
+                      阅读全文{formatCharHint(clip.contentLength)} →
                     </button>
                   )}
                   {clip.url && (
@@ -1080,7 +1210,7 @@ export default function ClipsPage() {
                   >
                     编辑
                   </button>
-                  <button type="button" onClick={() => downloadMarkdown(clip)} className="hover:text-accent">
+                  <button type="button" onClick={() => void handleDownloadMarkdown(clip)} className="hover:text-accent">
                     导出 .md
                   </button>
                   {clip.url && clip.kind !== "ai_chat" && (
@@ -1107,10 +1237,11 @@ export default function ClipsPage() {
         onLoadAll={() => void loadMoreClips(200)}
       />
 
-      {readerClip && readerClip.contentMd && (() => {
+      {readerClip && (() => {
         const rkMeta = KIND_META[readerClip.kind];
         const rCats = clipCatsOf(readerClip);
         const isRaw = Boolean(rawModeIds[readerClip.id]);
+        const readerContentMd = readerClip.contentMd ?? clipContentCacheRef.current.get(readerClip.id) ?? null;
         const hasPrev = readerIndex > 0;
         const hasNext = readerIndex >= 0 && readerIndex < visibleItems.length - 1;
         return (
@@ -1148,7 +1279,7 @@ export default function ClipsPage() {
                   {hasPrev && (
                     <button
                       type="button"
-                      onClick={() => setReaderClipId(visibleItems[readerIndex - 1]!.id)}
+                      onClick={() => void openClipReader(visibleItems[readerIndex - 1]!)}
                       className="rounded border border-line bg-surface px-2 py-0.5 text-ink-2 hover:border-accent hover:text-accent"
                     >
                       ← 上一篇
@@ -1157,7 +1288,7 @@ export default function ClipsPage() {
                   {hasNext && (
                     <button
                       type="button"
-                      onClick={() => setReaderClipId(visibleItems[readerIndex + 1]!.id)}
+                      onClick={() => void openClipReader(visibleItems[readerIndex + 1]!)}
                       className="rounded border border-line bg-surface px-2 py-0.5 text-ink-2 hover:border-accent hover:text-accent"
                     >
                       下一篇 →
@@ -1175,22 +1306,28 @@ export default function ClipsPage() {
                   )}
                   <button
                     type="button"
+                    disabled={!readerContentMd}
                     onClick={() => setRawModeIds((prev) => ({ ...prev, [readerClip.id]: !prev[readerClip.id] }))}
-                    className="rounded border border-line bg-surface px-2 py-0.5 font-medium text-ink-2 hover:border-accent hover:text-accent"
+                    className="rounded border border-line bg-surface px-2 py-0.5 font-medium text-ink-2 hover:border-accent hover:text-accent disabled:opacity-50"
                   >
                     {isRaw ? "阅读视图" : "源码"}
                   </button>
                   <button
                     type="button"
-                    onClick={() => void copyText(readerClip.contentMd!).then(() => setMsg("已复制 Markdown 正文。"))}
-                    className="rounded border border-line bg-surface px-2 py-0.5 text-ink-2 hover:border-accent hover:text-accent"
+                    disabled={!readerContentMd}
+                    onClick={() => {
+                      if (!readerContentMd) return;
+                      void copyText(readerContentMd).then(() => setMsg("已复制 Markdown 正文。"));
+                    }}
+                    className="rounded border border-line bg-surface px-2 py-0.5 text-ink-2 hover:border-accent hover:text-accent disabled:opacity-50"
                   >
                     复制 MD
                   </button>
                   <button
                     type="button"
-                    onClick={() => downloadMarkdown(readerClip)}
-                    className="rounded border border-line bg-surface px-2 py-0.5 text-ink-2 hover:border-accent hover:text-accent"
+                    disabled={readerLoading && !readerContentMd}
+                    onClick={() => void handleDownloadMarkdown({ ...readerClip, contentMd: readerContentMd })}
+                    className="rounded border border-line bg-surface px-2 py-0.5 text-ink-2 hover:border-accent hover:text-accent disabled:opacity-50"
                   >
                     下载 .md
                   </button>
@@ -1205,8 +1342,28 @@ export default function ClipsPage() {
               </div>
               <div className="flex-1 overflow-y-auto px-6 py-7 sm:px-10">
                 <div className="mx-auto max-w-[680px]">
-                  {isRaw ? (
-                    <pre className="mono whitespace-pre-wrap text-[12px] leading-relaxed text-ink-2">{readerClip.contentMd}</pre>
+                  {readerLoading && !readerContentMd ? (
+                    <div className="space-y-3 py-8">
+                      <div className="h-6 w-3/4 animate-pulse rounded bg-bg-sunk" />
+                      <div className="h-4 w-1/3 animate-pulse rounded bg-bg-sunk" />
+                      <div className="h-4 w-full animate-pulse rounded bg-bg-sunk" />
+                      <div className="h-4 w-5/6 animate-pulse rounded bg-bg-sunk" />
+                      <div className="h-4 w-4/5 animate-pulse rounded bg-bg-sunk" />
+                      <p className="pt-2 text-ui-caption text-ink-4">正在按需拉取本地全文快照…</p>
+                    </div>
+                  ) : readerError && !readerContentMd ? (
+                    <div className="space-y-3 rounded-xl border border-rose-400/35 bg-rose-500/[0.06] p-5 text-ui-body-sm text-rose-700 dark:text-rose-300">
+                      <p>{readerError}</p>
+                      <button
+                        type="button"
+                        onClick={() => void openClipReader(readerClip)}
+                        className="rounded-lg border border-rose-400/40 bg-surface px-3 py-1.5 text-ui-caption font-medium text-ink hover:border-accent hover:text-accent"
+                      >
+                        重试加载
+                      </button>
+                    </div>
+                  ) : isRaw ? (
+                    <pre className="mono whitespace-pre-wrap text-[12px] leading-relaxed text-ink-2">{readerContentMd ?? ""}</pre>
                   ) : (
                     <>
                       <header className="mb-5 border-b border-line-soft pb-4">
@@ -1229,7 +1386,7 @@ export default function ClipsPage() {
                         )}
                       </header>
                       <MarkdownPreview
-                        content={readerClip.contentMd}
+                        content={readerContentMd ?? readerClip.summary ?? ""}
                         variant={readerClip.kind === "wechat" || readerClip.kind === "web" ? "article" : "default"}
                       />
                     </>

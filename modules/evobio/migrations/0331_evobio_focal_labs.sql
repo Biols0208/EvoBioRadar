@@ -1,0 +1,25 @@
+-- EvoBioRadar V5.0: curated focal labs and PIs with OpenAlex chronological research trajectories.
+CREATE TABLE IF NOT EXISTS evobio_focal_labs (
+  slug               text PRIMARY KEY,
+  pi_name            text NOT NULL,
+  lab_name           text NOT NULL,
+  institution        text NOT NULL,
+  country            text,
+  domain             text NOT NULL,
+  orcid              text,
+  openalex_author_id text,
+  institution_ror    text,
+  focus_areas        text[] NOT NULL DEFAULT '{}',
+  relevance_to_me    text,
+  key_tools          text[] NOT NULL DEFAULT '{}',
+  works_count        integer NOT NULL DEFAULT 0,
+  cited_by_count     integer NOT NULL DEFAULT 0,
+  h_index            integer,
+  yearly_works       jsonb NOT NULL DEFAULT '{}'::jsonb,
+  topic_evolution    jsonb NOT NULL DEFAULT '[]'::jsonb,
+  foundational_works jsonb NOT NULL DEFAULT '[]'::jsonb,
+  recent_works       jsonb NOT NULL DEFAULT '[]'::jsonb,
+  sync_status        text NOT NULL DEFAULT 'pending',
+  synced_at          timestamptz,
+  updated_at         timestamptz NOT NULL DEFAULT now()
+);

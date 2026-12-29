@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useLoaderData } from "react-router";
 import { apiGet, cachedPage } from "@aihot/web/lib/api.server";
+import { pageReuse } from "@aihot/web/lib/page-reuse";
 import { Link } from "@aihot/web/lib/link";
 import { L } from "@aihot/web/lib/i18n";
 import { PhoneBar } from "@aihot/web/components/shell/PhoneBar";
@@ -788,6 +789,8 @@ function LabDetailSection({
     </section>
   );
 }
+
+export const { clientLoader, shouldRevalidate } = pageReuse<typeof loader>();
 
 export async function loader({ request }: { request: Request }) {
   const url = new URL(request.url);

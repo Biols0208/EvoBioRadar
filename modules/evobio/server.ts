@@ -46,6 +46,7 @@ import {
 import {
   addCustomHotFeed,
   deleteCustomHotFeed,
+  getHotItemContent,
   ingestExternalHotItems,
   queryHotNews,
   saveHotItemFeedback,
@@ -92,6 +93,7 @@ import {
   createOrImportClip,
   deleteClip,
   fetchPendingWechatClips,
+  getClipById,
   hydrateClipsFromDiskIfEmpty,
   importMarkdownClips,
   importWechatBatch,
@@ -723,8 +725,22 @@ export const evobioServerModule = defineServerModule({
       return reply.code(out.ok ? 200 : 404).send(out);
     };
 
+    const handleGetHotItemContent = async (
+      req: { params: unknown; query?: unknown },
+      reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown },
+    ) => {
+      const { id } = req.params as { id: string };
+      const q = (req.query ?? {}) as Record<string, string | undefined>;
+      const refresh = q.refresh === "1" || q.refresh === "true";
+      reply.header("Cache-Control", refresh ? "no-store" : "private, max-age=120");
+      const out = await getHotItemContent(id, { refresh });
+      return reply.code(out.ok ? 200 : out.error === "not_found" ? 404 : 502).send(out);
+    };
+
     app.get("/api/v1/hot-news", handleGetHotNews);
     app.get("/api/site/evobio/hot-news", handleGetHotNews);
+    app.get("/api/v1/hot-news/items/:id/content", handleGetHotItemContent);
+    app.get("/api/site/evobio/hot-news/items/:id/content", handleGetHotItemContent);
     app.patch("/api/v1/hot-news/items/:id/feedback", handleHotItemFeedback);
     app.patch("/api/site/evobio/hot-news/items/:id/feedback", handleHotItemFeedback);
     app.post("/api/v1/hot-news/ingest", handleIngestHotItems);
@@ -1251,8 +1267,24 @@ export const evobioServerModule = defineServerModule({
       return reply.send(await translatePendingSoftwareTexts(25));
     };
 
+    const handleGetClip = async (
+      req: { params: unknown },
+      reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown },
+    ) => {
+      const { id } = req.params as { id: string };
+      const item = await getClipById(id);
+      if (!item) {
+        reply.header("Cache-Control", "no-store");
+        return reply.code(404).send({ ok: false, error: "not_found" });
+      }
+      reply.header("Cache-Control", "private, max-age=120");
+      return reply.send({ ok: true, item });
+    };
+
     app.get("/api/v1/clips", handleListClips);
     app.get("/api/site/evobio/clips", handleListClips);
+    app.get("/api/v1/clips/:id", handleGetClip);
+    app.get("/api/site/evobio/clips/:id", handleGetClip);
     app.post("/api/v1/clips/reclassify", handleReclassifyClips);
     app.post("/api/site/evobio/clips/reclassify", handleReclassifyClips);
     app.post("/api/v1/software/translate", handleTranslateSoftware);

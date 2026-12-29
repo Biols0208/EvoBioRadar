@@ -140,6 +140,14 @@ export function cachedPage<T extends object>(seconds: number, value: T, upstream
   );
 }
 
+/** Client-only SPA navigation reuse for private/no-store pages without enabling HTTP/shared caching. */
+export function clientReusePage<T extends object>(seconds: number, value: T) {
+  return data(
+    { ...value, expiresAt: seconds > 0 ? Date.now() + seconds * 1000 : 0 },
+    { headers: { "Cache-Control": "private, no-store", "X-Accel-Expires": "0" } },
+  );
+}
+
 /** The `headers` export of a page whose loader returns `cachedPage`. */
 export function pageHeaders({ loaderHeaders }: HeadersArgs) {
   return loaderHeaders;

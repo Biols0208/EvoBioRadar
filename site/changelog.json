@@ -1,6 +1,18 @@
 {
-  "latestVersion": "2026-12-29T00:20",
+  "latestVersion": "2026-12-29T10:30",
   "releases": [
+    {
+      "date": "2026-12-29",
+      "time": "10:30",
+      "kind": "优化",
+      "title": "EvoBioRadar V9.20 Tailscale 外网访问全面加速 + /hot 站内规范阅读器与智能自动已读",
+      "body": [
+        "新增零依赖 HTTP 响应压缩中间件（apps/api/src/http/compression.ts）：挂载于 origin-cache 之后，对未缓存的 API JSON、no-store SSR HTML 与静态 JS/CSS/SVG 流自动启用 Brotli / Gzip 压缩（排除 SSE 与小响应/二进制文件），显著提升 Tailscale 外网访问速度。",
+        "剪藏收集箱（/clips）列表瘦身提速：默认每页 24 条、列表 SQL 不再拉取巨幅 content_md 正文（仅返回 hasContent 与字数），单篇全文改为打开阅读抽屉/导出 .md 时通过 /api/site/evobio/clips/:id 按需拉取并客户端缓存，历史分类回填限制为每进程检查一次，同时保留回车/「搜全文」服务端正文检索。",
+        "全部 9 个 EvoBio 页面接入前端 SPA pageReuse（私有动态页使用 clientReusePage 仅浏览器内存复用，不污染共享缓存），并在各页变更操作后精准失效；Markdown 内嵌图片补充 decoding=\"async\"。",
+        "热点页（/hot）升级站内规范阅读与智能已读：新增 0 Token 正文抓取与数据库缓存接口（迁移 0365），自动解码 GBK/UTF-8、剥离通用网页导航/评论噪声、解包 Google Scholar 跳转并在 PDF/付费墙时自动回退 Europe PMC / Crossref / OpenAlex 摘要；新增「📖 站内阅读 / ↗ 跳原文」切换、「隐藏已读」「隐藏已标注」（持久化到 localStorage）、「划过自动已读」以及点击第 N 条自动将上方略过的 1–N 条标为已读（原地变淡防跳动 + 一键撤销）。"
+      ]
+    },
     {
       "date": "2026-12-29",
       "time": "00:20",

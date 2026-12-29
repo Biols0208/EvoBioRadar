@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useLoaderData, useRevalidator } from "react-router";
 import { apiGet, cachedPage } from "@aihot/web/lib/api.server";
+import { invalidatePageReuse, pageReuse } from "@aihot/web/lib/page-reuse";
 import { Link } from "@aihot/web/lib/link";
 import { L } from "@aihot/web/lib/i18n";
 import { PhoneBar } from "@aihot/web/components/shell/PhoneBar";
@@ -13,6 +14,8 @@ export const handle: Screen = { tab: "me", name: L("软件追踪", "Software") }
 export { pageHeaders as headers } from "@aihot/web/lib/api.server";
 
 const PAGE_SIZE = 48;
+
+export const { clientLoader, shouldRevalidate } = pageReuse<typeof loader>();
 
 export async function loader({ request }: { request: Request }) {
   const url = new URL(request.url);
@@ -114,6 +117,7 @@ export default function SoftwarePage() {
       setRepo("");
       setDescription("");
       setMsg(created.sourceId ? "已添加并自动注册 GitHub Releases 采集源，worker 将定期抓取更新。" : "已加入追踪清单。");
+      invalidatePageReuse("/software");
     } catch {
       setMsg("网络异常，请稍后重试。");
     } finally {
@@ -131,6 +135,7 @@ export default function SoftwarePage() {
       });
       if (res.ok) {
         setItems((prev) => prev.map((it) => (it.slug === slug ? { ...it, watched } : it)));
+        invalidatePageReuse("/software");
         setMsg(watched ? "已加入重点关注并启用更新追踪。" : "已移出重点关注。");
       }
     } finally {
@@ -186,6 +191,7 @@ export default function SoftwarePage() {
             + "。"
           : "已绑定 GitHub 账号。",
       );
+      invalidatePageReuse("/software");
       revalidator.revalidate();
     } catch {
       setMsg("网络异常，绑定或同步 GitHub 账号失败。");
@@ -229,6 +235,7 @@ export default function SoftwarePage() {
         + (json.errors?.length ? `（异常：${json.errors.map((e) => `${e.username}: ${e.error}`).join("；")}）` : "")
         + "。",
       );
+      invalidatePageReuse("/software");
       revalidator.revalidate();
     } catch {
       setMsg("网络异常，GitHub Star 同步失败。");
@@ -246,6 +253,7 @@ export default function SoftwarePage() {
       const json = (await res.json()) as { ok?: boolean; accounts?: GithubStarAccountItem[] };
       if (res.ok && json.accounts) {
         setGhAccounts(json.accounts);
+        invalidatePageReuse("/software");
         setMsg(`已移除 GitHub 账号 @${username}（已导入的软件记录保留在库中）。`);
       }
     } finally {
@@ -272,6 +280,7 @@ export default function SoftwarePage() {
           ? `已完成 ${json.translated} 个软件的简介与版本更新亮点中文翻译。`
           : "当前没有待翻译的英文软件简介或更新内容。",
       );
+      invalidatePageReuse("/software");
       revalidator.revalidate();
     } catch {
       setMsg("网络异常，翻译请求失败。");

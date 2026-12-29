@@ -1,0 +1,20 @@
+CREATE TABLE IF NOT EXISTS evobio_software_packages (
+  slug text PRIMARY KEY,
+  name text NOT NULL,
+  category text NOT NULL,
+  repo text,
+  homepage text,
+  ecosystem text NOT NULL DEFAULT 'github',
+  description text,
+  watched boolean NOT NULL DEFAULT false,
+  source_id text,
+  latest_version text,
+  latest_release_at timestamptz,
+  latest_release_url text,
+  latest_release_summary text,
+  latest_article_id text REFERENCES articles(id) ON DELETE SET NULL,
+  discovered_from_article_id text REFERENCES articles(id) ON DELETE SET NULL,
+  mention_count int NOT NULL DEFAULT 0,
+  first_seen_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);

@@ -38,6 +38,7 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
           src={match[5]}
           alt={match[4] || "image"}
           loading="lazy"
+          decoding="async"
           referrerPolicy="no-referrer"
           className="my-2 block max-h-[420px] max-w-full rounded-lg border border-line-soft bg-bg-sunk object-contain"
         />,

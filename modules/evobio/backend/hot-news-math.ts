@@ -198,6 +198,35 @@ export function parseEnvHotFeeds(raw: string | undefined): HotFeedSpec[] {
   return out;
 }
 
+export function decodeHtmlBytes(bytes: Uint8Array, contentType?: string | null): string {
+  const head = new TextDecoder("latin1").decode(bytes.subarray(0, Math.min(2048, bytes.length)));
+  const charsetMatch = /charset\s*=\s*["']?([A-Za-z0-9_-]+)/i.exec(contentType ?? "");
+  const metaCharsetMatch = /<meta[^>]*charset\s*=\s*["']?([A-Za-z0-9_-]+)/i.exec(head);
+  const xmlEncMatch = /encoding\s*=\s*["']([A-Za-z0-9_-]+)["']/i.exec(head);
+  const declared = (charsetMatch?.[1] ?? metaCharsetMatch?.[1] ?? xmlEncMatch?.[1] ?? "utf-8").toLowerCase();
+  if (declared.includes("gb")) {
+    try {
+      return new TextDecoder("gb18030").decode(bytes);
+    } catch {
+      return new TextDecoder("utf-8").decode(bytes);
+    }
+  }
+  return new TextDecoder("utf-8").decode(bytes);
+}
+
+export function unwrapHotArticleUrl(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl);
+    if (/scholar\.google\./i.test(u.hostname) && u.pathname.includes("/scholar_url")) {
+      const target = u.searchParams.get("url");
+      if (target && /^https?:\/\//i.test(target)) return target;
+    }
+  } catch {
+    // Keep original URL on parse failure.
+  }
+  return rawUrl;
+}
+
 export function decodeXmlBytes(bytes: Uint8Array, contentType?: string | null): string {
   const head = new TextDecoder("latin1").decode(bytes.subarray(0, Math.min(256, bytes.length)));
   const charsetMatch = /charset\s*=\s*["']?([A-Za-z0-9_-]+)/i.exec(contentType ?? "");

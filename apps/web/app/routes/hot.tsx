@@ -1,8 +1,10 @@
-// EvoBioRadar V8.4 /hot: zero-LLM-token, keyword-filtered life-science hot feed (Scheme A + B).
-// Replaces legacy hot_signal/X/Reddit pipelines with clean Chinese + English RSS feeds & custom RSS management.
-import { useMemo, useState } from "react";
+// EvoBioRadar V9.20 /hot: zero-LLM-token, keyword-filtered life-science hot feed (Scheme A + B),
+// with in-app formatted reader drawer, hide read / hide annotated, and catch-up / scroll-past auto-read.
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLoaderData } from "react-router";
-import { apiGet, cachedPage } from "../lib/api.server";
+import { apiGet, clientReusePage } from "../lib/api.server";
+import { copyText } from "../lib/clipboard";
+import { invalidatePageReuse, pageReuse } from "../lib/page-reuse";
 import { PhoneBar } from "../components/shell/PhoneBar";
 import { navUp } from "../components/shell/nav";
 import type { Screen } from "../components/shell/screens";
@@ -11,10 +13,42 @@ import { SafeThumb } from "../components/ui/ScholarlyMicroCharts";
 import { ProjectAttachButton } from "../components/ui/ProjectAttachButton";
 import { IconBookmark } from "../components/icons";
 import { toggleStar, useStarred } from "../lib/local-state";
-import type { ContentKind, FeedbackLabel, HotNewsEntry, HotNewsFeedItem, HotNewsResponse } from "../../../../modules/evobio/shared/types";
+import type {
+  ContentKind,
+  FeedbackLabel,
+  HotItemContentResponse,
+  HotNewsEntry,
+  HotNewsFeedItem,
+  HotNewsResponse,
+} from "../../../../modules/evobio/shared/types";
+import { MarkdownPreview } from "../../../../modules/evobio/web/MarkdownPreview";
 import { LoadMoreBar } from "../../../../modules/evobio/web/PaginationBar";
 
 const HOT_PAGE_SIZE = 60;
+const HOT_READ_MAX = 3000;
+const HOT_READ_KEY = "evobio-hot-read-items-v1";
+const HOT_HIDE_READ_KEY = "evobio-hot-hide-read-v1";
+const HOT_HIDE_ANNOTATED_KEY = "evobio-hot-hide-annotated-v1";
+const HOT_SCROLL_READ_KEY = "evobio-hot-scroll-read-v1";
+const HOT_CLICK_MODE_KEY = "evobio-hot-click-mode-v1";
+
+function safeWriteLs(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Ignore storage quota or private-browsing restrictions.
+  }
+}
+
+function safeReadLs(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+export const { clientLoader, shouldRevalidate } = pageReuse<typeof loader>();
 
 const HOT_KIND_META: Record<ContentKind, { label: string; cls: string }> = {
   paper: { label: "期刊论文", cls: "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" },
@@ -73,9 +107,15 @@ const EMPTY_HOT_RESPONSE: HotNewsResponse = {
 };
 
 export async function loader({ request }: { request: Request }) {
-  const data = await apiGet<HotNewsResponse>(`/api/site/evobio/hot-news?limit=${HOT_PAGE_SIZE}&offset=0`, { signal: request.signal })
-    .catch(() => EMPTY_HOT_RESPONSE);
-  return cachedPage(0, data);
+  try {
+    const data = await apiGet<HotNewsResponse>(`/api/site/evobio/hot-news?limit=${HOT_PAGE_SIZE}&offset=0`, { signal: request.signal });
+    return clientReusePage(30, { ...data, loadError: null as string | null });
+  } catch {
+    return clientReusePage(0, {
+      ...EMPTY_HOT_RESPONSE,
+      loadError: "热点列表加载失败，请确认服务器数据库迁移已完成并检查 api 日志。" as string | null,
+    });
+  }
 }
 
 export function meta() {
@@ -110,17 +150,122 @@ export default function HotPage() {
   const [newMode, setNewMode] = useState<"keyword" | "light" | "all">("keyword");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(
+    (initial as HotNewsResponse & { loadError?: string | null }).loadError ?? null,
+  );
   const [hideAnnotatedHot, setHideAnnotatedHot] = useState(false);
+  const [hideReadHot, setHideReadHot] = useState(false);
+  const [autoReadOnScroll, setAutoReadOnScroll] = useState(true);
+  const [clickMode, setClickMode] = useState<"reader" | "external">("reader");
+  const [readIds, setReadIds] = useState<Set<string>>(() => new Set());
+  const [sessionJustReadIds, setSessionJustReadIds] = useState<Set<string>>(() => new Set());
+  const [lastAutoReadBatch, setLastAutoReadBatch] = useState<{ ids: string[]; label: string } | null>(null);
   const [showArchivedHot, setShowArchivedHot] = useState(false);
   const [noteOpenId, setNoteOpenId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
   const [lastArchivedHot, setLastArchivedHot] = useState<{ item: HotNewsEntry; prevLabel: FeedbackLabel | null } | null>(null);
+
+  // In-app formatted reader drawer states
+  const [readerHotId, setReaderHotId] = useState<string | null>(null);
+  const [readerData, setReaderData] = useState<HotItemContentResponse | null>(null);
+  const [readerLoading, setReaderLoading] = useState(false);
+  const [readerError, setReaderError] = useState<string | null>(null);
+  const hotContentCacheRef = useRef<Map<string, HotItemContentResponse>>(new Map());
+  const readIdsRef = useRef<Set<string>>(readIds);
+  const listRef = useRef<HTMLUListElement | null>(null);
+  const lastScrollYRef = useRef(0);
+  const isScrollingDownRef = useRef(false);
+
+  useEffect(() => {
+    readIdsRef.current = readIds;
+  }, [readIds]);
+
+  // Hydrate persisted read & filter preferences safely on client mount (avoids SSR hydration mismatch)
+  useEffect(() => {
+    const rawRead = safeReadLs(HOT_READ_KEY);
+    if (rawRead) {
+      try {
+        const parsed = JSON.parse(rawRead);
+        if (Array.isArray(parsed)) {
+          const next = new Set(parsed.filter((x): x is string => typeof x === "string").slice(-HOT_READ_MAX));
+          readIdsRef.current = next;
+          setReadIds(next);
+        }
+      } catch {
+        // Ignore corrupted read history.
+      }
+    }
+    const rawHideRead = safeReadLs(HOT_HIDE_READ_KEY);
+    if (rawHideRead === "1") setHideReadHot(true);
+    const rawHideAnn = safeReadLs(HOT_HIDE_ANNOTATED_KEY);
+    if (rawHideAnn === "1") setHideAnnotatedHot(true);
+    const rawScroll = safeReadLs(HOT_SCROLL_READ_KEY);
+    if (rawScroll === "0") setAutoReadOnScroll(false);
+    const rawMode = safeReadLs(HOT_CLICK_MODE_KEY);
+    if (rawMode === "external" || rawMode === "reader") setClickMode(rawMode);
+  }, []);
+
+  const persistReadSet = useCallback((next: Set<string>) => {
+    const arr = [...next];
+    const trimmed = arr.length > HOT_READ_MAX ? arr.slice(arr.length - HOT_READ_MAX) : arr;
+    const finalSet = trimmed.length === arr.length ? next : new Set(trimmed);
+    readIdsRef.current = finalSet;
+    setReadIds(finalSet);
+    safeWriteLs(HOT_READ_KEY, JSON.stringify(trimmed));
+  }, []);
+
+  const addReadIds = useCallback((ids: string[], opts?: { keepInSession?: boolean }): string[] => {
+    const current = readIdsRef.current;
+    const newly: string[] = [];
+    for (const id of ids) {
+      if (id && !current.has(id) && !newly.includes(id)) newly.push(id);
+    }
+    if (newly.length === 0) return [];
+    const next = new Set(current);
+    for (const id of newly) next.add(id);
+    persistReadSet(next);
+    if (opts?.keepInSession !== false) {
+      setSessionJustReadIds((prev) => {
+        const s = new Set(prev);
+        for (const id of newly) s.add(id);
+        return s;
+      });
+    }
+    return newly;
+  }, [persistReadSet]);
+
+  const unmarkReadId = useCallback((id: string) => {
+    const next = new Set(readIdsRef.current);
+    if (!next.delete(id)) return;
+    persistReadSet(next);
+    setSessionJustReadIds((prev) => {
+      if (!prev.has(id)) return prev;
+      const s = new Set(prev);
+      s.delete(id);
+      return s;
+    });
+  }, [persistReadSet]);
+
+  const undoAutoReadBatch = useCallback(() => {
+    if (!lastAutoReadBatch) return;
+    const removeSet = new Set(lastAutoReadBatch.ids);
+    const next = new Set(readIdsRef.current);
+    for (const id of removeSet) next.delete(id);
+    persistReadSet(next);
+    setSessionJustReadIds((prev) => {
+      const s = new Set(prev);
+      for (const id of removeSet) s.delete(id);
+      return s;
+    });
+    setLastAutoReadBatch(null);
+  }, [lastAutoReadBatch, persistReadSet]);
 
   const saveHotFeedback = async (it: HotNewsEntry, label: FeedbackLabel | null, note?: string | null) => {
     const prevLabel = it.feedbackLabel ?? null;
     const prevNote = it.feedbackNote ?? null;
     const nextNote = note !== undefined ? (note && note.trim() ? note.trim() : null) : prevNote;
     setItems((prev) => prev.map((x) => (x.id === it.id ? { ...x, feedbackLabel: label, feedbackNote: nextNote } : x)));
+    invalidatePageReuse("/hot");
     if (label === "must_read" && !starredIds.has(hotItemBookmarkId(it))) {
       toggleHotStar(it);
     }
@@ -184,16 +329,27 @@ export default function HotPage() {
     }
   };
 
-  const reloadHot = async () => {
-    const res = await fetch(`/api/site/evobio/hot-news?limit=${Math.max(HOT_PAGE_SIZE, items.length)}&offset=0`, { headers: { Accept: "application/json" } });
-    if (!res.ok) return;
-    const json = (await res.json()) as HotNewsResponse;
-    setItems(json.items);
-    setFeeds(json.feeds);
-    setCounts(json.counts);
-    setTotal(json.total ?? json.counts.total);
-    setHasMore(Boolean(json.hasMore));
-    setUpdatedAt(json.updatedAt);
+  const reloadHot = async (): Promise<boolean> => {
+    invalidatePageReuse("/hot");
+    try {
+      const res = await fetch(`/api/site/evobio/hot-news?limit=${Math.max(HOT_PAGE_SIZE, items.length)}&offset=0`, { headers: { Accept: "application/json" } });
+      if (!res.ok) {
+        setLoadError(`热点列表读取失败（HTTP ${res.status}），请确认已同步最新迁移并重启 setup/api。`);
+        return false;
+      }
+      const json = (await res.json()) as HotNewsResponse;
+      setItems(json.items);
+      setFeeds(json.feeds);
+      setCounts(json.counts);
+      setTotal(json.total ?? json.counts.total);
+      setHasMore(Boolean(json.hasMore));
+      setUpdatedAt(json.updatedAt);
+      setLoadError(null);
+      return true;
+    } catch {
+      setLoadError("热点列表读取失败（网络异常），请检查服务器状态后重试。");
+      return false;
+    }
   };
 
   const loadMoreHot = async (batch = HOT_PAGE_SIZE) => {
@@ -226,11 +382,13 @@ export default function HotPage() {
         return;
       }
       const out = (await res.json()) as { fetchedFeeds: number; keptItems: number; errors: Array<{ feedId: string; error: string }> };
-      await reloadHot();
+      const reloaded = await reloadHot();
+      const reloadSuffix = reloaded ? "" : "（但列表重新加载失败，请查看上方错误提示）";
       setMsg(
-        out.errors.length > 0
+        (out.errors.length > 0
           ? `已抓取 ${out.fetchedFeeds} 个源，保留 ${out.keptItems} 条；${out.errors.length} 个源暂不可达（${out.errors[0]!.feedId}: ${out.errors[0]!.error}）。`
-          : `刷新完成：抓取 ${out.fetchedFeeds} 个源，过滤保留 ${out.keptItems} 条生命科学热点。`,
+          : `刷新完成：抓取 ${out.fetchedFeeds} 个源，过滤保留 ${out.keptItems} 条生命科学热点。`)
+        + reloadSuffix,
       );
     } catch {
       setMsg("网络异常，请稍后重试。");
@@ -318,6 +476,11 @@ export default function HotPage() {
     return { academic, news, blog };
   }, [items]);
 
+  const unreadActiveCount = useMemo(
+    () => items.filter((it) => it.feedbackLabel !== "neutral" && it.feedbackLabel !== "noise" && !readIds.has(it.id)).length,
+    [items, readIds],
+  );
+
   const visibleItems = useMemo(() => {
     const q = searchQ.trim().toLowerCase();
     return items.filter((it) => {
@@ -327,6 +490,7 @@ export default function HotPage() {
       } else {
         if (isArchived) return false;
         if (hideAnnotatedHot && it.feedbackLabel) return false;
+        if (hideReadHot && readIds.has(it.id) && !sessionJustReadIds.has(it.id)) return false;
       }
       const k = hotKindOf(it);
       if (kindFilter === "academic" && k !== "paper" && k !== "preprint") return false;
@@ -342,7 +506,133 @@ export default function HotPage() {
       }
       return true;
     });
-  }, [items, tab, kindFilter, feedFilter, searchQ, customFeedIds, hideAnnotatedHot, showArchivedHot]);
+  }, [items, tab, kindFilter, feedFilter, searchQ, customFeedIds, hideAnnotatedHot, hideReadHot, readIds, sessionJustReadIds, showArchivedHot]);
+
+  const unreadVisibleCount = useMemo(
+    () => visibleItems.filter((it) => !readIds.has(it.id)).length,
+    [visibleItems, readIds],
+  );
+
+  const markReadUpToIndex = useCallback((idx: number, showUndoForSkipped = true) => {
+    if (idx < 0 || showArchivedHot) return;
+    const ids = visibleItems.slice(0, idx + 1).map((x) => x.id);
+    const newly = addReadIds(ids, { keepInSession: true });
+    if (showUndoForSkipped && idx > 0 && newly.length >= 2) {
+      setLastAutoReadBatch({
+        ids: newly,
+        label: `已将本条及上方略过的 ${newly.length - 1} 条热点标为已读（共 ${newly.length} 条）`,
+      });
+    }
+  }, [visibleItems, showArchivedHot, addReadIds]);
+
+  const markAllVisibleRead = useCallback(() => {
+    const ids = visibleItems.filter((x) => !readIdsRef.current.has(x.id)).map((x) => x.id);
+    if (ids.length === 0) return;
+    const newly = addReadIds(ids, { keepInSession: false });
+    if (newly.length > 0) {
+      setLastAutoReadBatch({
+        ids: newly,
+        label: `已将当前列表中的 ${newly.length} 条热点全部标为已读`,
+      });
+    }
+  }, [visibleItems, addReadIds]);
+
+  const clearSessionJustRead = useCallback(() => {
+    setSessionJustReadIds((prev) => (prev.size === 0 ? prev : new Set()));
+  }, []);
+
+  // Scroll-past auto-read: mark cards scrolled above the viewport while scrolling down (no scroll jump).
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    lastScrollYRef.current = window.scrollY;
+    const onScroll = () => {
+      const y = window.scrollY;
+      isScrollingDownRef.current = y > lastScrollYRef.current + 2;
+      lastScrollYRef.current = y;
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  useEffect(() => {
+    if (!autoReadOnScroll || showArchivedHot || readerHotId) return;
+    const root = listRef.current;
+    if (!root || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver((entries) => {
+      if (!isScrollingDownRef.current) return;
+      const passed: string[] = [];
+      for (const entry of entries) {
+        if (!entry.isIntersecting && entry.boundingClientRect.bottom < 0) {
+          const id = (entry.target as HTMLElement).dataset.hotId;
+          if (id && !readIdsRef.current.has(id)) passed.push(id);
+        }
+      }
+      if (passed.length > 0) addReadIds(passed, { keepInSession: true });
+    }, { threshold: 0 });
+    for (const el of root.querySelectorAll("li[data-hot-id]")) {
+      observer.observe(el);
+    }
+    return () => observer.disconnect();
+  }, [autoReadOnScroll, showArchivedHot, readerHotId, visibleItems, addReadIds]);
+
+  const openHotReader = useCallback(async (it: HotNewsEntry, idx?: number, forceRefresh = false) => {
+    if (typeof idx === "number") {
+      markReadUpToIndex(idx, true);
+    } else {
+      addReadIds([it.id], { keepInSession: true });
+    }
+    setReaderHotId(it.id);
+    setReaderError(null);
+    if (!forceRefresh && hotContentCacheRef.current.has(it.id)) {
+      setReaderData(hotContentCacheRef.current.get(it.id)!);
+      setReaderLoading(false);
+      return;
+    }
+    setReaderData(null);
+    setReaderLoading(true);
+    try {
+      const qs = forceRefresh ? "?refresh=1" : "";
+      const res = await fetch(`/api/site/evobio/hot-news/items/${encodeURIComponent(it.id)}/content${qs}`, {
+        headers: { Accept: "application/json" },
+      });
+      const json = (await res.json()) as HotItemContentResponse;
+      if (!res.ok || !json.ok) {
+        setReaderError(json.error ?? `正文读取失败（HTTP ${res.status}）`);
+        return;
+      }
+      hotContentCacheRef.current.set(it.id, json);
+      setReaderData(json);
+      if (json.sourceType === "article" || json.sourceType === "scholarly_meta" || json.sourceType === "cached") {
+        setItems((prev) => prev.map((x) => (x.id === it.id ? { ...x, hasContent: true } : x)));
+      }
+    } catch {
+      setReaderError("网络异常，暂无法读取站内正文，请重试或点击右上角「原文 ↗」。");
+    } finally {
+      setReaderLoading(false);
+    }
+  }, [markReadUpToIndex, addReadIds]);
+
+  const readerIndex = useMemo(
+    () => (readerHotId ? visibleItems.findIndex((x) => x.id === readerHotId) : -1),
+    [readerHotId, visibleItems],
+  );
+  const readerHot = readerIndex >= 0
+    ? visibleItems[readerIndex]!
+    : (readerHotId ? items.find((x) => x.id === readerHotId) ?? null : null);
+
+  useEffect(() => {
+    if (!readerHotId) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setReaderHotId(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [readerHotId]);
 
   return (
     <div className="space-y-4 pb-12">
@@ -379,6 +669,13 @@ export default function HotPage() {
           </button>
         </div>
       </header>
+
+      {loadError && (
+        <div role="alert" className="flex items-center justify-between gap-2 rounded-tile border border-rose-500/40 bg-rose-500/[0.08] px-3.5 py-2 text-ui-caption text-rose-700 dark:text-rose-300">
+          <span>{loadError}</span>
+          <button type="button" onClick={() => void reloadHot()} className="shrink-0 font-medium underline hover:opacity-80">重试</button>
+        </div>
+      )}
 
       {msg && (
         <div role="status" className="flex items-center justify-between gap-2 rounded-tile border border-line bg-surface px-3.5 py-2 text-ui-caption text-ink-2">
@@ -547,7 +844,10 @@ export default function HotPage() {
           <button
             key={key}
             type="button"
-            onClick={() => setKindFilter(key)}
+            onClick={() => {
+              clearSessionJustRead();
+              setKindFilter(key);
+            }}
             className={`rounded-full border px-2.5 py-1 font-medium transition-colors ${
               kindFilter === key ? "border-accent bg-accent text-white" : "border-line bg-surface text-ink-3 hover:border-accent hover:text-ink"
             }`}
@@ -555,8 +855,31 @@ export default function HotPage() {
             {label}
           </button>
         ))}
-        <span className="ml-auto hidden text-[11px] text-ink-4 sm:inline">
-          仅「论文/预印本」收藏后会入库并做 10 字段拆解；新闻与博客保持轻量化独立收藏。
+        <span className="ml-auto inline-flex items-center overflow-hidden rounded-full border border-line bg-surface p-0.5 text-[11px]" role="group" aria-label="点击标题打开方式">
+          <button
+            type="button"
+            onClick={() => {
+              setClickMode("reader");
+              safeWriteLs(HOT_CLICK_MODE_KEY, "reader");
+            }}
+            className={`rounded-full px-2.5 py-0.5 font-medium transition-colors ${
+              clickMode === "reader" ? "bg-accent text-white" : "text-ink-3 hover:text-ink"
+            }`}
+          >
+            📖 站内阅读
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setClickMode("external");
+              safeWriteLs(HOT_CLICK_MODE_KEY, "external");
+            }}
+            className={`rounded-full px-2.5 py-0.5 font-medium transition-colors ${
+              clickMode === "external" ? "bg-ink text-bg" : "text-ink-3 hover:text-ink"
+            }`}
+          >
+            ↗ 跳原文
+          </button>
         </span>
       </div>
 
@@ -570,7 +893,10 @@ export default function HotPage() {
           <button
             key={key}
             type="button"
-            onClick={() => setTab(key)}
+            onClick={() => {
+              clearSessionJustRead();
+              setTab(key);
+            }}
             className={`rounded-full px-3 py-1.5 font-medium transition-colors ${
               tab === key ? "bg-ink text-bg" : "border border-line bg-surface text-ink-2 hover:text-ink"
             }`}
@@ -581,7 +907,10 @@ export default function HotPage() {
         {feeds.length > 1 && (
           <select
             value={feedFilter}
-            onChange={(e) => setFeedFilter(e.target.value)}
+            onChange={(e) => {
+              clearSessionJustRead();
+              setFeedFilter(e.target.value);
+            }}
             className="rounded-full border border-line bg-surface px-3 py-1.5 text-ink-2"
           >
             <option value="all">全部来源</option>
@@ -593,15 +922,40 @@ export default function HotPage() {
         <input
           type="search"
           value={searchQ}
-          onChange={(e) => setSearchQ(e.target.value)}
+          onChange={(e) => {
+            clearSessionJustRead();
+            setSearchQ(e.target.value);
+          }}
           placeholder="搜索热点标题、批注或关键词..."
           className="min-w-[180px] flex-1 rounded-full border border-line bg-surface px-3 py-1.5 text-ink placeholder:text-ink-4 focus:border-accent focus:outline-none"
         />
         <button
           type="button"
           onClick={() => {
+            clearSessionJustRead();
             setShowArchivedHot(false);
-            setHideAnnotatedHot((v) => !v);
+            setHideReadHot((v) => {
+              const next = !v;
+              safeWriteLs(HOT_HIDE_READ_KEY, next ? "1" : "0");
+              return next;
+            });
+          }}
+          className={`rounded-full border px-3 py-1.5 font-medium transition-colors ${
+            hideReadHot && !showArchivedHot ? "border-accent bg-accent/15 text-accent" : "border-line bg-surface text-ink-3 hover:text-ink"
+          }`}
+        >
+          隐藏已读 ({unreadActiveCount})
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            clearSessionJustRead();
+            setShowArchivedHot(false);
+            setHideAnnotatedHot((v) => {
+              const next = !v;
+              safeWriteLs(HOT_HIDE_ANNOTATED_KEY, next ? "1" : "0");
+              return next;
+            });
           }}
           className={`rounded-full border px-3 py-1.5 font-medium transition-colors ${
             hideAnnotatedHot && !showArchivedHot ? "border-accent bg-accent/15 text-accent" : "border-line bg-surface text-ink-3 hover:text-ink"
@@ -611,7 +965,43 @@ export default function HotPage() {
         </button>
         <button
           type="button"
-          onClick={() => setShowArchivedHot((v) => !v)}
+          onClick={() => {
+            setAutoReadOnScroll((v) => {
+              const next = !v;
+              safeWriteLs(HOT_SCROLL_READ_KEY, next ? "1" : "0");
+              return next;
+            });
+          }}
+          className={`rounded-full border px-2.5 py-1.5 font-medium transition-colors ${
+            autoReadOnScroll ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "border-line bg-surface text-ink-4 hover:text-ink"
+          }`}
+          title="向下滑动列表时，划过视口顶部的热点自动记为已读（当前页面原地变淡不跳动）"
+        >
+          {autoReadOnScroll ? "✓ 划过自动已读" : "划过自动已读"}
+        </button>
+        <button
+          type="button"
+          disabled={unreadVisibleCount === 0}
+          onClick={markAllVisibleRead}
+          className="rounded-full border border-line bg-surface px-2.5 py-1.5 font-medium text-ink-3 hover:border-accent hover:text-accent disabled:opacity-40"
+        >
+          全部标为已读
+        </button>
+        {hideReadHot && !showArchivedHot && sessionJustReadIds.size > 0 && (
+          <button
+            type="button"
+            onClick={clearSessionJustRead}
+            className="rounded-full border border-accent/40 bg-accent/10 px-2.5 py-1.5 font-medium text-accent hover:bg-accent/20"
+          >
+            收起本次已读 ({sessionJustReadIds.size})
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => {
+            clearSessionJustRead();
+            setShowArchivedHot((v) => !v);
+          }}
           className={`rounded-full border px-3 py-1.5 font-medium transition-colors ${
             showArchivedHot ? "border-ink bg-ink text-bg" : "border-line bg-surface text-ink-3 hover:text-ink"
           }`}
@@ -619,6 +1009,20 @@ export default function HotPage() {
           一般/噪声 ({archivedHotCount})
         </button>
       </div>
+
+      {lastAutoReadBatch && (
+        <div role="status" className="flex flex-wrap items-center gap-2 rounded-tile border border-emerald-500/30 bg-emerald-500/[0.06] px-3.5 py-2 text-ui-caption text-ink-2">
+          <span className="min-w-0 flex-1 truncate">{lastAutoReadBatch.label}</span>
+          <button
+            type="button"
+            onClick={undoAutoReadBatch}
+            className="shrink-0 font-medium text-accent hover:underline"
+          >
+            撤销本次已读
+          </button>
+          <button type="button" onClick={() => setLastAutoReadBatch(null)} className="shrink-0 text-ink-4 hover:text-ink">×</button>
+        </div>
+      )}
 
       {lastArchivedHot && (
         <div role="status" className="flex flex-wrap items-center gap-2 rounded-tile border border-line bg-surface px-3.5 py-2 text-ui-caption text-ink-2">
@@ -651,15 +1055,17 @@ export default function HotPage() {
           )}
         </div>
       ) : (
-        <ul className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-          {visibleItems.map((it) => {
+        <ul ref={listRef} className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+          {visibleItems.map((it, idx) => {
             const fbVis = it.feedbackLabel ? HOT_FB_VISUAL[it.feedbackLabel] : null;
             const kindKey = hotKindOf(it);
             const kindMeta = HOT_KIND_META[kindKey];
             const isPaperHot = kindKey === "paper" || kindKey === "preprint";
             const isNoteOpen = noteOpenId === it.id;
+            const isRead = readIds.has(it.id);
+            const dimRead = isRead && it.feedbackLabel !== "must_read" && it.feedbackLabel !== "useful";
             return (
-            <li key={it.id} className={`card card-hover flex h-full min-w-0 flex-col p-3.5 ${fbVis ? fbVis.borderCls : ""}`}>
+            <li key={it.id} data-hot-id={it.id} className={`card card-hover flex h-full min-w-0 flex-col p-3.5 transition-opacity ${fbVis ? fbVis.borderCls : ""} ${dimRead ? "opacity-75" : ""}`}>
               <div className="flex flex-1 flex-col gap-2">
                 <div className="min-w-0 flex-1 space-y-1.5">
                   <div className="flex flex-wrap items-center gap-1.5 text-ui-caption text-ink-4">
@@ -672,6 +1078,27 @@ export default function HotPage() {
                     <span className="rounded bg-bg-sunk/70 px-1.5 py-0.5 text-[11px] text-ink-3">
                       {it.lang === "zh" ? "中" : "EN"}
                     </span>
+                    {it.hasContent && (
+                      <span className="rounded bg-emerald-500/10 px-1.5 py-0 text-[10px] leading-[16px] text-emerald-700 dark:text-emerald-300" title="已缓存站内排版正文">
+                        已缓存
+                      </span>
+                    )}
+                    {isRead && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-bg-sunk px-1.5 py-0 text-[10px] leading-[16px] text-ink-4">
+                        已读
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            unmarkReadId(it.id);
+                          }}
+                          className="text-ink-4 hover:text-accent"
+                          title="标为未读"
+                        >
+                          ↺
+                        </button>
+                      </span>
+                    )}
                     {fbVis ? (
                       <span className={`rounded-full px-2 py-0 text-[11px] leading-[18px] ${fbVis.badgeCls}`}>
                         {fbVis.text}
@@ -686,14 +1113,25 @@ export default function HotPage() {
                   <div className="flex items-start gap-2.5">
                     <div className="min-w-0 flex-1 space-y-1">
                       <h2 className="line-clamp-2 text-ui-body font-semibold leading-snug text-ink">
-                        <a
-                          href={it.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="hover:text-accent"
-                        >
-                          {it.titleZh || it.title}
-                        </a>
+                        {clickMode === "reader" ? (
+                          <button
+                            type="button"
+                            onClick={() => void openHotReader(it, idx)}
+                            className="text-left hover:text-accent"
+                          >
+                            {it.titleZh || it.title}
+                          </button>
+                        ) : (
+                          <a
+                            href={it.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={() => markReadUpToIndex(idx, true)}
+                            className="hover:text-accent"
+                          >
+                            {it.titleZh || it.title}
+                          </a>
+                        )}
                       </h2>
                       {it.titleZh && it.titleZh !== it.title && (
                         <p className="line-clamp-1 text-ui-caption leading-snug text-ink-4">
@@ -702,13 +1140,34 @@ export default function HotPage() {
                       )}
                     </div>
                     {it.imageUrl && (
-                      <a href={it.url} target="_blank" rel="noopener noreferrer" className="hidden shrink-0 sm:block">
-                        <SafeThumb
-                          src={it.imageUrl}
-                          alt={it.title}
-                          className="h-[58px] w-[86px] rounded-lg border border-line-soft bg-bg-sunk object-cover"
-                        />
-                      </a>
+                      clickMode === "reader" ? (
+                        <button
+                          type="button"
+                          onClick={() => void openHotReader(it, idx)}
+                          className="hidden shrink-0 sm:block"
+                          aria-label={`站内阅读：${it.titleZh || it.title}`}
+                        >
+                          <SafeThumb
+                            src={it.imageUrl}
+                            alt={it.title}
+                            className="h-[58px] w-[86px] rounded-lg border border-line-soft bg-bg-sunk object-cover"
+                          />
+                        </button>
+                      ) : (
+                        <a
+                          href={it.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() => markReadUpToIndex(idx, true)}
+                          className="hidden shrink-0 sm:block"
+                        >
+                          <SafeThumb
+                            src={it.imageUrl}
+                            alt={it.title}
+                            className="h-[58px] w-[86px] rounded-lg border border-line-soft bg-bg-sunk object-cover"
+                          />
+                        </a>
+                      )
                     )}
                   </div>
                   {it.matchedTags.length > 0 && (
@@ -761,7 +1220,10 @@ export default function HotPage() {
                     <button
                       key={opt.key}
                       type="button"
-                      onClick={() => void saveHotFeedback(it, opt.key)}
+                      onClick={() => {
+                        markReadUpToIndex(idx, true);
+                        void saveHotFeedback(it, opt.key);
+                      }}
                       className={`rounded px-1.5 py-0.5 transition-colors ${
                         it.feedbackLabel === opt.key ? opt.activeCls : "text-ink-4 hover:bg-bg-sunk hover:text-ink-2"
                       }`}
@@ -772,6 +1234,7 @@ export default function HotPage() {
                   <button
                     type="button"
                     onClick={() => {
+                      markReadUpToIndex(idx, true);
                       if (isNoteOpen) setNoteOpenId(null);
                       else {
                         setNoteOpenId(it.id);
@@ -791,10 +1254,29 @@ export default function HotPage() {
                       {it.feedbackLabel === "neutral" || it.feedbackLabel === "noise" ? "放回列表" : "清除标注"}
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => void openHotReader(it, idx)}
+                    className="rounded px-1.5 py-0.5 font-medium text-accent hover:bg-accent/10"
+                  >
+                    阅读
+                  </button>
+                  <a
+                    href={it.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => markReadUpToIndex(idx, true)}
+                    className="rounded px-1.5 py-0.5 text-ink-3 hover:bg-bg-sunk hover:text-accent"
+                  >
+                    原文 ↗
+                  </a>
                   <span className="ml-auto flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => toggleHotStar(it)}
+                      onClick={() => {
+                        markReadUpToIndex(idx, true);
+                        toggleHotStar(it);
+                      }}
                       className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors ${
                         starredIds.has(hotItemBookmarkId(it))
                           ? "border-accent/40 bg-accent/15 text-accent"
@@ -830,6 +1312,203 @@ export default function HotPage() {
         onLoadMore={() => void loadMoreHot(HOT_PAGE_SIZE)}
         onLoadAll={() => void loadMoreHot(200)}
       />
+
+      {readerHot && (() => {
+        const rk = hotKindOf(readerHot);
+        const rkMeta = HOT_KIND_META[rk];
+        const isPaperHot = rk === "paper" || rk === "preprint";
+        const hasPrev = readerIndex > 0;
+        const hasNext = readerIndex >= 0 && readerIndex < visibleItems.length - 1;
+        const targetUrl = readerData?.url || readerHot.url;
+        return (
+          <div
+            className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-[2px]"
+            role="dialog"
+            aria-modal="true"
+            aria-label={readerHot.titleZh || readerHot.title}
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setReaderHotId(null);
+            }}
+          >
+            <div className="flex h-full w-full max-w-[820px] flex-col border-l border-line bg-surface shadow-2xl">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-soft bg-bg-sunk/60 px-4 py-2.5 text-ui-caption">
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                  <span className={`rounded-full border px-2 py-0 text-[11px] font-medium ${rkMeta.cls}`}>
+                    {rkMeta.label}
+                  </span>
+                  <span className="truncate rounded-full border border-line-soft bg-surface px-2 py-0 text-[11px] font-medium text-ink-2">
+                    {readerHot.feedName}
+                  </span>
+                  {readerData?.cached && (
+                    <span className="rounded bg-emerald-500/10 px-1.5 py-0 text-[11px] text-emerald-700 dark:text-emerald-300">
+                      本地缓存
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {hasPrev && (
+                    <button
+                      type="button"
+                      onClick={() => void openHotReader(visibleItems[readerIndex - 1]!, readerIndex - 1)}
+                      className="rounded border border-line bg-surface px-2 py-0.5 text-ink-2 hover:border-accent hover:text-accent"
+                    >
+                      ← 上一篇
+                    </button>
+                  )}
+                  {hasNext && (
+                    <button
+                      type="button"
+                      onClick={() => void openHotReader(visibleItems[readerIndex + 1]!, readerIndex + 1)}
+                      className="rounded border border-line bg-surface px-2 py-0.5 text-ink-2 hover:border-accent hover:text-accent"
+                    >
+                      下一篇 →
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={readerLoading}
+                    onClick={() => void openHotReader(readerHot, readerIndex >= 0 ? readerIndex : undefined, true)}
+                    className="rounded border border-line bg-surface px-2 py-0.5 font-medium text-ink-2 hover:border-accent hover:text-accent disabled:opacity-50"
+                  >
+                    重新抓取
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!readerData?.contentMd}
+                    onClick={() => {
+                      if (!readerData?.contentMd) return;
+                      void copyText(readerData.contentMd).then(() => setMsg("已复制热点 Markdown 正文。"));
+                    }}
+                    className="rounded border border-line bg-surface px-2 py-0.5 text-ink-2 hover:border-accent hover:text-accent disabled:opacity-50"
+                  >
+                    复制 MD
+                  </button>
+                  <a
+                    href={targetUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="rounded border border-line bg-surface px-2 py-0.5 font-medium text-accent hover:border-accent"
+                  >
+                    原文 ↗
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setReaderHotId(null)}
+                    className="ml-1 rounded border border-line bg-surface px-2.5 py-0.5 font-medium text-ink hover:border-hot hover:text-hot"
+                  >
+                    关闭 ×
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto px-6 py-7 sm:px-10">
+                <div className="mx-auto max-w-[680px]">
+                  <header className="mb-5 border-b border-line-soft pb-4">
+                    <h2 className="text-[21px] font-bold leading-snug text-ink">{readerHot.titleZh || readerHot.title}</h2>
+                    {readerHot.titleZh && readerHot.titleZh !== readerHot.title && (
+                      <p className="mt-1.5 text-ui-body-sm leading-relaxed text-ink-3">{readerHot.title}</p>
+                    )}
+                    <div className="mt-2.5 flex flex-wrap items-center gap-2 text-ui-caption text-ink-4">
+                      <span className="font-medium text-ink-3">{readerHot.feedName}</span>
+                      <span className="num">{readerHot.publishedAt.slice(0, 10)}</span>
+                      {readerHot.matchedTags.slice(0, 4).map((tag) => (
+                        <span key={tag} className="rounded-full border border-accent/25 bg-accent/10 px-2 py-0 text-[11px] text-accent">
+                          {tag}
+                        </span>
+                      ))}
+                    </div>
+                  </header>
+
+                  {readerData?.fallbackNote && (
+                    <div className="mb-4 rounded-lg border border-amber-500/35 bg-amber-500/[0.08] px-3.5 py-2 text-ui-caption leading-relaxed text-amber-800 dark:text-amber-200">
+                      {readerData.fallbackNote}
+                    </div>
+                  )}
+
+                  {readerLoading ? (
+                    <div className="space-y-3 py-6">
+                      <div className="h-4 w-full animate-pulse rounded bg-bg-sunk" />
+                      <div className="h-4 w-11/12 animate-pulse rounded bg-bg-sunk" />
+                      <div className="h-4 w-4/5 animate-pulse rounded bg-bg-sunk" />
+                      <div className="h-4 w-5/6 animate-pulse rounded bg-bg-sunk" />
+                      <div className="h-4 w-2/3 animate-pulse rounded bg-bg-sunk" />
+                      <p className="pt-2 text-ui-caption text-ink-4">正在零 Token 提取规范正文排版（首次抓取后自动缓存在本地数据库）…</p>
+                    </div>
+                  ) : readerError ? (
+                    <div className="space-y-3 rounded-xl border border-rose-400/35 bg-rose-500/[0.06] p-5 text-ui-body-sm text-rose-700 dark:text-rose-300">
+                      <p>{readerError}</p>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void openHotReader(readerHot, readerIndex >= 0 ? readerIndex : undefined, true)}
+                          className="rounded-lg border border-rose-400/40 bg-surface px-3 py-1.5 text-ui-caption font-medium text-ink hover:border-accent hover:text-accent"
+                        >
+                          重试抓取
+                        </button>
+                        <a
+                          href={targetUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="rounded-lg bg-accent px-3 py-1.5 text-ui-caption font-medium text-white hover:opacity-90"
+                        >
+                          直接打开原文 ↗
+                        </a>
+                      </div>
+                    </div>
+                  ) : (
+                    <MarkdownPreview content={readerData?.contentMd ?? readerHot.summary ?? ""} variant="article" />
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 border-t border-line-soft bg-bg-sunk/60 px-4 py-2.5 text-ui-caption">
+                {HOT_FB_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => void saveHotFeedback(readerHot, opt.key)}
+                    className={`rounded-md px-2.5 py-1 transition-colors ${
+                      readerHot.feedbackLabel === opt.key ? opt.activeCls : "border border-line bg-surface text-ink-3 hover:text-ink"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+                <span className="ml-auto flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => toggleHotStar(readerHot)}
+                    className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                      starredIds.has(hotItemBookmarkId(readerHot))
+                        ? "border-accent/40 bg-accent/15 text-accent"
+                        : "border-line bg-surface text-ink-3 hover:border-accent hover:text-accent"
+                    }`}
+                  >
+                    <IconBookmark size={12} filled={starredIds.has(hotItemBookmarkId(readerHot))} />
+                    {starredIds.has(hotItemBookmarkId(readerHot)) ? "已收藏" : "收藏"}
+                  </button>
+                  <ProjectAttachButton
+                    itemKey={hotItemBookmarkId(readerHot)}
+                    itemKind={isPaperHot ? "paper" : "hot"}
+                    defaultRole={isPaperHot ? "evidence" : "inspiration"}
+                    title={readerHot.titleZh || readerHot.title}
+                    url={targetUrl}
+                    sourceName={readerHot.feedName}
+                  />
+                  <a
+                    href={targetUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="rounded-full bg-ink px-3 py-1 text-[11px] font-medium text-bg hover:opacity-90"
+                  >
+                    原文 ↗
+                  </a>
+                </span>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

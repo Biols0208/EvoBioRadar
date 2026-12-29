@@ -9,8 +9,12 @@ import { chatJson } from "@aihot/backend/providers/llm";
 import { completeReceipt } from "@aihot/backend/providers/receipts";
 import { upsertBookmark } from "./bookmarks.ts";
 import { classifyHotContentKind } from "./content-kind.ts";
-import type { FeedbackLabel, HotNewsFeedItem, HotNewsResponse } from "../shared/types.ts";
+import { extractCleanDoi, extractHtmlCitationMeta, parseCrossrefDate, stripJatsXml } from "./doi-import-math.ts";
+import { reconstructOpenAlexAbstract } from "./labs-math.ts";
+import { extractWechatArticleDom } from "./wechat-dom.ts";
+import type { FeedbackLabel, HotItemContentResponse, HotNewsFeedItem, HotNewsResponse } from "../shared/types.ts";
 import {
+  decodeHtmlBytes,
   decodeXmlBytes,
   DEFAULT_HOT_FEEDS,
   discoverRssFeedUrlsFromHtml,
@@ -18,6 +22,7 @@ import {
   makeHotItemId,
   parseEnvHotFeeds,
   parseRssOrAtomXml,
+  unwrapHotArticleUrl,
   type HotFeedFilterMode,
   type HotFeedLang,
 } from "./hot-news-math.ts";
@@ -25,6 +30,13 @@ import {
 function slugifyId(input: string): string {
   const s = input.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
   return s || "custom";
+}
+
+function isMissingColumnError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const code = (err as { code?: unknown }).code;
+  const msg = err instanceof Error ? err.message : String(err);
+  return code === "42703" || /column .*content_md.* does not exist/i.test(msg);
 }
 
 const HotTitleBatchSchema = z.object({
@@ -181,6 +193,65 @@ export async function queryHotNews(opts?: {
   const feedFilter = opts?.feedId?.trim() || null;
   const keyword = opts?.q?.trim() ? `%${opts.q.trim()}%` : null;
 
+  const fetchItemRows = async () => {
+    try {
+      return await sql<{
+        id: string;
+        feed_id: string;
+        feed_name: string;
+        lang: HotFeedLang;
+        title: string;
+        url: string;
+        summary: string | null;
+        matched_tags: string[] | null;
+        image_url: string | null;
+        title_zh: string | null;
+        feedback_label: string | null;
+        feedback_note: string | null;
+        has_content: boolean;
+        published_at: Date;
+      }[]>`
+        SELECT i.id, i.feed_id, i.feed_name, i.lang, i.title, i.url, i.summary, i.matched_tags, i.image_url, i.title_zh, i.feedback_label, i.feedback_note, (length(coalesce(i.content_md, '')) > 0) AS has_content, i.published_at
+        FROM evobio_hot_items i
+        JOIN evobio_hot_feeds f ON f.id = i.feed_id
+        WHERE f.enabled = true
+          ${langFilter ? sql`AND i.lang = ${langFilter}` : sql``}
+          ${feedFilter ? sql`AND i.feed_id = ${feedFilter}` : sql``}
+          ${keyword ? sql`AND (i.title ILIKE ${keyword} OR coalesce(i.title_zh, '') ILIKE ${keyword} OR coalesce(i.summary, '') ILIKE ${keyword} OR coalesce(i.feedback_note, '') ILIKE ${keyword} OR i.feed_name ILIKE ${keyword})` : sql``}
+        ORDER BY i.published_at DESC, i.fetched_at DESC
+        LIMIT ${safeLimit}
+        OFFSET ${safeOffset}`;
+    } catch (err) {
+      if (!isMissingColumnError(err)) throw err;
+      return await sql<{
+        id: string;
+        feed_id: string;
+        feed_name: string;
+        lang: HotFeedLang;
+        title: string;
+        url: string;
+        summary: string | null;
+        matched_tags: string[] | null;
+        image_url: string | null;
+        title_zh: string | null;
+        feedback_label: string | null;
+        feedback_note: string | null;
+        has_content: boolean;
+        published_at: Date;
+      }[]>`
+        SELECT i.id, i.feed_id, i.feed_name, i.lang, i.title, i.url, i.summary, i.matched_tags, i.image_url, i.title_zh, i.feedback_label, i.feedback_note, false AS has_content, i.published_at
+        FROM evobio_hot_items i
+        JOIN evobio_hot_feeds f ON f.id = i.feed_id
+        WHERE f.enabled = true
+          ${langFilter ? sql`AND i.lang = ${langFilter}` : sql``}
+          ${feedFilter ? sql`AND i.feed_id = ${feedFilter}` : sql``}
+          ${keyword ? sql`AND (i.title ILIKE ${keyword} OR coalesce(i.title_zh, '') ILIKE ${keyword} OR coalesce(i.summary, '') ILIKE ${keyword} OR coalesce(i.feedback_note, '') ILIKE ${keyword} OR i.feed_name ILIKE ${keyword})` : sql``}
+        ORDER BY i.published_at DESC, i.fetched_at DESC
+        LIMIT ${safeLimit}
+        OFFSET ${safeOffset}`;
+    }
+  };
+
   const [feedRows, itemRows, countRows, totalRows, latestRow] = await Promise.all([
     sql<{
       id: string;
@@ -199,31 +270,7 @@ export async function queryHotNews(opts?: {
         (SELECT count(*)::int FROM evobio_hot_items i WHERE i.feed_id = f.id) AS item_count
       FROM evobio_hot_feeds f
       ORDER BY f.is_custom ASC, f.lang DESC, f.name ASC`,
-    sql<{
-      id: string;
-      feed_id: string;
-      feed_name: string;
-      lang: HotFeedLang;
-      title: string;
-      url: string;
-      summary: string | null;
-      matched_tags: string[] | null;
-      image_url: string | null;
-      title_zh: string | null;
-      feedback_label: string | null;
-      feedback_note: string | null;
-      published_at: Date;
-    }[]>`
-      SELECT i.id, i.feed_id, i.feed_name, i.lang, i.title, i.url, i.summary, i.matched_tags, i.image_url, i.title_zh, i.feedback_label, i.feedback_note, i.published_at
-      FROM evobio_hot_items i
-      JOIN evobio_hot_feeds f ON f.id = i.feed_id
-      WHERE f.enabled = true
-        ${langFilter ? sql`AND i.lang = ${langFilter}` : sql``}
-        ${feedFilter ? sql`AND i.feed_id = ${feedFilter}` : sql``}
-        ${keyword ? sql`AND (i.title ILIKE ${keyword} OR coalesce(i.title_zh, '') ILIKE ${keyword} OR coalesce(i.summary, '') ILIKE ${keyword} OR coalesce(i.feedback_note, '') ILIKE ${keyword} OR i.feed_name ILIKE ${keyword})` : sql``}
-      ORDER BY i.published_at DESC, i.fetched_at DESC
-      LIMIT ${safeLimit}
-      OFFSET ${safeOffset}`,
+    fetchItemRows(),
     sql<{ zh: number; en: number; custom: number }[]>`
       SELECT
         count(*) FILTER (WHERE i.lang = 'zh')::int AS zh,
@@ -285,6 +332,7 @@ export async function queryHotNews(opts?: {
       }),
       feedbackLabel: (i.feedback_label as FeedbackLabel | null) ?? null,
       feedbackNote: i.feedback_note ?? null,
+      hasContent: Boolean(i.has_content),
     })),
   };
 }
@@ -512,5 +560,389 @@ export async function saveHotItemFeedback(
     ok: true,
     feedbackLabel: (updated.feedback_label as FeedbackLabel | null) ?? null,
     feedbackNote: updated.feedback_note ?? null,
+  };
+}
+
+const HOT_READER_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const BOT_WALL_RE = /Just a moment\.\.\.|Attention Required!\s*\|\s*Cloudflare|Checking your browser before accessing|Verify you are human|Access Denied|Enable JavaScript and cookies to continue/i;
+
+function formatScholarlyMetaMarkdown(meta: {
+  title?: string | null;
+  journal?: string | null;
+  authors?: string | null;
+  publishedDate?: string | null;
+  doi: string;
+  targetUrl: string;
+  abstractText?: string | null;
+  provider?: string;
+}): string | null {
+  const bullets: string[] = [];
+  if (meta.journal) bullets.push(`- **期刊/来源**：${meta.journal}`);
+  if (meta.authors) bullets.push(`- **作者**：${meta.authors}`);
+  if (meta.publishedDate) bullets.push(`- **发表日期**：${meta.publishedDate}`);
+  bullets.push(`- **DOI**：[${meta.doi}](https://doi.org/${meta.doi})`);
+  if (meta.provider) bullets.push(`- **数据来源**：${meta.provider}（零 Token 自动提取）`);
+  const parts: string[] = [bullets.join("\n")];
+  if (meta.abstractText && meta.abstractText.trim()) {
+    parts.push(`### 摘要\n\n${meta.abstractText.trim()}`);
+  } else if (bullets.length <= 2) {
+    return null;
+  }
+  parts.push(`---\n\n[打开原文页面 ↗](${meta.targetUrl})`);
+  const out = parts.join("\n\n").trim();
+  return out.length >= 80 ? out : null;
+}
+
+async function fetchScholarlyAbstractMarkdown(
+  doi: string,
+  targetUrl: string,
+  fallbackTitle: string,
+): Promise<string | null> {
+  const mailto = process.env.SCHOLARLY_MAILTO?.trim();
+  const headers: Record<string, string> = {
+    accept: "application/json",
+    "user-agent": mailto ? `EvoBioRadar/1.0 (mailto:${mailto})` : "EvoBioRadar/1.0 (+local-research-radar)",
+  };
+  const merged: {
+    title: string | null;
+    journal: string | null;
+    authors: string | null;
+    publishedDate: string | null;
+    abstractText: string | null;
+    provider: string;
+  } = {
+    title: fallbackTitle || null,
+    journal: null,
+    authors: null,
+    publishedDate: null,
+    abstractText: null,
+    provider: "",
+  };
+
+  const applyMissing = (next: Partial<typeof merged>, label: string) => {
+    let used = false;
+    if (!merged.journal && next.journal) { merged.journal = next.journal; used = true; }
+    if (!merged.authors && next.authors) { merged.authors = next.authors; used = true; }
+    if (!merged.publishedDate && next.publishedDate) { merged.publishedDate = next.publishedDate; used = true; }
+    if (!merged.abstractText && next.abstractText) { merged.abstractText = next.abstractText; used = true; }
+    if (used) merged.provider = merged.provider ? `${merged.provider} / ${label}` : label;
+  };
+
+  // 1. bioRxiv / medRxiv
+  if (/^10\.(?:1101|64898)\//i.test(doi)) {
+    for (const srv of ["biorxiv", "medrxiv"] as const) {
+      try {
+        const res = await guardedFetch(
+          `https://api.biorxiv.org/details/${srv}/${encodeURIComponent(doi)}`,
+          { headers, route: "direct-first", timeoutMs: 9_000, maxBytes: 1024 * 1024, truncate: true },
+        );
+        if (res.status < 200 || res.status >= 300) continue;
+        const json = JSON.parse(res.text()) as { collection?: Array<Record<string, unknown>> };
+        const list = Array.isArray(json.collection) ? json.collection : [];
+        if (list.length === 0) continue;
+        const latest = list[list.length - 1]!;
+        applyMissing({
+          journal: srv === "medrxiv" ? "medRxiv" : "bioRxiv",
+          authors: typeof latest.authors === "string" ? latest.authors.replace(/;\s*/g, ", ").trim() : null,
+          publishedDate: typeof latest.date === "string" && /^\d{4}-\d{2}-\d{2}/.test(latest.date) ? latest.date.slice(0, 10) : null,
+          abstractText: typeof latest.abstract === "string" ? stripJatsXml(latest.abstract) : null,
+        }, srv === "medrxiv" ? "medRxiv" : "bioRxiv");
+        if (merged.abstractText) break;
+      } catch {
+        // Fallback to next provider.
+      }
+    }
+  }
+
+  // 2. Europe PMC
+  if (!merged.abstractText) {
+    try {
+      const q = encodeURIComponent(`DOI:"${doi}"`);
+      const res = await guardedFetch(
+        `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${q}&resultType=core&pageSize=1&format=json`,
+        { headers, route: "direct-first", timeoutMs: 9_000, maxBytes: 1024 * 1024, truncate: true },
+      );
+      if (res.status >= 200 && res.status < 300) {
+        const json = JSON.parse(res.text()) as { resultList?: { result?: Array<Record<string, unknown>> } };
+        const hit = json.resultList?.result?.[0];
+        if (hit) {
+          applyMissing({
+            journal: typeof hit.journalTitle === "string" ? hit.journalTitle.trim() : null,
+            authors: typeof hit.authorString === "string" ? hit.authorString.trim() : null,
+            publishedDate: typeof hit.firstPublicationDate === "string" && /^\d{4}-\d{2}-\d{2}/.test(hit.firstPublicationDate)
+              ? hit.firstPublicationDate.slice(0, 10)
+              : null,
+            abstractText: typeof hit.abstractText === "string" ? stripJatsXml(hit.abstractText) : null,
+          }, "Europe PMC");
+        }
+      }
+    } catch {
+      // Fallback to next provider.
+    }
+  }
+
+  // 3. Crossref
+  if (!merged.abstractText) {
+    try {
+      const res = await guardedFetch(
+        `https://api.crossref.org/works/${encodeURIComponent(doi)}`,
+        { headers, route: "direct-first", timeoutMs: 9_000, maxBytes: 1024 * 1024, truncate: true },
+      );
+      if (res.status >= 200 && res.status < 300) {
+        const json = JSON.parse(res.text()) as { message?: Record<string, unknown> };
+        const m = json.message;
+        if (m) {
+          const cont = Array.isArray(m["container-title"]) ? (m["container-title"] as unknown[]) : [];
+          const auths = Array.isArray(m.author) ? (m.author as Array<Record<string, unknown>>) : [];
+          applyMissing({
+            journal: typeof cont[0] === "string" ? cont[0].trim() : null,
+            authors: auths
+              .slice(0, 10)
+              .map((a) => [a.given, a.family].filter((s) => typeof s === "string" && s.trim()).join(" "))
+              .filter(Boolean)
+              .join(", ") || null,
+            publishedDate: parseCrossrefDate(m),
+            abstractText: typeof m.abstract === "string" ? stripJatsXml(m.abstract) : null,
+          }, "Crossref");
+        }
+      }
+    } catch {
+      // Fallback to next provider.
+    }
+  }
+
+  // 4. OpenAlex
+  if (!merged.abstractText) {
+    try {
+      const qs = new URLSearchParams();
+      if (process.env.OPENALEX_API_KEY?.trim()) qs.set("api_key", process.env.OPENALEX_API_KEY.trim());
+      if (mailto) qs.set("mailto", mailto);
+      const qStr = qs.toString();
+      const res = await guardedFetch(
+        `https://api.openalex.org/works/https://doi.org/${encodeURIComponent(doi)}${qStr ? `?${qStr}` : ""}`,
+        { headers, route: "direct-first", timeoutMs: 9_000, maxBytes: 1024 * 1024, truncate: true },
+      );
+      if (res.status >= 200 && res.status < 300) {
+        const w = JSON.parse(res.text()) as Record<string, unknown>;
+        const primaryLoc = w.primary_location as { source?: { display_name?: string } } | undefined;
+        const auths = Array.isArray(w.authorships)
+          ? (w.authorships as Array<{ author?: { display_name?: string } }>)
+            .slice(0, 10)
+            .map((a) => a.author?.display_name)
+            .filter((s): s is string => typeof s === "string" && Boolean(s.trim()))
+            .join(", ")
+          : "";
+        applyMissing({
+          journal: primaryLoc?.source?.display_name?.trim() || null,
+          authors: auths || null,
+          publishedDate: typeof w.publication_date === "string" && /^\d{4}-\d{2}-\d{2}/.test(w.publication_date)
+            ? w.publication_date.slice(0, 10)
+            : null,
+          abstractText: reconstructOpenAlexAbstract(w.abstract_inverted_index, 4000),
+        }, "OpenAlex");
+      }
+    } catch {
+      // Ignore error and format whatever metadata was gathered.
+    }
+  }
+
+  return formatScholarlyMetaMarkdown({
+    ...merged,
+    doi,
+    targetUrl,
+  });
+}
+
+export async function getHotItemContent(
+  id: string,
+  opts?: { refresh?: boolean },
+): Promise<HotItemContentResponse> {
+  let hasContentCol = true;
+  let row: {
+    id: string;
+    feed_name: string;
+    lang: HotFeedLang;
+    title: string;
+    title_zh: string | null;
+    url: string;
+    summary: string | null;
+    content_md: string | null;
+    published_at: Date;
+  } | undefined;
+  try {
+    [row] = await sql<typeof row extends undefined ? never : NonNullable<typeof row>[]>`
+      SELECT id, feed_name, lang, title, title_zh, url, summary, content_md, published_at
+      FROM evobio_hot_items
+      WHERE id = ${id}
+      LIMIT 1`;
+  } catch (err) {
+    if (!isMissingColumnError(err)) throw err;
+    hasContentCol = false;
+    [row] = await sql<typeof row extends undefined ? never : NonNullable<typeof row>[]>`
+      SELECT id, feed_name, lang, title, title_zh, url, summary, NULL::text AS content_md, published_at
+      FROM evobio_hot_items
+      WHERE id = ${id}
+      LIMIT 1`;
+  }
+  if (!row) return { ok: false, error: "not_found" };
+
+  const saveHotContentCache = async (contentMd: string) => {
+    if (!hasContentCol) return;
+    try {
+      await sql`UPDATE evobio_hot_items SET content_md = ${contentMd} WHERE id = ${row.id}`;
+    } catch (err) {
+      if (!isMissingColumnError(err)) throw err;
+    }
+  };
+
+  const base = {
+    id: row.id,
+    title: row.title,
+    titleZh: row.title_zh,
+    url: row.url,
+    feedName: row.feed_name,
+    lang: (row.lang === "en" ? "en" : "zh") as "zh" | "en",
+    publishedAt: row.published_at.toISOString(),
+    summary: row.summary,
+  };
+
+  if (!opts?.refresh && row.content_md && row.content_md.trim().length >= 40) {
+    return {
+      ok: true,
+      ...base,
+      contentMd: row.content_md,
+      cached: true,
+      isPdf: false,
+      sourceType: "cached",
+      fallbackNote: null,
+    };
+  }
+
+  const targetUrl = unwrapHotArticleUrl(row.url);
+  let looksLikePdf = /\.pdf(?:$|[?#])/i.test(targetUrl)
+    || /\/open\/file\/pdf\//i.test(targetUrl)
+    || /\/doi\/pdf\//i.test(targetUrl);
+  let htmlMetaDoi: string | null = null;
+  let htmlMetaAbstract: string | null = null;
+  let htmlMetaJournal: string | null = null;
+  let htmlMetaAuthors: string | null = null;
+  let htmlMetaDate: string | null = null;
+
+  if (!looksLikePdf) {
+    const primaryRoute = targetUrl.includes(".cn") ? "direct-first" : "egress";
+    let res: Awaited<ReturnType<typeof guardedFetch>> | null = null;
+    const reqOpts = {
+      privateFeedHost: true,
+      timeoutMs: 12_000,
+      maxBytes: 3 * 1024 * 1024,
+      truncate: true,
+      headers: {
+        "User-Agent": HOT_READER_UA,
+        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+      },
+    };
+    try {
+      res = await guardedFetch(targetUrl, { ...reqOpts, route: primaryRoute });
+    } catch {
+      res = null;
+    }
+    if (primaryRoute === "egress" && (!res || res.status >= 500)) {
+      try {
+        res = await guardedFetch(targetUrl, { ...reqOpts, route: "direct-first" });
+      } catch {
+        // Keep previous res (or null).
+      }
+    }
+
+    if (res && res.status >= 200 && res.status < 300) {
+      const contentType = res.headers.get("content-type") ?? "";
+      if (/application\/pdf/i.test(contentType)) {
+        looksLikePdf = true;
+      } else {
+        const bytes = new Uint8Array(res.body.buffer, res.body.byteOffset, res.body.byteLength);
+        const html = decodeHtmlBytes(bytes, contentType);
+        if (!BOT_WALL_RE.test(html.slice(0, 4_000))) {
+          const parsed = extractWechatArticleDom(html, targetUrl);
+          if (parsed.contentMd && parsed.contentMd.trim().length >= 120) {
+            await saveHotContentCache(parsed.contentMd);
+            return {
+              ok: true,
+              ...base,
+              url: targetUrl,
+              contentMd: parsed.contentMd,
+              cached: false,
+              isPdf: false,
+              sourceType: "article",
+              fallbackNote: null,
+            };
+          }
+          const cmeta = extractHtmlCitationMeta(html);
+          const metaDoiMatch = /<meta[^>]+(?:name|property)\s*=\s*["'](?:citation_doi|dc\.identifier|prism\.doi)["'][^>]+content\s*=\s*["']([^"']+)["']/i.exec(html)
+            ?? /<meta[^>]+content\s*=\s*["']([^"']+)["'][^>]+(?:name|property)\s*=\s*["'](?:citation_doi|dc\.identifier|prism\.doi)["']/i.exec(html);
+          htmlMetaDoi = extractCleanDoi(metaDoiMatch?.[1] ?? "");
+          htmlMetaAbstract = cmeta.abstractText ?? null;
+          htmlMetaJournal = cmeta.journal ?? null;
+          htmlMetaAuthors = cmeta.authors ?? null;
+          htmlMetaDate = cmeta.publishedDate ?? null;
+        }
+      }
+    }
+  }
+
+  // Scholarly DOI fallback (PDFs, paywalled journal pages, or short HTML extractions)
+  const doi = extractCleanDoi(targetUrl) ?? htmlMetaDoi;
+  if (doi) {
+    let scholarlyMd = await fetchScholarlyAbstractMarkdown(doi, targetUrl, row.title);
+    if (!scholarlyMd && htmlMetaAbstract) {
+      scholarlyMd = formatScholarlyMetaMarkdown({
+        title: row.title,
+        journal: htmlMetaJournal,
+        authors: htmlMetaAuthors,
+        publishedDate: htmlMetaDate,
+        doi,
+        targetUrl,
+        abstractText: htmlMetaAbstract,
+        provider: "页面引用元数据",
+      });
+    }
+    if (scholarlyMd && scholarlyMd.length >= 80) {
+      await saveHotContentCache(scholarlyMd);
+      return {
+        ok: true,
+        ...base,
+        url: targetUrl,
+        contentMd: scholarlyMd,
+        cached: false,
+        isPdf: looksLikePdf,
+        sourceType: "scholarly_meta",
+        fallbackNote: looksLikePdf
+          ? "该原文为 PDF 文件，已自动提取学术元数据与摘要供站内阅读；如需查看图表请点右上角打开原文。"
+          : "原站存在访问限制或付费墙，已自动从开放学术接口提取规范摘要与元信息（0 Token）。",
+      };
+    }
+  }
+
+  // Final graceful summary fallback (do not overwrite content_md so future retries stay clean)
+  const fallbackParts: string[] = [];
+  if (htmlMetaAbstract && htmlMetaAbstract.trim()) {
+    fallbackParts.push(htmlMetaAbstract.trim());
+  } else if (row.summary && row.summary.trim()) {
+    fallbackParts.push(row.summary.trim());
+  } else {
+    fallbackParts.push("该条目暂无可用的摘要快照。");
+  }
+  fallbackParts.push(`[前往原文查看 ↗](${targetUrl})`);
+  return {
+    ok: true,
+    ...base,
+    url: targetUrl,
+    contentMd: fallbackParts.join("\n\n"),
+    cached: false,
+    isPdf: looksLikePdf,
+    sourceType: "summary_fallback",
+    fallbackNote: looksLikePdf
+      ? "该链接为 PDF 直链，暂未检索到开放摘要，请点击右上角「原文 ↗」查看完整 PDF。"
+      : "暂无法直接抓取该页面正文（可能存在反爬验证或付费墙），当前展示订阅摘要，可点右上角「原文 ↗」查看。",
   };
 }

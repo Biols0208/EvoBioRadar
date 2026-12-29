@@ -11,6 +11,18 @@ export function hasFreshPage(url: URL): boolean {
   return deadlineOf(pages.get(addressOf(url))) > Date.now();
 }
 
+export function invalidatePageReuse(pathnamePrefix?: string): void {
+  if (!pathnamePrefix) {
+    pages.clear();
+    return;
+  }
+  for (const k of [...pages.keys()]) {
+    if (k === pathnamePrefix || k.startsWith(`${pathnamePrefix}?`) || k.startsWith(`${pathnamePrefix}/`)) {
+      pages.delete(k);
+    }
+  }
+}
+
 /**
  * A page's client loader and the router hook that goes with it, made together so they agree on `key`.
  * `key` names the result an address reads, as the address that holds it. Addresses with one key share

@@ -859,6 +859,7 @@ export interface HotNewsEntry {
   imageUrl?: string | null;
   titleZh?: string | null;
   contentKind?: ContentKind;
+  hasContent?: boolean;
   feedbackLabel?: FeedbackLabel | null;
   feedbackNote?: string | null;
 }
@@ -872,6 +873,24 @@ export interface HotNewsResponse {
   limit?: number;
   offset?: number;
   hasMore?: boolean;
+}
+
+export interface HotItemContentResponse {
+  ok: boolean;
+  id?: string;
+  title?: string;
+  titleZh?: string | null;
+  url?: string;
+  feedName?: string;
+  lang?: "zh" | "en";
+  publishedAt?: string;
+  summary?: string | null;
+  contentMd?: string | null;
+  cached?: boolean;
+  isPdf?: boolean;
+  sourceType?: "cached" | "article" | "scholarly_meta" | "summary_fallback";
+  fallbackNote?: string | null;
+  error?: string;
 }
 
 export interface PositiveFeedbackItem {
@@ -995,6 +1014,8 @@ export interface ClipItem {
   publishedAt: string | null;
   summary: string | null;
   contentMd: string | null;
+  hasContent?: boolean;
+  contentLength?: number;
   coverUrl: string | null;
   tags: string[];
   note: string | null;
