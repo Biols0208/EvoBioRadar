@@ -13,6 +13,8 @@ import { applyWeightOverrides, labelToGoldDecision } from "./calibration-math.ts
 import { loadActiveCalibrationOverrides } from "./calibration.ts";
 import { loadPersonalProfile, scorePersonalRelevance, titleFingerprint } from "./extractors.ts";
 import { generateInsightForArticle } from "./insights.ts";
+import { invalidatePiMatcherCache } from "./queries.ts";
+import { makePiWorkBookmarkId } from "../shared/labs-id.ts";
 
 export const PI_LIBRARY_SOURCE_ID = "evobio-pi-library";
 
@@ -342,6 +344,33 @@ export async function promotePiWorkToLibrary(input: PromotePiWorkInput): Promise
       note = CASE WHEN btrim(coalesce(evobio_reading_feedback.note, '')) = '' THEN EXCLUDED.note ELSE evobio_reading_feedback.note END,
       updated_at = now()`;
 
+  // Migrate any legacy pi-work:* bookmark & project attachments to the canonical articleId
+  const legacyKey = makePiWorkBookmarkId({ doi: input.doi, id: input.url, title });
+  let inheritedNote: string | null = null;
+  let inheritedTags: string[] = [];
+  if (legacyKey !== articleId) {
+    const [legacyBm] = await sql<{ note: string | null; tags: string[] | null }[]>`
+      SELECT note, tags FROM evobio_bookmarks WHERE article_id = ${legacyKey} LIMIT 1`.catch(() => []);
+    if (legacyBm) {
+      inheritedNote = legacyBm.note ?? null;
+      inheritedTags = Array.isArray(legacyBm.tags) ? legacyBm.tags : [];
+      await sql`DELETE FROM evobio_bookmarks WHERE article_id = ${legacyKey}`.catch(() => {});
+    }
+    await sql`
+      UPDATE evobio_project_items SET
+        item_key = ${articleId},
+        item_kind = 'paper',
+        url = ${`/items/${articleId}`}
+      WHERE item_key = ${legacyKey}
+        AND NOT EXISTS (
+          SELECT 1 FROM evobio_project_items x
+          WHERE x.project_id = evobio_project_items.project_id AND x.item_key = ${articleId}
+        )`.catch(() => {});
+    await sql`DELETE FROM evobio_project_items WHERE item_key = ${legacyKey}`.catch(() => {});
+  }
+
+  const mergedTags = [...new Set(["必读", "PI代表作", input.piName.slice(0, 24), ...inheritedTags].filter(Boolean))].slice(0, 10);
+
   await upsertBookmark({
     id: articleId,
     title,
@@ -351,10 +380,11 @@ export async function promotePiWorkToLibrary(input: PromotePiWorkInput): Promise
     publishedAt: pubMeta.dateOnly,
     score: null,
     aiSelected: true,
-    tags: ["必读", "PI代表作", input.piName.slice(0, 24)].filter(Boolean),
-    note: null,
-    readingStatus: "to_read",
+    tags: mergedTags,
+    note: inheritedNote,
+    readingStatus: inheritedNote ? "annotated" : "to_read",
   });
+  invalidatePiMatcherCache();
 
   // 3. Optional on-demand 10-field insights generation (monitored in /console under research_insights)
   if (journal) {

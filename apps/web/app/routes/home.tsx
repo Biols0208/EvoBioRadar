@@ -89,13 +89,14 @@ export default function Home() {
       {/* Phones: the bar (精选 | 全部, filter, search), the filter in use, today's hot topics, the feed. */}
       <FeedBar base="/" category={filters.category} channel={filters.channel} />
       <ActiveFilters base="/" category={filters.category} channel={filters.channel} tag={filters.tag} />
-      <div className="lg:flex lg:items-center lg:gap-2">
-        <h1 className="sr-only lg:not-sr-only lg:text-ui-heading-lg lg:font-semibold lg:leading-[1.3] lg:text-ink">
+      <div className="flex flex-wrap items-center gap-2 lg:flex-nowrap lg:gap-3">
+        <h1 className="sr-only lg:not-sr-only lg:shrink-0 lg:text-ui-heading-lg lg:font-semibold lg:leading-[1.3] lg:text-ink">
           {shownTag ? `#${shownTag}` : t("精选", "Top Picks")}
         </h1>
         {filters.tag && <TagClear base="/" tag={filters.tag} />}
+        {unfiltered && <TodayBriefingBar variant="inline" />}
         {unfiltered && (
-          <div className="mb-2 mt-1 inline-flex rounded-full border border-line bg-surface p-0.5 text-ui-caption lg:mb-0 lg:ml-auto lg:mt-0">
+          <div className="mb-2 mt-1 inline-flex shrink-0 rounded-full border border-line bg-surface p-0.5 text-ui-caption lg:mb-0 lg:ml-auto lg:mt-0">
             <button
               type="button"
               onClick={() => setMode("standard")}
@@ -117,7 +118,7 @@ export default function Home() {
           </div>
         )}
       </div>
-      <div className="mb-5 mt-4 hidden items-center justify-between gap-4 lg:flex">
+      <div className="mb-3 mt-3 hidden items-center justify-between gap-4 lg:flex">
         <CategoryTabs base="/" category={filters.category} channel={filters.channel} layoutId="home-cat-desk" className="min-w-0" />
         <SearchField keep={filterKeep(filters)} />
       </div>
@@ -131,7 +132,6 @@ export default function Home() {
       ) : (
         <>
           {hotInNav && unfiltered && <HotTopics entries={data.hot ?? []} hotNews={hotNews} />}
-          <TodayBriefingBar />
 
           <Timeline initial={data} filters={data.filters} />
         </>

@@ -11,7 +11,7 @@ function fmtTokens(n: number): string {
   return String(Math.round(n));
 }
 
-export function TodayBriefingBar() {
+export function TodayBriefingBar({ variant = "bar" }: { variant?: "bar" | "inline" }) {
   const [data, setData] = useState<TodayBriefingResponse | null>(null);
 
   useEffect(() => {
@@ -31,11 +31,44 @@ export function TodayBriefingBar() {
 
   if (!data) return null;
 
+  const sentToday = data.wechatConfigured && data.wechatLastPushedDate === data.date;
   const wechatText = !data.wechatConfigured
     ? "微信未配置"
-    : data.wechatLastPushedDate === data.date
+    : sentToday
       ? "微信早报已发"
       : "微信待发送";
+
+  if (variant === "inline") {
+    const wechatShort = !data.wechatConfigured
+      ? "未配微信"
+      : sentToday
+        ? "早报已发"
+        : "早报待发";
+    const wechatDot = !data.wechatConfigured
+      ? "bg-slate-400"
+      : sentToday
+        ? "bg-emerald-500"
+        : "bg-amber-400";
+    return (
+      <div className="hidden min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 rounded-full border border-line-soft bg-surface/80 px-3 py-1 text-[11px] text-ink-3 lg:inline-flex">
+        <span className="num">入库 <strong className="text-ink">{data.todayArticles}</strong></span>
+        <span className="num">精选 <strong className="text-accent">{data.todaySelected}</strong></span>
+        {data.recentPreprintUpgrades7d > 0 && (
+          <span className="num">7天转正 <strong className="text-emerald-700 dark:text-emerald-300">{data.recentPreprintUpgrades7d}</strong></span>
+        )}
+        <Link to="/console?tab=tokens" className="num hover:text-accent">
+          Token <strong className="text-ink">{fmtTokens(data.todayTokens)}</strong>
+        </Link>
+        <Link to="/console?tab=wechat" className="inline-flex items-center gap-1 hover:text-accent">
+          <span className={`size-1.5 rounded-full ${wechatDot}`} aria-hidden="true" />
+          {wechatShort}
+        </Link>
+        <Link to="/console" className="font-medium text-accent hover:underline">
+          控制台 →
+        </Link>
+      </div>
+    );
+  }
 
   return (
     <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-tile border border-line bg-surface px-3.5 py-2 text-ui-caption text-ink-3">

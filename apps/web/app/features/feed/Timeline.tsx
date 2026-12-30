@@ -9,7 +9,7 @@ import { ToggleChip } from "../../components/ui/Controls";
 import type { FeedItemSummary, TimelineCard, TimelineFilters, TimelineResponse } from "@aihot/contracts/site";
 import { CompactFeedRow, FeedItem } from "./FeedItem";
 import { QuickPeekDrawer } from "./QuickPeekDrawer";
-import { matchesScholarlyFilter, ScholarlyFeedToolbar, useFeedViewMode, type ScholarlyQuickFilter } from "./ScholarlyFeedToolbar";
+import { feedGridClass, matchesScholarlyFilter, ScholarlyFeedToolbar, useFeedViewMode, type ScholarlyQuickFilter } from "./ScholarlyFeedToolbar";
 import { clearArchivedFeedbackId, useArchivedFeedbackIds, useScholarlyBadges } from "../../lib/scholarly-badges";
 import { Link } from "../../lib/link";
 import { IconChevronDown } from "../../components/icons";
@@ -404,6 +404,23 @@ export function Timeline({ initial, filters }: { initial: TimelineResponse; filt
   }, [lastArchived]);
 
   const visibleCount = useMemo(() => days.reduce((n, d) => n + d.entries.length, 0), [days]);
+  const spotlightKey = useMemo(() => {
+    const firstDayCards = days[0]?.entries ?? [];
+    if (firstDayCards.length < 2) return null;
+    let bestKey: string | null = null;
+    let bestScore = -1;
+    let bestRel = -1;
+    for (const c of firstDayCards) {
+      const sc = c.item.score ?? -1;
+      const rel = badges[c.item.id]?.relevanceScore ?? -1;
+      if (sc > bestScore || (sc === bestScore && rel > bestRel)) {
+        bestScore = sc;
+        bestRel = rel;
+        bestKey = c.key;
+      }
+    }
+    return bestScore >= 78 ? bestKey : null;
+  }, [days, badges]);
   // With the filter on, a page whose cards are all read would show nothing: keep paging until
   // something is visible. It stops at the list's own automatic bound and leaves the rest to the
   // button, so loading keeps a clear edge and a manual way to continue.
@@ -463,8 +480,6 @@ export function Timeline({ initial, filters }: { initial: TimelineResponse; filt
   const switching = navigation.state === "loading" && !!navigation.location && navigation.location.pathname === location.pathname && navigation.location.search !== location.search;
   return (
     <div className={`relative transition-opacity ${switching ? "opacity-55 delay-150" : ""}`}>
-      {/* Desktop puts it on the first date row; phones, and a list the filter left empty, keep its own row. */}
-      <div className={`mb-2 flex justify-end ${days.length ? "lg:hidden" : ""}`}>{unreadToggle}</div>
       {lastArchived && (
         <div role="status" className="mb-3 flex flex-wrap items-center gap-2 rounded-tile border border-line bg-surface px-3.5 py-2 text-ui-caption text-ink-2">
           <span className="min-w-0 flex-1 truncate">
@@ -490,7 +505,7 @@ export function Timeline({ initial, filters }: { initial: TimelineResponse; filt
           </button>
         </div>
       )}
-      {baseCards.length > 0 && (
+      {(state.cards.length > 0 || unreadOnly || hideAnnotated) && (
         <ScholarlyFeedToolbar
           filter={quickFilter}
           onFilterChange={setQuickFilter}
@@ -498,6 +513,7 @@ export function Timeline({ initial, filters }: { initial: TimelineResponse; filt
           onViewModeChange={setViewMode}
           counts={quickCounts}
           showUnreadChip={false}
+          extraControls={unreadToggle}
         />
       )}
 
@@ -525,7 +541,7 @@ export function Timeline({ initial, filters }: { initial: TimelineResponse; filt
         const count = unreadOnly ? cards.length : (state.dayCounts[day] ?? cards.length);
         return (
           <section key={day} aria-label={day} className="lg:mb-1">
-            <DayHeader day={day} today={today} count={count} collapsed={collapsed} onToggle={() => toggleDay(day)} aside={dayIndex === 0 ? unreadToggle : undefined} asideOnPhone={false} />
+            <DayHeader day={day} today={today} count={count} collapsed={collapsed} onToggle={() => toggleDay(day)} asideOnPhone={false} />
             <Collapse open={!collapsed}>
               {viewMode === "compact" ? (
                 <div className="divide-y divide-line-soft overflow-hidden rounded-card border border-line bg-surface lg:mt-1">
@@ -542,7 +558,7 @@ export function Timeline({ initial, filters }: { initial: TimelineResponse; filt
                   ))}
                 </div>
               ) : (
-                <ol className="grid grid-cols-1 gap-2.5 lg:gap-3 lg:pt-1 xl:grid-cols-2">
+                <ol className={feedGridClass(viewMode)}>
                   {cards.map((c) => {
                     const fresh = freshKeys.has(c.key);
                     const delay = fresh ? Math.min(order++, STAGGER_MAX) * STAGGER_MS : 0;
@@ -553,7 +569,21 @@ export function Timeline({ initial, filters }: { initial: TimelineResponse; filt
                         className={`min-w-0 border-b border-line-soft py-3 last:border-b-0 lg:border-b-0 lg:py-0 ${fresh ? "animate-fade-up" : ""}`}
                         style={fresh ? { animationDelay: `${delay}ms` } : undefined}
                       >
-                        <FeedItem item={c.item} group={c.group} developments={c.developments} filters={filters} read={readSet.has(c.item.id) && !(unreadOnly && unreadMember(c))} onOpen={markRead} onPreview={openPreview} onArchived={handleArchived} active={focusedId === c.item.id} at={c.anchorAt} />
+                        <FeedItem
+                          item={c.item}
+                          group={c.group}
+                          developments={c.developments}
+                          filters={filters}
+                          read={readSet.has(c.item.id) && !(unreadOnly && unreadMember(c))}
+                          onOpen={markRead}
+                          onPreview={openPreview}
+                          onArchived={handleArchived}
+                          active={focusedId === c.item.id}
+                          at={c.anchorAt}
+                          hideSelectedBadge
+                          spotlight={dayIndex === 0 && c.key === spotlightKey}
+                          dense={viewMode === "card3"}
+                        />
                       </li>
                     );
                   })}

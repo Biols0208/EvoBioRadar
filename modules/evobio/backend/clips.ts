@@ -244,6 +244,13 @@ async function fetchUrlSnapshot(url: string): Promise<{
   }
 }
 
+function isMissingClipArchivedColError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const code = (err as { code?: unknown }).code;
+  const msg = err instanceof Error ? err.message : String(err);
+  return code === "42703" || /column .*archived_at.* does not exist/i.test(msg);
+}
+
 let legacyCategoriesChecked = false;
 
 export async function listClips(opts?: {
@@ -300,54 +307,73 @@ export async function listClips(opts?: {
     }
   }
 
-  const [countRows, catRows, totalRows, rows] = await Promise.all([
-    sql<{ wechat: number; ai_chat: number; markdown: number; web: number; pending_fetch: number }[]>`
-      SELECT
-        count(*) FILTER (WHERE kind = 'wechat')::int AS wechat,
-        count(*) FILTER (WHERE kind = 'ai_chat')::int AS ai_chat,
-        count(*) FILTER (WHERE kind = 'markdown')::int AS markdown,
-        count(*) FILTER (WHERE kind = 'web')::int AS web,
-        count(*) FILTER (WHERE kind = 'wechat' AND fetch_status IN ('pending', 'failed'))::int AS pending_fetch
-      FROM evobio_clips`,
-    sql<{ category: string; n: number }[]>`
-      SELECT cat AS category, count(*)::int AS n
-      FROM evobio_clips,
-        LATERAL unnest(CASE WHEN cardinality(categories) > 0 THEN categories ELSE ARRAY[coalesce(category, 'general')] END) AS cat
-      GROUP BY 1`,
-    sql<{ n: number }[]>`
-      SELECT count(*)::int AS n
-      FROM evobio_clips
-      WHERE 1=1
-        ${kindFilter ? sql`AND kind = ${kindFilter}` : sql``}
-        ${catFilter ? sql`AND ${catFilter} = ANY(CASE WHEN cardinality(categories) > 0 THEN categories ELSE ARRAY[coalesce(category, 'general')] END)` : sql``}
-        ${tagFilter ? sql`AND ${tagFilter} = ANY(tags)` : sql``}
-        ${kw ? sql`AND (
-          title ILIKE ${kw}
-          OR coalesce(summary, '') ILIKE ${kw}
-          OR coalesce(content_md, '') ILIKE ${kw}
-          OR coalesce(note, '') ILIKE ${kw}
-          OR coalesce(source_name, '') ILIKE ${kw}
-          OR coalesce(url, '') ILIKE ${kw}
-        )` : sql``}`,
-    sql<ClipRow[]>`
-      SELECT id, kind, category, categories, title, url, source_name, author, published_at, summary, NULL::text AS content_md, length(coalesce(content_md, ''))::int AS content_length, cover_url, tags, note, fetch_status, created_at, updated_at
-      FROM evobio_clips
-      WHERE 1=1
-        ${kindFilter ? sql`AND kind = ${kindFilter}` : sql``}
-        ${catFilter ? sql`AND ${catFilter} = ANY(CASE WHEN cardinality(categories) > 0 THEN categories ELSE ARRAY[coalesce(category, 'general')] END)` : sql``}
-        ${tagFilter ? sql`AND ${tagFilter} = ANY(tags)` : sql``}
-        ${kw ? sql`AND (
-          title ILIKE ${kw}
-          OR coalesce(summary, '') ILIKE ${kw}
-          OR coalesce(content_md, '') ILIKE ${kw}
-          OR coalesce(note, '') ILIKE ${kw}
-          OR coalesce(source_name, '') ILIKE ${kw}
-          OR coalesce(url, '') ILIKE ${kw}
-        )` : sql``}
-      ORDER BY updated_at DESC
-      LIMIT ${safeLimit}
-      OFFSET ${safeOffset}`,
-  ]);
+  const runListQueries = (excludeArchived: boolean) => {
+    const activeCond = excludeArchived ? sql`AND archived_at IS NULL` : sql``;
+    const activeWhere = excludeArchived ? sql`WHERE archived_at IS NULL` : sql``;
+    return Promise.all([
+      sql<{ wechat: number; ai_chat: number; markdown: number; web: number; pending_fetch: number }[]>`
+        SELECT
+          count(*) FILTER (WHERE kind = 'wechat')::int AS wechat,
+          count(*) FILTER (WHERE kind = 'ai_chat')::int AS ai_chat,
+          count(*) FILTER (WHERE kind = 'markdown')::int AS markdown,
+          count(*) FILTER (WHERE kind = 'web')::int AS web,
+          count(*) FILTER (WHERE kind = 'wechat' AND fetch_status IN ('pending', 'failed'))::int AS pending_fetch
+        FROM evobio_clips
+        ${activeWhere}`,
+      sql<{ category: string; n: number }[]>`
+        SELECT cat AS category, count(*)::int AS n
+        FROM evobio_clips,
+          LATERAL unnest(CASE WHEN cardinality(categories) > 0 THEN categories ELSE ARRAY[coalesce(category, 'general')] END) AS cat
+        ${activeWhere}
+        GROUP BY 1`,
+      sql<{ n: number }[]>`
+        SELECT count(*)::int AS n
+        FROM evobio_clips
+        WHERE 1=1
+          ${activeCond}
+          ${kindFilter ? sql`AND kind = ${kindFilter}` : sql``}
+          ${catFilter ? sql`AND ${catFilter} = ANY(CASE WHEN cardinality(categories) > 0 THEN categories ELSE ARRAY[coalesce(category, 'general')] END)` : sql``}
+          ${tagFilter ? sql`AND ${tagFilter} = ANY(tags)` : sql``}
+          ${kw ? sql`AND (
+            title ILIKE ${kw}
+            OR coalesce(summary, '') ILIKE ${kw}
+            OR coalesce(content_md, '') ILIKE ${kw}
+            OR coalesce(note, '') ILIKE ${kw}
+            OR coalesce(source_name, '') ILIKE ${kw}
+            OR coalesce(url, '') ILIKE ${kw}
+          )` : sql``}`,
+      sql<ClipRow[]>`
+        SELECT id, kind, category, categories, title, url, source_name, author, published_at, summary, NULL::text AS content_md, length(coalesce(content_md, ''))::int AS content_length, cover_url, tags, note, fetch_status, created_at, updated_at
+        FROM evobio_clips
+        WHERE 1=1
+          ${activeCond}
+          ${kindFilter ? sql`AND kind = ${kindFilter}` : sql``}
+          ${catFilter ? sql`AND ${catFilter} = ANY(CASE WHEN cardinality(categories) > 0 THEN categories ELSE ARRAY[coalesce(category, 'general')] END)` : sql``}
+          ${tagFilter ? sql`AND ${tagFilter} = ANY(tags)` : sql``}
+          ${kw ? sql`AND (
+            title ILIKE ${kw}
+            OR coalesce(summary, '') ILIKE ${kw}
+            OR coalesce(content_md, '') ILIKE ${kw}
+            OR coalesce(note, '') ILIKE ${kw}
+            OR coalesce(source_name, '') ILIKE ${kw}
+            OR coalesce(url, '') ILIKE ${kw}
+          )` : sql``}
+        ORDER BY updated_at DESC
+        LIMIT ${safeLimit}
+        OFFSET ${safeOffset}`,
+    ]);
+  };
+
+  let countRows: Array<{ wechat: number; ai_chat: number; markdown: number; web: number; pending_fetch: number }>;
+  let catRows: Array<{ category: string; n: number }>;
+  let totalRows: Array<{ n: number }>;
+  let rows: ClipRow[];
+  try {
+    [countRows, catRows, totalRows, rows] = await runListQueries(true);
+  } catch (err) {
+    if (!isMissingClipArchivedColError(err)) throw err;
+    [countRows, catRows, totalRows, rows] = await runListQueries(false);
+  }
 
   const itemKeys = rows.map((r) => `clip:${r.id}`);
   const projMap = new Map<string, string[]>();
@@ -978,6 +1004,25 @@ export async function aiClassifyClips(opts?: {
   });
   if (classified > 0) void writeClipsSnapshotToDisk();
   return { checked: rows.length, classified };
+}
+
+export async function setClipArchived(id: string, archived: boolean, note?: string | null): Promise<boolean> {
+  try {
+    const cleanNote = note === undefined ? undefined : (note && note.trim() ? note.trim().slice(0, 1000) : null);
+    const res = await sql`
+      UPDATE evobio_clips
+      SET archived_at = ${archived ? sql`now()` : sql`NULL`},
+          note = CASE WHEN ${cleanNote !== undefined} THEN ${cleanNote ?? null} ELSE note END,
+          updated_at = now()
+      WHERE id = ${id}
+      RETURNING id`;
+    if (res.length === 0) return false;
+    void writeClipsSnapshotToDisk();
+    return true;
+  } catch (err) {
+    if (isMissingClipArchivedColError(err)) return false;
+    throw err;
+  }
 }
 
 export async function deleteClip(id: string): Promise<boolean> {

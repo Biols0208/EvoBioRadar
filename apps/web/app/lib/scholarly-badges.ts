@@ -98,6 +98,28 @@ export function patchCachedFeedbackLabel(articleId: string, label: FeedbackLabel
   emitArchive();
 }
 
+/** Immediately update only an article's quick annotation note across cards, compact rows, and drawers. */
+export function patchCachedFeedbackNote(articleId: string, note: string | null): void {
+  const existing = badgeCache.get(articleId);
+  const next: CardScholarlyBadge = existing
+    ? { ...existing, feedbackNote: note }
+    : {
+        journal: null,
+        versionStatus: "unknown",
+        isPreprint: false,
+        doi: null,
+        relevanceScore: null,
+        strategy: null,
+        hasCode: false,
+        hasData: false,
+        citedByCount: null,
+        feedbackLabel: null,
+        feedbackNote: note,
+      };
+  badgeCache.set(articleId, next);
+  notify(articleId);
+}
+
 /** Remove an article from the local archived set (e.g. after undo or restore from /archive). */
 export function clearArchivedFeedbackId(articleId: string): void {
   const existing = badgeCache.get(articleId);

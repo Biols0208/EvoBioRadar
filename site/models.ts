@@ -25,7 +25,16 @@ export const PRESETS: Record<string, ModelPreset> = {
     extra: { thinking: { type: "disabled" } }, jsonMode: true,
   },
   "deepseek-flash-think": {
-    service: "deepseek", model: "deepseek-flash", baseUrlEnv: "DEEPSEEK_BASE_URL", apiKeyEnv: "DEEPSEEK_API_KEY", reasoningTokens: 4000, jsonMode: true,
+    service: "deepseek", model: "deepseek-flash", baseUrlEnv: "DEEPSEEK_BASE_URL", apiKeyEnv: "DEEPSEEK_API_KEY",
+    extra: { thinking: { type: "enabled" } }, reasoningTokens: 6000, jsonMode: true,
+  },
+  "deepseek-reasoner": {
+    service: "deepseek", model: "deepseek-reasoner", baseUrlEnv: "DEEPSEEK_BASE_URL", apiKeyEnv: "DEEPSEEK_API_KEY",
+    reasoningTokens: 6000, jsonMode: true,
+  },
+  "deepseek-chat-think": {
+    service: "deepseek", model: "deepseek-chat", baseUrlEnv: "DEEPSEEK_BASE_URL", apiKeyEnv: "DEEPSEEK_API_KEY",
+    extra: { thinking: { type: "enabled" } }, reasoningTokens: 6000, jsonMode: true,
   },
   "qwen3.7-flash": {
     service: "dashscope", model: "qwen3.7-flash", baseUrlEnv: "DASHSCOPE_BASE_URL", apiKeyEnv: "DASHSCOPE_API_KEY",

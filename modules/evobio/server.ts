@@ -4,6 +4,7 @@ import { z } from "zod";
 import { credential } from "@aihot/backend/config";
 import { defineServerModule } from "@aihot/backend/modules";
 import {
+  invalidatePiMatcherCache,
   queryCardBadges,
   queryDataResources,
   queryFocalLabs,
@@ -41,8 +42,18 @@ import {
   queryArchivedFeedback,
   queryCalibrationReport,
   queryPositiveFeedback,
+  saveArticleQuickNote,
   upsertReadingFeedback,
 } from "./backend/calibration.ts";
+import {
+  archiveAnyItem,
+  exportUnifiedArchiveMarkdown,
+  purgeArchiveEntry,
+  queryUnifiedArchive,
+  reclassifyArchiveEntry,
+  restoreArchiveItems,
+  updateArchiveEntryNote,
+} from "./backend/archive-registry.ts";
 import {
   addCustomHotFeed,
   deleteCustomHotFeed,
@@ -53,6 +64,7 @@ import {
   seedDefaultHotFeeds,
   syncHotNewsFeeds,
   toggleHotFeed,
+  updateHotFeedConfig,
 } from "./backend/hot-news.ts";
 import {
   addCustomFocalLab,
@@ -64,11 +76,13 @@ import {
   fetchCustomJournalNow,
   listCustomJournals,
   queryArchiveMonths,
+  restoreFocalLab,
   searchOpenAlexAuthors,
   searchOpenAlexJournals,
   setSoftwareWatched,
   syncSingleFocalLab,
   updateCustomJournal,
+  updateFocalLab,
 } from "./backend/interactive.ts";
 import {
   analyzeStarredItems,
@@ -114,6 +128,7 @@ import {
 import { queryTrackedJournalCatalog } from "./backend/journal-catalog.ts";
 import { pruneEvobioRetention } from "./backend/retention.ts";
 import {
+  appendProjectStageLog,
   attachItemToProject,
   createWorkspaceNote,
   createWorkspaceProject,
@@ -123,15 +138,20 @@ import {
   exportProjectBrief,
   hydrateWorkspaceFromDiskIfEmpty,
   listWorkspaceProjectChoices,
+  queryProjectMemberships,
   queryWorkspaceOverview,
   updateProjectItem,
+  updateSyncedAnnotation,
   updateWorkspaceNote,
   updateWorkspaceProject,
 } from "./backend/workspace.ts";
+import { loadTopicPoolItems, loadTopicsEnrichment } from "./backend/topics.ts";
+import { getWorkspaceThinkStatus, runProjectDeepThink } from "./backend/workspace-think.ts";
 import { rescanAndSyncFigshareResources } from "./backend/datasets-figshare.ts";
 import {
   deleteGithubStarAccount,
   listGithubStarAccounts,
+  syncCuratedGithubTopRepos,
   syncGithubStarAccounts,
   translatePendingSoftwareTexts,
   upsertGithubStarAccount,
@@ -182,6 +202,19 @@ const AddLabSchema = z.object({
   focusAreas: z.array(z.string().max(80)).max(8).optional(),
   relevanceToMe: z.string().max(500).nullable().optional(),
   keyTools: z.array(z.string().max(80)).max(8).optional(),
+});
+
+const PatchLabSchema = z.object({
+  piName: z.string().min(2).max(120).optional(),
+  labName: z.string().max(160).optional(),
+  institution: z.string().min(2).max(200).optional(),
+  country: z.string().max(10).nullable().optional(),
+  domain: z.enum(["wgd_fish", "sex_evolution", "assembly_methods", "regulatory_singlecell", "te_polyploidy_cross"]).optional(),
+  orcid: z.string().max(60).nullable().optional(),
+  openalexAuthorId: z.string().max(40).nullable().optional(),
+  focusAreas: z.array(z.string().max(80)).max(12).optional(),
+  relevanceToMe: z.string().max(500).nullable().optional(),
+  keyTools: z.array(z.string().max(80)).max(12).optional(),
 });
 
 const AddJournalSchema = z.object({
@@ -255,7 +288,7 @@ const UpdateBudgetSchema = z.object({
 
 const SynthesisRequestSchema = z.object({
   mode: z.enum(["deterministic", "llm"]).default("deterministic"),
-  sourceType: z.enum(["bookmark_tag", "trend_topic", "bookmark_ids"]).default("bookmark_tag"),
+  sourceType: z.enum(["bookmark_tag", "trend_topic", "bookmark_ids", "industry_topic"]).default("bookmark_tag"),
   sourceValue: z.string().max(120).default(""),
   articleIds: z.array(z.string().min(1).max(120)).max(25).optional(),
   limit: z.number().int().min(1).max(25).optional(),
@@ -325,6 +358,7 @@ export const evobioServerModule = defineServerModule({
     evobio_research_notes: "core",
     evobio_clips: "core",
     evobio_github_star_accounts: "core",
+    evobio_archive_entries: "core",
   },
   models: {
     research_insights: {
@@ -339,6 +373,16 @@ export const evobioServerModule = defineServerModule({
         "translate_dataset_titles",
         "translate_software_info",
         "classify_clips",
+      ],
+    },
+    research_think: {
+      label: "我的研究深度推演（建议配 DeepSeek Think 思考模式，仅手动点击触发）",
+      env: "RESEARCH_THINK_MODEL",
+      purposes: [
+        "project_think_critique",
+        "project_think_grant",
+        "project_think_methods",
+        "project_think_qa",
       ],
     },
   },
@@ -446,19 +490,43 @@ export const evobioServerModule = defineServerModule({
     };
     const handleSoftware = async (req: { query: unknown }, reply: { header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
       const q = (req.query ?? {}) as Record<string, string | undefined>;
-      const data = await querySoftware({ mode: q.mode, category: q.category, limit: parseLimit(q.limit, 48, 200), offset: parseOffset(q.offset) });
+      const data = await querySoftware({
+        mode: q.mode,
+        category: q.category,
+        q: q.q,
+        sort: q.sort,
+        coreOnly: q.coreOnly === "1" || q.coreOnly === "true",
+        limit: parseLimit(q.limit, 48, 200),
+        offset: parseOffset(q.offset),
+      });
       reply.header("Cache-Control", CACHE_CONTROL);
       return reply.send(data);
     };
     const handleDatasets = async (req: { query: unknown }, reply: { header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
       const q = (req.query ?? {}) as Record<string, string | undefined>;
-      const data = await queryDataResources({ repository: q.repository, taxon: q.taxon, type: q.type, limit: parseLimit(q.limit, 48, 200), offset: parseOffset(q.offset) });
+      const data = await queryDataResources({
+        repository: q.repository,
+        taxon: q.taxon,
+        type: q.type,
+        q: q.q,
+        focusOnly: q.focusOnly === "1" || q.focusOnly === "true",
+        sort: q.sort,
+        limit: parseLimit(q.limit, 36, 200),
+        offset: parseOffset(q.offset),
+      });
       reply.header("Cache-Control", CACHE_CONTROL);
       return reply.send(data);
     };
     const handleVersions = async (req: { query: unknown }, reply: { header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
       const q = (req.query ?? {}) as Record<string, string | undefined>;
-      const data = await queryPaperVersions({ status: q.status, limit: parseLimit(q.limit, 48, 200), offset: parseOffset(q.offset) });
+      const data = await queryPaperVersions({
+        status: q.status,
+        q: q.q,
+        focusOnly: q.focusOnly === "1" || q.focusOnly === "true",
+        sort: q.sort,
+        limit: parseLimit(q.limit, 36, 200),
+        offset: parseOffset(q.offset),
+      });
       reply.header("Cache-Control", CACHE_CONTROL);
       return reply.send(data);
     };
@@ -586,21 +654,147 @@ export const evobioServerModule = defineServerModule({
     app.post("/api/v1/calibration/apply", handleApplyCalibration);
     app.post("/api/site/evobio/calibration/apply", handleApplyCalibration);
 
+    const ArchiveItemSchema = z.object({
+      entityType: z.string().min(1).max(48),
+      entityId: z.string().min(1).max(200),
+      bucket: z.enum(["filtered", "completed", "shelved"]).optional(),
+      reason: z.string().max(48).optional(),
+      title: z.string().min(1).max(260),
+      subtitle: z.string().max(200).nullable().optional(),
+      url: z.string().max(600).nullable().optional(),
+      sourceName: z.string().max(120).nullable().optional(),
+      summary: z.string().max(1000).nullable().optional(),
+      note: z.string().max(1000).nullable().optional(),
+      tags: z.array(z.string().max(40)).max(12).optional(),
+      payload: z.record(z.string(), z.unknown()).optional(),
+    });
+    const ArchiveRestoreSchema = z.object({
+      items: z.array(z.object({
+        entityType: z.string().min(1).max(48),
+        entityId: z.string().min(1).max(200),
+      })).min(1).max(100),
+    });
+    const ArchiveNoteSchema = z.object({
+      entityType: z.string().min(1).max(48),
+      entityId: z.string().min(1).max(200),
+      note: z.string().max(1000).nullable().optional(),
+    });
+    const ArchiveReclassifySchema = z.object({
+      entityType: z.string().min(1).max(48),
+      entityId: z.string().min(1).max(200),
+      bucket: z.enum(["filtered", "completed", "shelved"]).optional(),
+      reason: z.string().max(48).optional(),
+      note: z.string().max(1000).nullable().optional(),
+    });
+    const ArchivePurgeSchema = z.object({
+      entityType: z.string().min(1).max(48),
+      entityId: z.string().min(1).max(200),
+    });
+
     const handleArchiveList = async (
       req: { query: unknown },
       reply: { header: (k: string, v: string) => unknown; send: (v: unknown) => unknown },
     ) => {
       const q = (req.query ?? {}) as Record<string, string | undefined>;
       reply.header("Cache-Control", "no-store");
-      return reply.send(await queryArchivedFeedback({
+      return reply.send(await queryUnifiedArchive({
+        type: q.type,
+        bucket: q.bucket,
+        reason: q.reason,
         label: q.label,
         q: q.q,
+        sort: q.sort,
         limit: parseLimit(q.limit, 48, 200),
         offset: parseOffset(q.offset),
       }));
     };
+    const handleArchiveCreate = async (
+      req: { body: unknown; headers: Record<string, unknown>; ip?: string },
+      reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown },
+    ) => {
+      reply.header("Cache-Control", "no-store");
+      const guard = checkWriteAllowed(req);
+      if (!guard.ok) return reply.code(guard.status).send({ code: guard.code });
+      const parsed = ArchiveItemSchema.safeParse(req.body ?? {});
+      if (!parsed.success) return reply.code(400).send({ ok: false, error: "invalid_archive_item", detail: parsed.error.issues });
+      const out = await archiveAnyItem(parsed.data);
+      return reply.code(out.ok ? 200 : 400).send(out);
+    };
+    const handleArchiveRestore = async (
+      req: { body: unknown; headers: Record<string, unknown>; ip?: string },
+      reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown },
+    ) => {
+      reply.header("Cache-Control", "no-store");
+      const guard = checkWriteAllowed(req);
+      if (!guard.ok) return reply.code(guard.status).send({ code: guard.code });
+      const parsed = ArchiveRestoreSchema.safeParse(req.body ?? {});
+      if (!parsed.success) return reply.code(400).send({ ok: false, error: "invalid_restore_items" });
+      return reply.send(await restoreArchiveItems(parsed.data.items));
+    };
+    const handleArchiveNote = async (
+      req: { body: unknown; headers: Record<string, unknown>; ip?: string },
+      reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown },
+    ) => {
+      reply.header("Cache-Control", "no-store");
+      const guard = checkWriteAllowed(req);
+      if (!guard.ok) return reply.code(guard.status).send({ code: guard.code });
+      const parsed = ArchiveNoteSchema.safeParse(req.body ?? {});
+      if (!parsed.success) return reply.code(400).send({ ok: false, error: "invalid_archive_note" });
+      const out = await updateArchiveEntryNote(parsed.data.entityType, parsed.data.entityId, parsed.data.note ?? null);
+      return reply.code(out.ok ? 200 : 400).send(out);
+    };
+    const handleArchiveReclassify = async (
+      req: { body: unknown; headers: Record<string, unknown>; ip?: string },
+      reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown },
+    ) => {
+      reply.header("Cache-Control", "no-store");
+      const guard = checkWriteAllowed(req);
+      if (!guard.ok) return reply.code(guard.status).send({ code: guard.code });
+      const parsed = ArchiveReclassifySchema.safeParse(req.body ?? {});
+      if (!parsed.success) return reply.code(400).send({ ok: false, error: "invalid_reclassify" });
+      const out = await reclassifyArchiveEntry(parsed.data.entityType, parsed.data.entityId, parsed.data);
+      return reply.code(out.ok ? 200 : 400).send(out);
+    };
+    const handleArchivePurge = async (
+      req: { body: unknown; headers: Record<string, unknown>; ip?: string },
+      reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown },
+    ) => {
+      reply.header("Cache-Control", "no-store");
+      const guard = checkWriteAllowed(req);
+      if (!guard.ok) return reply.code(guard.status).send({ code: guard.code });
+      const parsed = ArchivePurgeSchema.safeParse(req.body ?? {});
+      if (!parsed.success) return reply.code(400).send({ ok: false, error: "invalid_purge" });
+      const out = await purgeArchiveEntry(parsed.data.entityType, parsed.data.entityId);
+      return reply.code(out.ok ? 200 : 400).send(out);
+    };
+    const handleArchiveExport = async (
+      req: { query: unknown },
+      reply: { header: (k: string, v: string) => unknown; send: (v: unknown) => unknown },
+    ) => {
+      const q = (req.query ?? {}) as Record<string, string | undefined>;
+      reply.header("Cache-Control", "no-store");
+      return reply.send(await exportUnifiedArchiveMarkdown({
+        type: q.type,
+        bucket: q.bucket,
+        reason: q.reason,
+        q: q.q,
+      }));
+    };
+
     app.get("/api/v1/archive", handleArchiveList);
     app.get("/api/site/evobio/archive", handleArchiveList);
+    app.post("/api/v1/archive/items", handleArchiveCreate);
+    app.post("/api/site/evobio/archive/items", handleArchiveCreate);
+    app.post("/api/v1/archive/restore", handleArchiveRestore);
+    app.post("/api/site/evobio/archive/restore", handleArchiveRestore);
+    app.patch("/api/v1/archive/note", handleArchiveNote);
+    app.patch("/api/site/evobio/archive/note", handleArchiveNote);
+    app.post("/api/v1/archive/reclassify", handleArchiveReclassify);
+    app.post("/api/site/evobio/archive/reclassify", handleArchiveReclassify);
+    app.post("/api/v1/archive/purge", handleArchivePurge);
+    app.post("/api/site/evobio/archive/purge", handleArchivePurge);
+    app.get("/api/v1/archive/export", handleArchiveExport);
+    app.get("/api/site/evobio/archive/export", handleArchiveExport);
 
     const handlePositiveFeedback = async (
       req: { query: unknown },
@@ -625,7 +819,9 @@ export const evobioServerModule = defineServerModule({
       filterMode: z.enum(["keyword", "light", "all"]).default("keyword"),
     });
     const PatchHotFeedSchema = z.object({
-      enabled: z.boolean(),
+      enabled: z.boolean().optional(),
+      filterMode: z.enum(["keyword", "light", "all"]).optional(),
+      lang: z.enum(["zh", "en"]).optional(),
     });
     const handleGetHotNews = async (
       req: { query: unknown },
@@ -670,9 +866,9 @@ export const evobioServerModule = defineServerModule({
       const guard = checkWriteAllowed(req);
       if (!guard.ok) return reply.code(guard.status).send({ code: guard.code });
       const parsed = PatchHotFeedSchema.safeParse(req.body ?? {});
-      if (!parsed.success) return reply.code(400).send({ ok: false, error: "invalid_enabled" });
+      if (!parsed.success) return reply.code(400).send({ ok: false, error: "invalid_patch" });
       const { id } = req.params as { id: string };
-      return reply.send({ ok: await toggleHotFeed(id, parsed.data.enabled) });
+      return reply.send({ ok: await updateHotFeedConfig(id, parsed.data) });
     };
     const handleDeleteHotFeed = async (
       req: { params: unknown; headers: Record<string, unknown>; ip?: string },
@@ -751,17 +947,45 @@ export const evobioServerModule = defineServerModule({
     app.delete("/api/site/evobio/hot-news/feeds/:id", handleDeleteHotFeed);
 
     // ── V9.0 Research Workspace (Projects/Grants, Materials & Notes Hub) ─────────────────
+    const ProjectStatusEnum = z.enum([
+      "active",
+      "drafting",
+      "paused",
+      "completed",
+      "outlining",
+      "revising",
+      "submitted",
+      "under_review",
+      "major_revision",
+      "minor_revision",
+      "accepted",
+      "published",
+      "rejected",
+      "preparing",
+      "review",
+      "funded",
+      "midpoint",
+      "closing",
+    ]);
     const ProjectBodySchema = z.object({
       title: z.string().min(1).max(140),
       kind: z.enum(["ongoing_grant", "grant", "paper", "direction", "idea"]).optional(),
-      status: z.enum(["active", "drafting", "paused", "completed"]).optional(),
+      status: ProjectStatusEnum.optional(),
       scientificGoal: z.string().max(2000).nullable().optional(),
       hypothesis: z.string().max(2000).nullable().optional(),
       keyMethods: z.string().max(2000).nullable().optional(),
       deadline: z.string().max(80).nullable().optional(),
       notes: z.string().max(4000).nullable().optional(),
+      targetVenue: z.string().max(120).nullable().optional(),
+      currentVersion: z.string().max(60).nullable().optional(),
     });
     const ProjectPatchSchema = ProjectBodySchema.partial();
+    const ProjectStageLogBodySchema = z.object({
+      stage: ProjectStatusEnum,
+      version: z.string().max(60).nullable().optional(),
+      venue: z.string().max(120).nullable().optional(),
+      note: z.string().min(1).max(2000),
+    });
     const ProjectItemBodySchema = z.object({
       itemKey: z.string().min(1).max(180),
       itemKind: z.string().max(32).optional(),
@@ -786,6 +1010,29 @@ export const evobioServerModule = defineServerModule({
       pinned: z.boolean().optional(),
     });
     const NotePatchSchema = NoteBodySchema.partial();
+    const ProjectThinkBodySchema = z.object({
+      mode: z.enum(["critique", "grant_outline", "methods_plan", "qa"]),
+      question: z.string().max(1000).nullable().optional(),
+      forceRefresh: z.boolean().optional(),
+    });
+
+    const handleWorkspaceThinkStatus = async (_req: unknown, reply: { header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
+      reply.header("Cache-Control", "no-store");
+      return reply.send(await getWorkspaceThinkStatus());
+    };
+    const handleRunProjectThink = async (
+      req: { params: unknown; body: unknown; headers: Record<string, unknown>; ip?: string },
+      reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown },
+    ) => {
+      reply.header("Cache-Control", "no-store");
+      const guard = checkWriteAllowed(req);
+      if (!guard.ok) return reply.code(guard.status).send({ code: guard.code });
+      const parsed = ProjectThinkBodySchema.safeParse(req.body ?? {});
+      if (!parsed.success) return reply.code(400).send({ ok: false, error: "invalid_think_request" });
+      const { id } = req.params as { id: string };
+      const out = await runProjectDeepThink(id, parsed.data);
+      return reply.code(out.ok ? 200 : 400).send(out);
+    };
 
     const handleGetWorkspace = async (req: { query: unknown }, reply: { header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
       const q = (req.query ?? {}) as { projectId?: string };
@@ -879,10 +1126,76 @@ export const evobioServerModule = defineServerModule({
       return reply.send({ ok: await deleteWorkspaceNote(id) });
     };
 
+    const QuickNoteBodySchema = z.object({
+      note: z.string().max(600).nullable().optional(),
+    });
+    const SyncedAnnotationPatchSchema = z.object({
+      source: z.enum(["bookmark", "feedback", "hot", "clip"]),
+      key: z.string().min(1).max(200),
+      note: z.string().max(1000).nullable().optional(),
+    });
+    const handleProjectMemberships = async (
+      _req: unknown,
+      reply: { header: (k: string, v: string) => unknown; send: (v: unknown) => unknown },
+    ) => {
+      reply.header("Cache-Control", "no-store");
+      return reply.send(await queryProjectMemberships());
+    };
+    const handleItemQuickNote = async (
+      req: { params: unknown; body: unknown; headers: Record<string, unknown>; ip?: string },
+      reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown },
+    ) => {
+      reply.header("Cache-Control", "no-store");
+      const guard = checkWriteAllowed(req);
+      if (!guard.ok) return reply.code(guard.status).send({ code: guard.code });
+      const parsed = QuickNoteBodySchema.safeParse(req.body ?? {});
+      if (!parsed.success) return reply.code(400).send({ ok: false, error: "invalid_note" });
+      const { id } = req.params as { id: string };
+      return reply.send(await saveArticleQuickNote(id, parsed.data.note ?? null));
+    };
+    const handleUpdateSyncedAnnotation = async (
+      req: { body: unknown; headers: Record<string, unknown>; ip?: string },
+      reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown },
+    ) => {
+      reply.header("Cache-Control", "no-store");
+      const guard = checkWriteAllowed(req);
+      if (!guard.ok) return reply.code(guard.status).send({ code: guard.code });
+      const parsed = SyncedAnnotationPatchSchema.safeParse(req.body ?? {});
+      if (!parsed.success) return reply.code(400).send({ ok: false, error: "invalid_annotation" });
+      return reply.send(await updateSyncedAnnotation({
+        source: parsed.data.source,
+        key: parsed.data.key,
+        note: parsed.data.note ?? null,
+      }));
+    };
+    const handleTopicsEnrichment = async (
+      _req: unknown,
+      reply: { header: (k: string, v: string) => unknown; send: (v: unknown) => unknown },
+    ) => {
+      reply.header("Cache-Control", CACHE_CONTROL);
+      return reply.send(await loadTopicsEnrichment());
+    };
+    const handleTopicPool = async (
+      req: { params: unknown; query: unknown },
+      reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown },
+    ) => {
+      const { slug } = req.params as { slug: string };
+      const q = (req.query ?? {}) as { page?: string; limit?: string; q?: string };
+      const data = await loadTopicPoolItems(slug, {
+        page: q.page ? Number(q.page) : 1,
+        limit: parseLimit(q.limit, 24, 40),
+        q: q.q,
+      });
+      if (!data) return reply.code(404).send({ code: "topic_not_found" });
+      reply.header("Cache-Control", CACHE_CONTROL);
+      return reply.send(data);
+    };
+
     app.get("/api/v1/workspace", handleGetWorkspace);
     app.get("/api/site/evobio/workspace", handleGetWorkspace);
     app.get("/api/v1/workspace/projects", handleListWorkspaceProjects);
     app.get("/api/site/evobio/workspace/projects", handleListWorkspaceProjects);
+    app.get("/api/site/evobio/workspace/project-memberships", handleProjectMemberships);
     app.post("/api/site/evobio/workspace/projects", handleCreateProject);
     app.patch("/api/site/evobio/workspace/projects/:id", handlePatchProject);
     app.delete("/api/site/evobio/workspace/projects/:id", handleDeleteProject);
@@ -894,6 +1207,25 @@ export const evobioServerModule = defineServerModule({
     app.post("/api/site/evobio/workspace/notes", handleCreateNote);
     app.patch("/api/site/evobio/workspace/notes/:id", handlePatchNote);
     app.delete("/api/site/evobio/workspace/notes/:id", handleDeleteNote);
+    app.get("/api/v1/workspace/think/status", handleWorkspaceThinkStatus);
+    app.get("/api/site/evobio/workspace/think/status", handleWorkspaceThinkStatus);
+    const handleAppendProjectStageLog = async (req: { params: unknown; body: unknown; headers: Record<string, unknown>; ip?: string }, reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
+      reply.header("Cache-Control", "no-store");
+      const guard = checkWriteAllowed(req);
+      if (!guard.ok) return reply.code(guard.status).send({ code: guard.code });
+      const parsed = ProjectStageLogBodySchema.safeParse(req.body ?? {});
+      if (!parsed.success) return reply.code(400).send({ ok: false, error: "invalid_stage_log", detail: parsed.error.issues });
+      const { id } = req.params as { id: string };
+      const out = await appendProjectStageLog(id, parsed.data);
+      return reply.code(out.ok ? 200 : out.error === "project_not_found" ? 404 : 400).send(out);
+    };
+    app.post("/api/v1/workspace/projects/:id/stage-log", handleAppendProjectStageLog);
+    app.post("/api/site/evobio/workspace/projects/:id/stage-log", handleAppendProjectStageLog);
+    app.post("/api/site/evobio/workspace/projects/:id/think", handleRunProjectThink);
+    app.patch("/api/site/evobio/items/:id/note", handleItemQuickNote);
+    app.post("/api/site/evobio/annotations/update", handleUpdateSyncedAnnotation);
+    app.get("/api/site/evobio/topics/enrichment", handleTopicsEnrichment);
+    app.get("/api/site/evobio/topics/:slug/pool", handleTopicPool);
 
     // ── V6.0 Interactive Management Routes ────────────────────────────────────────────────
     const handleArchiveMonths = async (_req: unknown, reply: { header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
@@ -1029,7 +1361,25 @@ export const evobioServerModule = defineServerModule({
       reply.header("Cache-Control", "no-store");
       const guard = checkWriteAllowed(req);
       if (!guard.ok) return reply.code(guard.status).send({ code: guard.code });
-      return reply.send(await syncFocalLabs(16));
+      const res = await syncFocalLabs(16);
+      invalidatePiMatcherCache();
+      return reply.send(res);
+    };
+    const handlePatchLab = async (req: { params: unknown; body: unknown; headers: Record<string, unknown>; ip?: string }, reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
+      reply.header("Cache-Control", "no-store");
+      const guard = checkWriteAllowed(req);
+      if (!guard.ok) return reply.code(guard.status).send({ code: guard.code });
+      const parsed = PatchLabSchema.safeParse(req.body ?? {});
+      if (!parsed.success) return reply.code(400).send({ code: "invalid_lab_patch", detail: parsed.error.issues });
+      const { slug } = req.params as { slug: string };
+      return reply.send(await updateFocalLab(slug, parsed.data));
+    };
+    const handleRestoreLab = async (req: { params: unknown; headers: Record<string, unknown>; ip?: string }, reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
+      reply.header("Cache-Control", "no-store");
+      const guard = checkWriteAllowed(req);
+      if (!guard.ok) return reply.code(guard.status).send({ code: guard.code });
+      const { slug } = req.params as { slug: string };
+      return reply.send(await restoreFocalLab(slug));
     };
     const handleDeleteLab = async (req: { params: unknown; headers: Record<string, unknown>; ip?: string }, reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
       reply.header("Cache-Control", "no-store");
@@ -1359,6 +1709,18 @@ export const evobioServerModule = defineServerModule({
         return reply.code(500).send({ ok: false, error: err instanceof Error ? err.message.slice(0, 220) : String(err) });
       }
     };
+    const handleDiscoverGithubTop = async (req: { headers: Record<string, unknown>; ip?: string }, reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
+      reply.header("Cache-Control", "no-store");
+      const guard = checkWriteAllowed(req);
+      if (!guard.ok) return reply.code(guard.status).send({ code: guard.code });
+      try {
+        return reply.send(await syncCuratedGithubTopRepos());
+      } catch (err) {
+        return reply.code(500).send({ ok: false, error: err instanceof Error ? err.message.slice(0, 220) : String(err) });
+      }
+    };
+    app.post("/api/v1/software/discover-github", handleDiscoverGithubTop);
+    app.post("/api/site/evobio/software/discover-github", handleDiscoverGithubTop);
     app.get("/api/v1/software/github-accounts", handleListGithubAccounts);
     app.get("/api/site/evobio/software/github-accounts", handleListGithubAccounts);
     app.post("/api/v1/software/github-accounts", handleAddGithubAccount);
@@ -1434,6 +1796,10 @@ export const evobioServerModule = defineServerModule({
     app.post("/api/site/evobio/labs/:slug/translate", handleTranslateLab);
     app.post("/api/v1/labs/sync-pending", handleSyncPendingLabs);
     app.post("/api/site/evobio/labs/sync-pending", handleSyncPendingLabs);
+    app.patch("/api/v1/labs/:slug", handlePatchLab);
+    app.patch("/api/site/evobio/labs/:slug", handlePatchLab);
+    app.post("/api/v1/labs/:slug/restore", handleRestoreLab);
+    app.post("/api/site/evobio/labs/:slug/restore", handleRestoreLab);
     app.delete("/api/v1/labs/:slug", handleDeleteLab);
     app.delete("/api/site/evobio/labs/:slug", handleDeleteLab);
 

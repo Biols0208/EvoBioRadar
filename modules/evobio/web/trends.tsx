@@ -10,6 +10,7 @@ import { TrendSparklineSvg } from "@aihot/web/components/ui/ScholarlyMicroCharts
 import type { Screen } from "@aihot/web/components/shell/screens";
 import type {
   ResearchTrendItem,
+  TopicsEnrichmentResponse,
   TrendHorizonKey,
   TrendNetworkResponse,
   TrendsResponse,
@@ -343,7 +344,13 @@ function CooccurrenceSvg({
   );
 }
 
-function SelectedTopicCard({ topic }: { topic: ResearchTrendItem }) {
+function SelectedTopicCard({
+  topic,
+  topicLink,
+}: {
+  topic: ResearchTrendItem;
+  topicLink?: { slug: string; name: string } | null;
+}) {
   const meta = STATUS_META[topic.status];
   const bars = [
     { label: "近 7 天", value: topic.count7d },
@@ -371,6 +378,14 @@ function SelectedTopicCard({ topic }: { topic: ResearchTrendItem }) {
           {topic.description && <p className="mt-1.5 text-ui-label text-ink-2">{topic.description}</p>}
         </div>
         <div className="flex flex-wrap items-center gap-3 text-ui-caption-lg">
+          {topicLink && (
+            <Link
+              to={`/topics/${encodeURIComponent(topicLink.slug)}`}
+              className="rounded-full border border-accent/40 bg-accent/10 px-2.5 py-0.5 text-ui-caption font-medium text-accent hover:bg-accent/20"
+            >
+              专题聚合：{topicLink.name} →
+            </Link>
+          )}
           <Link to={`/all?q=${encodeURIComponent(topic.nameEn || topic.name)}`} className="font-medium text-accent hover:underline">
             去全部动态检索该方向 →
           </Link>
@@ -497,11 +512,12 @@ export async function loader({ request }: { request: Request }) {
   const qs = new URLSearchParams({ status, source, horizon, limit: "60" });
   if (topic) qs.set("topic", topic);
 
-  const [trends, network] = await Promise.all([
+  const [trends, network, enrichment] = await Promise.all([
     apiGet<TrendsResponse>(`/api/site/evobio/trends?${qs.toString()}`, { signal: request.signal }),
     apiGet<TrendNetworkResponse>(`/api/site/evobio/trends/network?limitNodes=18&limitEdges=36`, { signal: request.signal }),
+    apiGet<TopicsEnrichmentResponse>("/api/site/evobio/topics/enrichment", { signal: request.signal }).catch(() => null),
   ]);
-  return cachedPage(60, { trends, network, selectedSlug: topic || null });
+  return cachedPage(60, { trends, network, selectedSlug: topic || null, trendToTopic: enrichment?.trendToTopic ?? {} });
 }
 
 export function meta() {
@@ -509,7 +525,7 @@ export function meta() {
 }
 
 export default function TrendsPage() {
-  const { trends, network, selectedSlug } = useLoaderData<typeof loader>();
+  const { trends, network, selectedSlug, trendToTopic } = useLoaderData<typeof loader>();
   const [viewTab, setViewTab] = useState<"focus" | "network" | "methods">("focus");
   const [focusOnly, setFocusOnly] = useState(true);
   const [searchQ, setSearchQ] = useState("");
@@ -656,7 +672,12 @@ export default function TrendsPage() {
         </div>
       </section>
 
-      {trends.selectedTopic && <SelectedTopicCard topic={trends.selectedTopic} />}
+      {trends.selectedTopic && (
+        <SelectedTopicCard
+          topic={trends.selectedTopic}
+          topicLink={trendToTopic[trends.selectedTopic.slug] ?? null}
+        />
+      )}
 
       {/* Clean 3-tab view switcher */}
       <div className="flex flex-wrap items-center gap-2 border-b border-line-soft pb-2.5 text-ui-caption-lg">
@@ -801,7 +822,14 @@ export default function TrendsPage() {
                         <span className="num text-ink-4">
                           {item.independentTeams30d} 团队 · {item.taxonSpread30d} 类群
                         </span>
-                        <span className="font-medium text-accent">看走势 →</span>
+                        <span className="flex items-center gap-2">
+                          {trendToTopic[item.slug] && (
+                            <span className="rounded bg-accent/10 px-1.5 py-0 text-[10px] font-medium text-accent">
+                              有专题
+                            </span>
+                          )}
+                          <span className="font-medium text-accent">看走势 →</span>
+                        </span>
                       </div>
                     </Link>
                   );

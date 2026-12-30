@@ -1,18 +1,23 @@
 // Interactive self-management services for EvoBioRadar V6.0:
 // custom software, focal labs (with live OpenAlex search/sync), custom journals, and archive year/month tree.
 // Uses guardedFetch exclusively (never bare fetch).
+import { REPO_ROOT } from "@aihot/backend/config";
 import { sql } from "@aihot/backend/db";
 import { guardedFetch } from "@aihot/backend/lib/http-fetch";
 import { collectSource } from "@aihot/backend/sources/collect";
 import {
   buildLabTrajectory,
   computeLabMetricsFromWorks,
+  loadFocalLabsConfig,
+  mergePreservedTitleZh,
   normalizeOpenAlexAuthorId,
   normalizeOrcid,
   parseEuropePmcLabWork,
   parseOpenAlexLabWork,
   parseOrcidPersonName,
 } from "./labs-math.ts";
+import { translateLabWorksTitles } from "./labs-sync.ts";
+import { invalidatePiMatcherCache } from "./queries.ts";
 import {
   buildCustomJournalSourceConfig,
   buildIssnProviderConfig,
@@ -26,6 +31,8 @@ import type {
   CustomJournalMode,
   FocalLabDomain,
   JournalSearchHit,
+  LabEraItem,
+  LabWorkItem,
   OpenAlexAuthorSearchHit,
 } from "../shared/types.ts";
 
@@ -316,9 +323,21 @@ export async function searchOpenAlexAuthors(query: string): Promise<OpenAlexAuth
 }
 
 export async function syncSingleFocalLab(slug: string): Promise<{ ok: boolean; worksCount: number; citedByCount: number }> {
-  const [lab] = await sql<{ slug: string; pi_name: string; orcid: string | null; openalex_author_id: string | null }[]>`
-    SELECT slug, pi_name, orcid, openalex_author_id FROM evobio_focal_labs WHERE slug = ${slug}`;
+  const [lab] = await sql<{
+    slug: string;
+    pi_name: string;
+    institution: string;
+    orcid: string | null;
+    openalex_author_id: string | null;
+    recent_works: LabWorkItem[] | null;
+    foundational_works: LabWorkItem[] | null;
+    topic_evolution: LabEraItem[] | null;
+  }[]>`
+    SELECT slug, pi_name, institution, orcid, openalex_author_id, recent_works, foundational_works, topic_evolution
+    FROM evobio_focal_labs WHERE slug = ${slug}`;
   if (!lab) return { ok: false, worksCount: 0, citedByCount: 0 };
+
+  const cfgHint = loadFocalLabsConfig(REPO_ROOT).labs.find((l) => l.slug === slug)?.institutionHint ?? lab.institution;
 
   const mailto = process.env.SCHOLARLY_MAILTO?.trim();
   const openalexKey = process.env.OPENALEX_API_KEY?.trim();
@@ -369,7 +388,11 @@ export async function syncSingleFocalLab(slug: string): Promise<{ ok: boolean; w
       const byOrcid = lab.orcid ? await searchOpenAlexAuthors(lab.orcid) : [];
       const resolvedOrcid = byOrcid.find((h) => !h.openalexAuthorId.startsWith("orcid-"));
       const hits = resolvedOrcid ? [resolvedOrcid] : await searchOpenAlexAuthors(lab.pi_name);
-      const chosen = hits.find((h) => !h.openalexAuthorId.startsWith("orcid-"));
+      const cleanHits = hits.filter((h) => !h.openalexAuthorId.startsWith("orcid-"));
+      const hintLower = (cfgHint ?? "").trim().toLowerCase();
+      const chosen = (hintLower
+        ? cleanHits.find((h) => (h.institutionName ?? "").toLowerCase().includes(hintLower))
+        : undefined) ?? cleanHits[0];
       if (chosen) {
         authorId = chosen.openalexAuthorId;
         worksCount = chosen.worksCount;
@@ -443,7 +466,11 @@ export async function syncSingleFocalLab(slug: string): Promise<{ ok: boolean; w
   if (validWorks.length === 0) {
     return { ok: false, worksCount: 0, citedByCount: 0 };
   }
-  const { topicEvolution, foundationalWorks, recentWorks } = buildLabTrajectory(validWorks);
+  const merged = mergePreservedTitleZh(buildLabTrajectory(validWorks), {
+    recentWorks: lab.recent_works,
+    foundationalWorks: lab.foundational_works,
+    topicEvolution: lab.topic_evolution,
+  });
 
   await sql`
     UPDATE evobio_focal_labs SET
@@ -454,14 +481,16 @@ export async function syncSingleFocalLab(slug: string): Promise<{ ok: boolean; w
       cited_by_count = CASE WHEN ${citedByCount} > 0 THEN ${citedByCount} ELSE cited_by_count END,
       h_index = COALESCE(${hIndex}, h_index),
       yearly_works = CASE WHEN ${Object.keys(yearlyWorks).length} > 0 THEN ${sql.json(yearlyWorks as never)} ELSE yearly_works END,
-      topic_evolution = ${sql.json(topicEvolution as never)},
-      foundational_works = ${sql.json(foundationalWorks as never)},
-      recent_works = ${sql.json(recentWorks as never)},
+      topic_evolution = ${sql.json(merged.topicEvolution as never)},
+      foundational_works = ${sql.json(merged.foundationalWorks as never)},
+      recent_works = ${sql.json(merged.recentWorks as never)},
       sync_status = 'synced',
       synced_at = now(),
       updated_at = now()
     WHERE slug = ${slug}`;
 
+  invalidatePiMatcherCache();
+  void translateLabWorksTitles(slug, 1).catch(() => {});
   return { ok: true, worksCount, citedByCount };
 }
 
@@ -508,6 +537,7 @@ export async function addCustomFocalLab(input: {
       institution_ror = COALESCE(EXCLUDED.institution_ror, evobio_focal_labs.institution_ror),
       focus_areas = CASE WHEN cardinality(EXCLUDED.focus_areas) > 0 THEN EXCLUDED.focus_areas ELSE evobio_focal_labs.focus_areas END,
       relevance_to_me = COALESCE(EXCLUDED.relevance_to_me, evobio_focal_labs.relevance_to_me),
+      sync_status = CASE WHEN evobio_focal_labs.sync_status = 'hidden' THEN 'pending' ELSE evobio_focal_labs.sync_status END,
       updated_at = now()`;
 
   let synced = false;
@@ -517,12 +547,79 @@ export async function addCustomFocalLab(input: {
   } catch {
     synced = false;
   }
+  invalidatePiMatcherCache();
   return { slug, synced };
 }
 
+export async function updateFocalLab(
+  slug: string,
+  patch: {
+    piName?: string;
+    labName?: string;
+    institution?: string;
+    country?: string | null;
+    domain?: FocalLabDomain;
+    orcid?: string | null;
+    openalexAuthorId?: string | null;
+    focusAreas?: string[];
+    relevanceToMe?: string | null;
+    keyTools?: string[];
+  },
+): Promise<{ ok: boolean }> {
+  const cleanOrcid = patch.orcid !== undefined ? (normalizeOrcid(patch.orcid) ?? (patch.orcid?.trim() || null)) : undefined;
+  const cleanOa = patch.openalexAuthorId !== undefined ? (normalizeOpenAlexAuthorId(patch.openalexAuthorId) ?? (patch.openalexAuthorId?.trim() || null)) : undefined;
+  const res = await sql<{ slug: string }[]>`
+    UPDATE evobio_focal_labs SET
+      pi_name = COALESCE(${patch.piName?.trim() || null}, pi_name),
+      lab_name = COALESCE(${patch.labName?.trim() || null}, lab_name),
+      institution = COALESCE(${patch.institution?.trim() || null}, institution),
+      country = CASE WHEN ${patch.country !== undefined} THEN ${patch.country?.trim() || null} ELSE country END,
+      domain = COALESCE(${patch.domain ?? null}, domain),
+      orcid = CASE WHEN ${patch.orcid !== undefined} THEN ${cleanOrcid ?? null} ELSE orcid END,
+      openalex_author_id = CASE WHEN ${patch.openalexAuthorId !== undefined} THEN ${cleanOa ?? null} ELSE openalex_author_id END,
+      focus_areas = CASE WHEN ${patch.focusAreas !== undefined} THEN ${patch.focusAreas ?? []} ELSE focus_areas END,
+      relevance_to_me = CASE WHEN ${patch.relevanceToMe !== undefined} THEN ${patch.relevanceToMe?.trim() || null} ELSE relevance_to_me END,
+      key_tools = CASE WHEN ${patch.keyTools !== undefined} THEN ${patch.keyTools ?? []} ELSE key_tools END,
+      updated_at = now()
+    WHERE slug = ${slug}
+    RETURNING slug`;
+  invalidatePiMatcherCache();
+  return { ok: res.length > 0 };
+}
+
 export async function deleteFocalLab(slug: string): Promise<boolean> {
+  const isBuiltin = loadFocalLabsConfig(REPO_ROOT).labs.some((l) => l.slug === slug);
+  if (isBuiltin) {
+    const rows = await sql`
+      UPDATE evobio_focal_labs
+      SET sync_status = 'hidden', updated_at = now()
+      WHERE slug = ${slug}
+      RETURNING slug`;
+    invalidatePiMatcherCache();
+    return rows.length > 0;
+  }
   const rows = await sql`DELETE FROM evobio_focal_labs WHERE slug = ${slug} RETURNING slug`;
+  invalidatePiMatcherCache();
   return rows.length > 0;
+}
+
+export async function restoreFocalLab(slug: string): Promise<{ ok: boolean; synced: boolean }> {
+  const rows = await sql`
+    UPDATE evobio_focal_labs
+    SET sync_status = 'pending', updated_at = now()
+    WHERE slug = ${slug}
+    RETURNING slug`;
+  if (rows.length === 0) return { ok: false, synced: false };
+  invalidatePiMatcherCache();
+  let synced = false;
+  try {
+    const res = await syncSingleFocalLab(slug);
+    synced = res.ok;
+  } catch {
+    synced = false;
+  }
+  invalidatePiMatcherCache();
+  return { ok: true, synced };
 }
 
 // ── Custom Journals Management ─────────────────────────────────────────────────────────────

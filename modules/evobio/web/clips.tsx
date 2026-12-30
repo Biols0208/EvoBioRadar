@@ -8,7 +8,9 @@ import { copyText } from "@aihot/web/lib/clipboard";
 import { Link } from "@aihot/web/lib/link";
 import { L } from "@aihot/web/lib/i18n";
 import { PhoneBar } from "@aihot/web/components/shell/PhoneBar";
+import { ArchiveActionButton } from "@aihot/web/components/ui/ArchiveActionButton";
 import { ProjectAttachButton } from "@aihot/web/components/ui/ProjectAttachButton";
+import { QuickNotePopover } from "@aihot/web/components/ui/QuickNotePopover";
 import type { Screen } from "@aihot/web/components/shell/screens";
 import type { ClipCategory, ClipItem, ClipKind, ClipsListResponse } from "../shared/types";
 import { MarkdownPreview } from "./MarkdownPreview";
@@ -510,6 +512,50 @@ export default function ClipsPage() {
       setMsg(`已导入 ${json.imported ?? 0} 个 Markdown 文档到本地收集箱与 .data/clips/md/。`);
     } catch {
       setMsg("网络异常，文件导入失败。");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveClipNoteOnly = async (clipId: string, nextNote: string | null): Promise<boolean> => {
+    const res = await fetch(`/api/site/evobio/clips/${encodeURIComponent(clipId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ note: nextNote }),
+    });
+    if (!res.ok) return false;
+    setItems((prev) => prev.map((x) => (x.id === clipId ? { ...x, note: nextNote } : x)));
+    invalidatePageReuse(["/clips", "/my-research"]);
+    setMsg(nextNote ? "已更新剪藏批注并同步到「我的研究」。" : "已清空剪藏批注。");
+    return true;
+  };
+
+  const promoteClipToNote = async (clip: ClipItem) => {
+    setBusy(true);
+    try {
+      const content = [
+        clip.note ? `批注：${clip.note}` : null,
+        clip.summary ? clip.summary : null,
+        clip.url ? `原文：${clip.url}` : null,
+      ].filter(Boolean).join("\n\n") || clip.title;
+      const res = await fetch("/api/site/evobio/workspace/notes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          articleId: `clip:${clip.id}`,
+          articleTitle: clip.title.slice(0, 240),
+          noteType: clip.kind === "ai_chat" ? "idea" : "reading",
+          title: `剪藏精读：${clip.title.slice(0, 48)}`,
+          content: content.slice(0, 8000),
+          tags: clip.tags.slice(0, 8),
+        }),
+      });
+      if (res.ok) {
+        invalidatePageReuse("/my-research");
+        setMsg("已将当前剪藏转为「我的研究 → 笔记与灵感」条目。");
+      } else {
+        setMsg(`转换失败（HTTP ${res.status}）`);
+      }
     } finally {
       setBusy(false);
     }
@@ -1100,10 +1146,16 @@ export default function ClipsPage() {
                 )}
 
                 {clip.note && (
-                  <p className="rounded-lg border border-accent/25 bg-accent/[0.05] px-2.5 py-1.5 text-ui-caption text-ink-2">
-                    <span className="mr-1 font-semibold text-accent">批注：</span>
-                    {clip.note}
-                  </p>
+                  <QuickNotePopover
+                    note={clip.note}
+                    align="left"
+                    onSave={(nextNote) => saveClipNoteOnly(clip.id, nextNote)}
+                  >
+                    <p className="rounded-lg border border-accent/25 bg-accent/[0.05] px-2.5 py-1.5 text-ui-caption text-ink-2 transition-colors hover:border-accent/50">
+                      <span className="mr-1 font-semibold text-accent">批注：</span>
+                      {clip.note}
+                    </p>
+                  </QuickNotePopover>
                 )}
 
                 {clip.tags.length > 0 && (
@@ -1172,6 +1224,10 @@ export default function ClipsPage() {
                 )}
 
                 <div className="mt-auto flex flex-wrap items-center gap-3 border-t border-line-soft pt-2 text-ui-caption text-ink-3">
+                  <QuickNotePopover
+                    note={clip.note}
+                    onSave={(nextNote) => saveClipNoteOnly(clip.id, nextNote)}
+                  />
                   <ProjectAttachButton
                     itemKey={`clip:${clip.id}`}
                     itemKind={clip.kind}
@@ -1218,7 +1274,23 @@ export default function ClipsPage() {
                       重抓
                     </button>
                   )}
-                  <button type="button" disabled={busy} onClick={() => void removeOne(clip)} className="ml-auto text-ink-4 hover:text-hot disabled:opacity-50">
+                  <ArchiveActionButton
+                    entityType="clip"
+                    entityId={clip.id}
+                    bucket="completed"
+                    reason="completed"
+                    title={clip.title}
+                    sourceName={clip.sourceName}
+                    label="封存归档"
+                    invalidatePaths={["/clips"]}
+                    className="ml-auto text-ink-3 hover:text-accent disabled:opacity-50"
+                    onError={(err) => setMsg(err)}
+                    onArchived={() => {
+                      setItems((prev) => prev.filter((x) => x.id !== clip.id));
+                      setMsg(`已封存归档剪藏《${clip.title.slice(0, 36)}》，可随时前往 /archive 查看或放回。`);
+                    }}
+                  />
+                  <button type="button" disabled={busy} onClick={() => void removeOne(clip)} className="text-ink-4 hover:text-hot disabled:opacity-50">
                     删除
                   </button>
                 </div>
@@ -1379,10 +1451,18 @@ export default function ClipsPage() {
                           )}
                         </div>
                         {readerClip.note && (
-                          <p className="mt-3 rounded-lg border border-accent/25 bg-accent/[0.06] px-3 py-2 text-ui-caption text-ink-2">
-                            <span className="mr-1 font-semibold text-accent">批注：</span>
-                            {readerClip.note}
-                          </p>
+                          <div className="mt-3">
+                            <QuickNotePopover
+                              note={readerClip.note}
+                              align="left"
+                              onSave={(nextNote) => saveClipNoteOnly(readerClip.id, nextNote)}
+                            >
+                              <p className="rounded-lg border border-accent/25 bg-accent/[0.06] px-3 py-2 text-ui-caption text-ink-2 hover:border-accent/50">
+                                <span className="mr-1 font-semibold text-accent">批注：</span>
+                                {readerClip.note}
+                              </p>
+                            </QuickNotePopover>
+                          </div>
                         )}
                       </header>
                       <MarkdownPreview
@@ -1392,6 +1472,39 @@ export default function ClipsPage() {
                     </>
                   )}
                 </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 border-t border-line-soft bg-bg-sunk/60 px-4 py-2.5 text-ui-caption">
+                <QuickNotePopover
+                  note={readerClip.note}
+                  align="left"
+                  onSave={(nextNote) => saveClipNoteOnly(readerClip.id, nextNote)}
+                />
+                <ProjectAttachButton
+                  itemKey={`clip:${readerClip.id}`}
+                  itemKind={readerClip.kind}
+                  defaultRole="inspiration"
+                  title={readerClip.title}
+                  url={readerClip.url ?? "/clips"}
+                  sourceName={readerClip.sourceName}
+                />
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void promoteClipToNote(readerClip)}
+                  className="rounded-full border border-line bg-surface px-2.5 py-0.5 text-[11px] font-medium text-ink-2 hover:border-accent hover:text-accent disabled:opacity-50"
+                >
+                  + 转为精读笔记
+                </button>
+                {readerClip.url && (
+                  <a
+                    href={readerClip.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="ml-auto rounded-full bg-ink px-3 py-1 text-[11px] font-medium text-bg hover:opacity-90"
+                  >
+                    原文 ↗
+                  </a>
+                )}
               </div>
             </div>
           </div>

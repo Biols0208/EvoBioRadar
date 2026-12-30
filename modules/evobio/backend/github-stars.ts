@@ -18,6 +18,13 @@ import {
   type RawGithubStarRepo,
 } from "./github-stars-math.ts";
 
+function isMissingSoftwareColError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const code = (err as { code?: unknown }).code;
+  const msg = err instanceof Error ? err.message : String(err);
+  return code === "42703" || /column .*(github_stars|language|discovery_source|pushed_at).* does not exist/i.test(msg);
+}
+
 interface GithubAccountRow {
   username: string;
   label: string | null;
@@ -322,18 +329,37 @@ export async function syncGithubStarAccounts(opts: {
     const existing = existingByRepo.get(key);
     const pushedAtMs = item.pushedAt ? Date.parse(item.pushedAt) : 0;
 
+    const pushedAtIso = item.pushedAt && Number.isFinite(pushedAtMs) ? new Date(pushedAtMs).toISOString() : null;
+    const starsNum = typeof item.stargazersCount === "number" && Number.isFinite(item.stargazersCount) ? item.stargazersCount : null;
+    const langStr = item.language?.trim().slice(0, 48) || null;
+
     if (existing) {
       const mergedStars = [...new Set([...(existing.starred_by ?? []), ...item.starredBy])];
       const nextDesc = existing.description?.trim() ? existing.description : item.description;
       const nextHomepage = existing.homepage?.trim() ? existing.homepage : (item.homepage || item.htmlUrl);
-      await sql`
-        UPDATE evobio_software_packages
-        SET watched = true,
-            description = ${nextDesc},
-            homepage = ${nextHomepage},
-            starred_by = ${mergedStars},
-            updated_at = now()
-        WHERE slug = ${existing.slug}`;
+      try {
+        await sql`
+          UPDATE evobio_software_packages
+          SET watched = true,
+              description = ${nextDesc},
+              homepage = ${nextHomepage},
+              starred_by = ${mergedStars},
+              github_stars = COALESCE(${starsNum}, github_stars),
+              language = COALESCE(${langStr}, language),
+              pushed_at = COALESCE(${pushedAtIso}::timestamptz, pushed_at),
+              updated_at = now()
+          WHERE slug = ${existing.slug}`;
+      } catch (err) {
+        if (!isMissingSoftwareColError(err)) throw err;
+        await sql`
+          UPDATE evobio_software_packages
+          SET watched = true,
+              description = ${nextDesc},
+              homepage = ${nextHomepage},
+              starred_by = ${mergedStars},
+              updated_at = now()
+          WHERE slug = ${existing.slug}`;
+      }
       updated++;
       releaseCandidates.push({
         slug: existing.slug,
@@ -343,21 +369,44 @@ export async function syncGithubStarAccounts(opts: {
       });
     } else {
       const category = classifySoftwareCategory(item);
-      await sql`
-        INSERT INTO evobio_software_packages (
-          slug, name, category, repo, homepage, ecosystem, description, watched, starred_by, first_seen_at, updated_at
-        )
-        VALUES (
-          ${parsed.slug}, ${item.name}, ${category}, ${parsed.fullRepo},
-          ${item.homepage || item.htmlUrl}, 'github', ${item.description},
-          true, ${item.starredBy}, now(), now()
-        )
-        ON CONFLICT (slug) DO UPDATE SET
-          watched = true,
-          description = COALESCE(evobio_software_packages.description, EXCLUDED.description),
-          homepage = COALESCE(evobio_software_packages.homepage, EXCLUDED.homepage),
-          starred_by = (SELECT ARRAY(SELECT DISTINCT x FROM unnest(coalesce(evobio_software_packages.starred_by, '{}'::text[]) || EXCLUDED.starred_by) AS x ORDER BY 1)),
-          updated_at = now()`;
+      try {
+        await sql`
+          INSERT INTO evobio_software_packages (
+            slug, name, category, repo, homepage, ecosystem, description, watched, starred_by,
+            github_stars, language, discovery_source, pushed_at, first_seen_at, updated_at
+          )
+          VALUES (
+            ${parsed.slug}, ${item.name}, ${category}, ${parsed.fullRepo},
+            ${item.homepage || item.htmlUrl}, 'github', ${item.description},
+            true, ${item.starredBy}, ${starsNum}, ${langStr}, 'github_star', ${pushedAtIso}::timestamptz, now(), now()
+          )
+          ON CONFLICT (slug) DO UPDATE SET
+            watched = true,
+            description = COALESCE(evobio_software_packages.description, EXCLUDED.description),
+            homepage = COALESCE(evobio_software_packages.homepage, EXCLUDED.homepage),
+            starred_by = (SELECT ARRAY(SELECT DISTINCT x FROM unnest(coalesce(evobio_software_packages.starred_by, '{}'::text[]) || EXCLUDED.starred_by) AS x ORDER BY 1)),
+            github_stars = COALESCE(EXCLUDED.github_stars, evobio_software_packages.github_stars),
+            language = COALESCE(EXCLUDED.language, evobio_software_packages.language),
+            pushed_at = COALESCE(EXCLUDED.pushed_at, evobio_software_packages.pushed_at),
+            updated_at = now()`;
+      } catch (err) {
+        if (!isMissingSoftwareColError(err)) throw err;
+        await sql`
+          INSERT INTO evobio_software_packages (
+            slug, name, category, repo, homepage, ecosystem, description, watched, starred_by, first_seen_at, updated_at
+          )
+          VALUES (
+            ${parsed.slug}, ${item.name}, ${category}, ${parsed.fullRepo},
+            ${item.homepage || item.htmlUrl}, 'github', ${item.description},
+            true, ${item.starredBy}, now(), now()
+          )
+          ON CONFLICT (slug) DO UPDATE SET
+            watched = true,
+            description = COALESCE(evobio_software_packages.description, EXCLUDED.description),
+            homepage = COALESCE(evobio_software_packages.homepage, EXCLUDED.homepage),
+            starred_by = (SELECT ARRAY(SELECT DISTINCT x FROM unnest(coalesce(evobio_software_packages.starred_by, '{}'::text[]) || EXCLUDED.starred_by) AS x ORDER BY 1)),
+            updated_at = now()`;
+      }
       inserted++;
       releaseCandidates.push({
         slug: parsed.slug,
@@ -501,4 +550,155 @@ export async function translatePendingSoftwareTexts(limit = 20): Promise<{ trans
     await completeReceipt(tx, res.receiptId);
   });
   return { translated: pairs.length };
+}
+
+const CURATED_GITHUB_SEARCH_QUERIES: ReadonlyArray<{ label: string; query: string; perPage: number }> = [
+  { label: "生物信息高星", query: "topic:bioinformatics stars:>300 archived:false", perPage: 20 },
+  { label: "基因组组装", query: "topic:genome-assembly OR topic:genomics stars:>120 archived:false", perPage: 20 },
+  { label: "进化与系统发育", query: "topic:phylogenetics OR topic:evolutionary-biology stars:>80 archived:false", perPage: 15 },
+  { label: "单细胞与泛基因组", query: "topic:single-cell OR topic:pangenome stars:>120 archived:false", perPage: 15 },
+  { label: "转座子与鱼类基因组", query: "transposable-elements OR (fish genomics) stars:>35 archived:false", perPage: 12 },
+];
+
+/**
+ * Discover top-starred EvoBio GitHub repositories across 5 domain queries (0 LLM tokens).
+ * Deduplicates by lower(repo) and marks newly inserted rows as discovery_source = 'github_curated'.
+ */
+export async function syncCuratedGithubTopRepos(): Promise<{
+  ok: boolean;
+  queriesRun: number;
+  fetched: number;
+  inserted: number;
+  updated: number;
+  errors: Array<{ label: string; error: string }>;
+}> {
+  const errors: Array<{ label: string; error: string }> = [];
+  const seenRepos = new Map<string, RawGithubStarRepo>();
+  let fetched = 0;
+
+  for (const spec of CURATED_GITHUB_SEARCH_QUERIES) {
+    const url = `https://api.github.com/search/repositories?q=${encodeURIComponent(spec.query)}&sort=stars&order=desc&per_page=${spec.perPage}`;
+    try {
+      const res = await guardedFetch(url, {
+        headers: githubHeaders(),
+        route: "direct-first",
+        timeoutMs: 15_000,
+        maxBytes: 2 * 1024 * 1024,
+        truncate: false,
+      });
+      if (res.status === 403 || res.status === 429) {
+        errors.push({ label: spec.label, error: `GitHub Search API 限流（HTTP ${res.status}），可配置 GITHUB_TOKEN 提升额度` });
+        continue;
+      }
+      if (res.status < 200 || res.status >= 300) {
+        errors.push({ label: spec.label, error: `HTTP ${res.status}` });
+        continue;
+      }
+      const data = JSON.parse(res.text()) as { items?: GithubApiRepo[] };
+      const items = Array.isArray(data.items) ? data.items : [];
+      fetched += items.length;
+      for (const r of items) {
+        const fullName = typeof r.full_name === "string" ? r.full_name.trim() : "";
+        const name = typeof r.name === "string" ? r.name.trim() : "";
+        if (!fullName || !name || r.archived || r.fork) continue;
+        const key = fullName.toLowerCase();
+        const raw: RawGithubStarRepo = {
+          fullName,
+          name,
+          description: typeof r.description === "string" ? r.description.trim().slice(0, 400) : null,
+          htmlUrl: typeof r.html_url === "string" ? r.html_url.trim() : `https://github.com/${fullName}`,
+          homepage: typeof r.homepage === "string" && /^https?:\/\//i.test(r.homepage.trim()) ? r.homepage.trim() : null,
+          topics: Array.isArray(r.topics) ? r.topics.filter((t): t is string => typeof t === "string") : [],
+          language: typeof r.language === "string" ? r.language.trim() : null,
+          stargazersCount: typeof r.stargazers_count === "number" ? r.stargazers_count : 0,
+          pushedAt: typeof r.pushed_at === "string" ? r.pushed_at : null,
+          archived: Boolean(r.archived),
+          fork: Boolean(r.fork),
+        };
+        const prev = seenRepos.get(key);
+        if (!prev || (raw.stargazersCount ?? 0) > (prev.stargazersCount ?? 0)) {
+          seenRepos.set(key, raw);
+        }
+      }
+    } catch (err) {
+      errors.push({ label: spec.label, error: err instanceof Error ? err.message.slice(0, 140) : String(err) });
+    }
+  }
+
+  const existingRows = await sql<{ slug: string; repo: string; description: string | null; homepage: string | null }[]>`
+    SELECT slug, repo, description, homepage FROM evobio_software_packages WHERE repo IS NOT NULL`;
+  const existingByRepo = new Map(existingRows.map((r) => [r.repo.trim().toLowerCase(), r]));
+
+  let inserted = 0;
+  let updated = 0;
+  for (const repo of seenRepos.values()) {
+    const parsed = normalizeGithubRepo(repo.fullName);
+    if (!parsed) continue;
+    const key = parsed.fullRepo.toLowerCase();
+    const existing = existingByRepo.get(key);
+    const starsNum = typeof repo.stargazersCount === "number" && Number.isFinite(repo.stargazersCount) ? repo.stargazersCount : null;
+    const langStr = repo.language?.trim().slice(0, 48) || null;
+    const pushedAtMs = repo.pushedAt ? Date.parse(repo.pushedAt) : NaN;
+    const pushedAtIso = Number.isFinite(pushedAtMs) ? new Date(pushedAtMs).toISOString() : null;
+
+    if (existing) {
+      try {
+        await sql`
+          UPDATE evobio_software_packages
+          SET description = COALESCE(NULLIF(btrim(description), ''), ${repo.description}),
+              homepage = COALESCE(NULLIF(btrim(homepage), ''), ${repo.homepage || repo.htmlUrl}),
+              github_stars = COALESCE(${starsNum}, github_stars),
+              language = COALESCE(${langStr}, language),
+              pushed_at = COALESCE(${pushedAtIso}::timestamptz, pushed_at),
+              updated_at = now()
+          WHERE slug = ${existing.slug}`;
+      } catch (err) {
+        if (!isMissingSoftwareColError(err)) throw err;
+      }
+      updated++;
+    } else {
+      const category = classifySoftwareCategory(repo);
+      try {
+        await sql`
+          INSERT INTO evobio_software_packages (
+            slug, name, category, repo, homepage, ecosystem, description, watched,
+            github_stars, language, discovery_source, pushed_at, first_seen_at, updated_at
+          )
+          VALUES (
+            ${parsed.slug}, ${repo.name}, ${category}, ${parsed.fullRepo},
+            ${repo.homepage || repo.htmlUrl}, 'github', ${repo.description},
+            false, ${starsNum}, ${langStr}, 'github_curated', ${pushedAtIso}::timestamptz, now(), now()
+          )
+          ON CONFLICT (slug) DO UPDATE SET
+            github_stars = COALESCE(EXCLUDED.github_stars, evobio_software_packages.github_stars),
+            language = COALESCE(EXCLUDED.language, evobio_software_packages.language),
+            pushed_at = COALESCE(EXCLUDED.pushed_at, evobio_software_packages.pushed_at),
+            updated_at = now()`;
+        inserted++;
+      } catch (err) {
+        if (!isMissingSoftwareColError(err)) throw err;
+        return {
+          ok: false,
+          queriesRun: CURATED_GITHUB_SEARCH_QUERIES.length,
+          fetched,
+          inserted,
+          updated,
+          errors: [...errors, { label: "db_migration", error: "数据库尚未执行 0366 迁移，请部署重启后重试。" }],
+        };
+      }
+    }
+  }
+
+  if (inserted > 0 && process.env.MODEL_CALLS_ENABLED === "true") {
+    void translatePendingSoftwareTexts(15).catch(() => {});
+  }
+
+  return {
+    ok: errors.length < CURATED_GITHUB_SEARCH_QUERIES.length || seenRepos.size > 0,
+    queriesRun: CURATED_GITHUB_SEARCH_QUERIES.length,
+    fetched,
+    inserted,
+    updated,
+    errors,
+  };
 }

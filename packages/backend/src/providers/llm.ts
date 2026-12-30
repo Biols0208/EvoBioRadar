@@ -73,6 +73,7 @@ export interface ChatJsonResult<T> {
   reused: boolean;
   model: string;
   usage: Record<string, unknown> | null;
+  reasoning?: string | null;
 }
 
 function extractJson(text: string): unknown {
@@ -190,8 +191,9 @@ async function chatOnce<S extends z.ZodType>(opts: ChatJsonOptions<S>, plan?: Re
   const spec = plan?.spec ?? modelSpec(opts.model);
   const circuit = !!plan;
   if (!modelCallsEnabled()) throw new ModelUnavailableError("Model calls are disabled (MODEL_CALLS_ENABLED=false)");
-  const baseUrl = credential("models", spec.baseUrlEnv);
-  const apiKey = credential("models", spec.apiKeyEnv);
+  const deepseekFallback = spec.service === "deepseek" && /deepseek/i.test(process.env.LLM_BASE_URL ?? "");
+  const baseUrl = credential("models", spec.baseUrlEnv) || (deepseekFallback ? credential("models", "LLM_BASE_URL") : undefined);
+  const apiKey = credential("models", spec.apiKeyEnv) || (deepseekFallback ? credential("models", "LLM_API_KEY") : undefined);
   if (!baseUrl || !apiKey || !spec.model) throw new ModelUnavailableError(`Model ${spec.key} is not configured (${spec.baseUrlEnv}, ${spec.apiKeyEnv}${spec.key === "default" ? ", LLM_MODEL" : ""})`);
 
   const { request, temperature, maxTokens, prompt } = plan ?? requestFor(opts, spec, preparePrompt(opts));
@@ -259,8 +261,10 @@ async function chatOnce<S extends z.ZodType>(opts: ChatJsonOptions<S>, plan?: Re
     circuit ? async tx => { permit = await enterModelCircuit(tx, spec.service, timeoutMs); } : undefined,
   );
 
-  const response = receipt.response as { choices?: Array<{ message?: { content?: string }; finish_reason?: string }>; usage?: Record<string, unknown> };
+  const response = receipt.response as { choices?: Array<{ message?: { content?: string; reasoning_content?: string }; finish_reason?: string }>; usage?: Record<string, unknown> };
   const content = response.choices?.[0]?.message?.content ?? "";
+  const rawReasoning = response.choices?.[0]?.message?.reasoning_content;
+  const reasoning = typeof rawReasoning === "string" && rawReasoning.trim() ? rawReasoning.trim() : null;
   let parsed: z.infer<S>;
   try {
     parsed = opts.schema.parse(opts.parse ? opts.parse(content) : extractJson(content));
@@ -273,5 +277,5 @@ async function chatOnce<S extends z.ZodType>(opts: ChatJsonOptions<S>, plan?: Re
     await rejectReceivedResponse(receipt.receiptId, `unusable output: ${detail.slice(0, 500)}`);
     throw new ModelOutputError(`Model ${spec.key} returned unusable output for ${opts.subject}: ${detail.slice(0, 300)}`, receipt.receiptId);
   }
-  return { data: parsed, receiptId: receipt.receiptId, reused: receipt.reused, model: spec.key, usage: response.usage ?? null };
+  return { data: parsed, receiptId: receipt.receiptId, reused: receipt.reused, model: spec.key, usage: response.usage ?? null, ...(reasoning ? { reasoning } : {}) };
 }

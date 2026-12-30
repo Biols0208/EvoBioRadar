@@ -1,13 +1,15 @@
 // Desktop/mobile slide-over drawer for fast paper preview, insights generation, feedback, and quick note.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { shortAddresses } from "@aihot/contracts/addresses";
 import type { FeedItemSummary } from "@aihot/contracts/site";
 import type { FeedbackLabel, ItemIntelligenceResponse, ResearchInsights } from "../../../../../modules/evobio/shared/types";
 import { Link } from "../../lib/link";
 import { getStarred, markRead, toggleStar } from "../../lib/local-state";
-import { patchCachedFeedbackLabel, useScholarlyBadge } from "../../lib/scholarly-badges";
+import { invalidatePageReuse } from "../../lib/page-reuse";
+import { patchCachedFeedbackLabel, patchCachedFeedbackNote, useScholarlyBadge } from "../../lib/scholarly-badges";
 import { InsightLogicChain } from "../../../../../modules/evobio/web/ItemIntelligencePanel";
 import { ScoreLabel } from "../../components/ui/Score";
+import { ProjectAttachButton } from "../../components/ui/ProjectAttachButton";
 import { StarButton } from "./parts";
 
 const CORE_INSIGHT_FIELDS: Array<{ key: keyof ResearchInsights; label: string }> = [
@@ -52,20 +54,25 @@ export function QuickPeekDrawer({
   const [genMsg, setGenMsg] = useState<string | null>(null);
   const [fb, setFb] = useState<FeedbackLabel | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
+  const [savedNote, setSavedNote] = useState<string | null>(null);
   const [noteMsg, setNoteMsg] = useState<string | null>(null);
   const [noteBusy, setNoteBusy] = useState(false);
+  const noteDirtyRef = useRef(false);
 
   useEffect(() => {
     if (!item) return;
     const ctrl = new AbortController();
+    const initialNote = badge?.feedbackNote ?? "";
+    noteDirtyRef.current = false;
     setLoading(true);
     setDetail(null);
     setInsights(null);
     setShowAllFields(false);
     setGenMsg(null);
     setNoteMsg(null);
-    setNoteDraft("");
-    setFb(null);
+    setNoteDraft(initialNote);
+    setSavedNote(initialNote || null);
+    setFb(badge?.feedbackLabel ?? null);
 
     void fetch(`/api/site/evobio/items/${encodeURIComponent(item.id)}`, { signal: ctrl.signal })
       .then(async (res) => {
@@ -78,6 +85,11 @@ export function QuickPeekDrawer({
           setFb(json.feedback.label);
         } else if (badge?.feedbackLabel) {
           setFb(badge.feedbackLabel);
+        }
+        const serverNote = json.feedback?.note ?? json.bookmarkNote ?? badge?.feedbackNote ?? null;
+        setSavedNote(serverNote);
+        if (!noteDirtyRef.current) {
+          setNoteDraft(serverNote ?? "");
         }
       })
       .catch(() => {})
@@ -147,29 +159,28 @@ export function QuickPeekDrawer({
 
   const saveQuickNote = async () => {
     const trimmed = noteDraft.trim();
-    if (!trimmed) return;
+    const nextNote = trimmed || null;
     setNoteBusy(true);
     setNoteMsg(null);
     try {
-      if (!getStarred().some((s) => s.id === item.id)) {
-        toggleStar({
-          id: item.id,
-          title: item.title,
-          summary: item.summary ?? null,
-          sourceName: item.source.name,
-          publishedAt: item.publishedAt ?? item.timelineAt ?? null,
-          score: item.score ?? null,
-          aiSelected: item.selected === true,
-        });
-      }
-      const res = await fetch(`/api/site/evobio/bookmarks/${encodeURIComponent(item.id)}`, {
+      const res = await fetch(`/api/site/evobio/items/${encodeURIComponent(item.id)}/note`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ note: trimmed }),
+        body: JSON.stringify({ note: nextNote }),
       });
       if (res.ok) {
-        setNoteMsg("已收藏并保存批注");
-        setNoteDraft("");
+        const json = (await res.json()) as { note?: string | null; synced?: string };
+        const persisted = json.note ?? nextNote;
+        setSavedNote(persisted);
+        setNoteDraft(persisted ?? "");
+        noteDirtyRef.current = false;
+        patchCachedFeedbackNote(item.id, persisted);
+        invalidatePageReuse(["/starred", "/my-research"]);
+        setNoteMsg(
+          persisted
+            ? (json.synced === "bookmarked" ? "已收藏并保存批注" : "批注已双向同步保存")
+            : "已清空批注",
+        );
       } else {
         setNoteMsg(`保存失败（HTTP ${res.status}）`);
       }
@@ -382,30 +393,48 @@ export function QuickPeekDrawer({
                 {opt.label}
               </button>
             ))}
-            {noteMsg && <span className="ml-auto text-accent">{noteMsg}</span>}
+            <span className="ml-auto flex flex-wrap items-center gap-2">
+              <ProjectAttachButton
+                itemKey={item.id}
+                itemKind="paper"
+                title={item.title}
+                url={`/items/${item.id}`}
+                sourceName={journal || item.source.name}
+              />
+              {noteMsg && <span className="text-accent">{noteMsg}</span>}
+            </span>
           </div>
-          <div className="flex gap-2">
-            <input
-              type="text"
-              value={noteDraft}
-              onChange={(e) => setNoteDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  void saveQuickNote();
-                }
-              }}
-              placeholder="一句话批注（回车自动收藏并保存）..."
-              className="flex-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-ink placeholder:text-ink-4 focus:border-accent focus:outline-none"
-            />
-            <button
-              type="button"
-              disabled={noteBusy || !noteDraft.trim()}
-              onClick={() => void saveQuickNote()}
-              className="rounded-lg bg-ink px-3 py-1.5 font-medium text-bg hover:opacity-90 disabled:opacity-40"
-            >
-              保存
-            </button>
+          <div className="space-y-1">
+            {savedNote && (
+              <div className="text-[11px] text-ink-4">已有批注 · 可直接修改（不会覆盖未保存内容，清空后点保存可移除）</div>
+            )}
+            <div className="flex items-end gap-2">
+              <textarea
+                rows={2}
+                value={noteDraft}
+                maxLength={600}
+                onChange={(e) => {
+                  noteDirtyRef.current = true;
+                  setNoteDraft(e.target.value);
+                }}
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                    e.preventDefault();
+                    void saveQuickNote();
+                  }
+                }}
+                placeholder="批注（Cmd/Ctrl + Enter 保存，自动双向同步到卡片、收藏与工作台）..."
+                className="flex-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-ink placeholder:text-ink-4 focus:border-accent focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={noteBusy || (!noteDraft.trim() && !savedNote)}
+                onClick={() => void saveQuickNote()}
+                className="rounded-lg bg-ink px-3 py-1.5 font-medium text-bg hover:opacity-90 disabled:opacity-40"
+              >
+                {noteBusy ? "保存中..." : "保存"}
+              </button>
+            </div>
           </div>
         </footer>
       </aside>

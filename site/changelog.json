@@ -1,6 +1,31 @@
 {
-  "latestVersion": "2026-12-29T10:30",
+  "latestVersion": "2026-12-29T12:20",
   "releases": [
+    {
+      "date": "2026-12-29",
+      "time": "12:20",
+      "kind": "更新",
+      "title": "EvoBioRadar V9.22 「我的研究」工作台全面升级 + 独立 DeepSeek Think 深度推演通道",
+      "body": [
+        "项目工作台升级为桌面双栏布局（左侧项目列表含节点倒计时与完备度进度条，右侧聚焦当前项目），新增 6 项证据完备度清单、收藏/剪藏/热点三源一键导入、素材「用处/takeaway」行内编辑，以及项目详情内直建与管理绑定笔记。",
+        "笔记与灵感升级：补齐已有笔记行内编辑能力（调用 PATCH /workspace/notes/:id），正文接入 MarkdownPreview 完整渲染标题、表格、代码与 LaTeX 公式，支持单篇笔记一键复制/导出 .md。",
+        "内置「DeepSeek Think 深度推演台」（仅手动点击触发、后台 0 Token）：独立新增 RESEARCH_THINK_MODEL 环境变量，自动整合项目问题/假说/归入文献摘要与 10 字段拆解/笔记，支持函评诊断、立项依据推演、技术路线预案、自由追问四种模式，结果支持展开思考过程（reasoning_content）并一键存为项目笔记。",
+        "site/models.ts 补齐并完善 deepseek-flash-think、deepseek-reasoner 与 deepseek-chat-think 预设（reasoningTokens: 6000，LLM_BASE_URL 指向 DeepSeek 时自动回退复用 LLM_API_KEY）；Token 监控面板新增 4 项 project_think_* 中文明细。",
+        "「智能推荐」Tab 升级为 2 列齐高卡片，补齐快捷标注（必读/有用/一般/噪声）、收藏、快速预览抽屉（QuickPeekDrawer）与 + 归入项目。"
+      ]
+    },
+    {
+      "date": "2026-12-29",
+      "time": "11:45",
+      "kind": "优化",
+      "title": "EvoBioRadar V9.21 精选页排版重构：顶部收拢、热点默认折叠+站内阅读、三段式齐高卡片与 2列/3列切换",
+      "body": [
+        "顶部压缩为清爽 3 层：今日简报合并为标题行右侧轻量胶囊（TodayBriefingBar variant=\"inline\"），「只看未读」「隐藏已标注」统一收拢至 ScholarlyFeedToolbar（/ 与 /all 同步生效），日期栏回归纯粹日期与计数。",
+        "首页「当前热点」（HotTopics）默认折叠为一行标题条（记住展开偏好，未展开时直接透出第 1 条热点标题），点击卡片直接调起站内规范阅读抽屉（复用 0 Token 缓存正文 API 与 MarkdownPreview）。",
+        "FeedItem 重构为严格单行顶栏 + 聚焦正文 + 固定贴底操作栏三段式结构：精选页隐藏重复的「精选」徽章与「待标注」虚线框，推荐理由统一 line-clamp-2（完整内容可在预览抽屉查看），消除 2/3 列卡片高低错落问题。",
+        "桌面端新增「2列 / 3列 / 紧凑」视图切换（兼容旧 localStorage 设置，手机端保留卡片/紧凑）；当天最高分焦点论文（≥78 分）增加「今日焦点」微高亮；同步修复部署脚本 deploy-macmini.sh 与 .dockerignore 对 migrations/*.sql 的误排除。"
+      ]
+    },
     {
       "date": "2026-12-29",
       "time": "10:30",

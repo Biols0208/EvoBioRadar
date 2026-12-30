@@ -135,7 +135,7 @@ export_public_db() {
   done
 
   echo "==> Exporting ONLY public scholarly tables to $out_path ..."
-  echo "    Excluded private tables: bookmarks, clips, notes, projects, feedback, calibration, github_star_accounts, receipts, budgets, hot_items, hot_feeds, admin_*"
+  echo "    Excluded private tables: bookmarks, clips, notes, projects, feedback, calibration, archive_entries, github_star_accounts, receipts, budgets, hot_items, hot_feeds, admin_*"
   {
     printf '%s\n' "BEGIN;"
     printf '%s\n' "SET session_replication_role = 'replica';"

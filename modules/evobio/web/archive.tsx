@@ -1,15 +1,32 @@
-// EvoBioRadar V8.3 Archive Box (/archive): holds papers marked 一般 (neutral) or 噪声 (noise),
-// with note editing, label switching, and 1-click restore back to 精选 / 全部.
+// EvoBioRadar V9.26 Unified Extensible Archive Center (/archive).
+// Aggregates papers (filtered), hot news (filtered), clips (completed), projects/papers/grants,
+// focal PIs (hidden), archived bookmarks, plus generic archive entries (software, datasets, notes, custom).
 import { useMemo, useState } from "react";
 import { useLoaderData } from "react-router";
+import type { FeedItemSummary } from "@aihot/contracts/site";
 import { apiGet, clientReusePage } from "@aihot/web/lib/api.server";
 import { invalidatePageReuse, pageReuse } from "@aihot/web/lib/page-reuse";
+import { copyText } from "@aihot/web/lib/clipboard";
 import { Link } from "@aihot/web/lib/link";
 import { L } from "@aihot/web/lib/i18n";
-import { clearArchivedFeedbackId, patchCachedFeedbackLabel } from "@aihot/web/lib/scholarly-badges";
+import { clearArchivedFeedbackId, patchCachedFeedbackLabel, patchCachedFeedbackNote } from "@aihot/web/lib/scholarly-badges";
 import { PhoneBar } from "@aihot/web/components/shell/PhoneBar";
+import { QuickPeekDrawer } from "@aihot/web/features/feed/QuickPeekDrawer";
+import { ProjectAttachButton } from "@aihot/web/components/ui/ProjectAttachButton";
+import { QuickNotePopover } from "@aihot/web/components/ui/QuickNotePopover";
 import type { Screen } from "@aihot/web/components/shell/screens";
-import type { ArchivedFeedbackItem, ArchivedFeedbackResponse, FeedbackLabel } from "../shared/types";
+import type {
+  ArchiveBucket,
+  ArchiveUnifiedEntry,
+  ClipItem,
+  UnifiedArchiveResponse,
+} from "../shared/types";
+import {
+  ARCHIVE_BUCKET_META,
+  ARCHIVE_REASON_LABEL,
+  getArchiveTypeStyle,
+} from "../backend/archive-math";
+import { MarkdownPreview } from "./MarkdownPreview";
 import { LoadMoreBar } from "./PaginationBar";
 
 export const handle: Screen = { tab: "me", name: L("归档箱", "Archive") };
@@ -19,338 +36,785 @@ const ARCHIVE_PAGE_SIZE = 48;
 
 export const { clientLoader, shouldRevalidate } = pageReuse<typeof loader>();
 
+function downloadMarkdown(filename: string, content: string) {
+  const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+function toPreviewSummary(entry: ArchiveUnifiedEntry): FeedItemSummary {
+  const pub = entry.publishedAt ?? entry.archivedAt;
+  return {
+    id: entry.entityId,
+    title: entry.title,
+    summary: entry.summary ?? null,
+    reason: null,
+    source: { name: entry.sourceName ?? "文献" },
+    publishedAt: entry.publishedAt ?? null,
+    timelineAt: pub,
+    category: null,
+    tags: entry.tags ?? [],
+    score: entry.scientificScore ?? null,
+    selected: false,
+    channel: "news",
+    x: null,
+  };
+}
+
 export async function loader({ request }: { request: Request }) {
   const url = new URL(request.url);
-  const label = url.searchParams.get("label") ?? "all";
-  const q = url.searchParams.get("q") ?? "";
   const qs = new URLSearchParams({ limit: String(ARCHIVE_PAGE_SIZE), offset: "0" });
-  if (label === "neutral" || label === "noise") qs.set("label", label);
-  if (q.trim()) qs.set("q", q.trim());
-  const data = await apiGet<ArchivedFeedbackResponse>(`/api/site/evobio/archive?${qs.toString()}`, {
+  for (const k of ["type", "bucket", "reason", "label", "q", "sort"] as const) {
+    const v = url.searchParams.get(k);
+    if (v) qs.set(k, v);
+  }
+  const data = await apiGet<UnifiedArchiveResponse>(`/api/site/evobio/archive?${qs.toString()}`, {
     signal: request.signal,
   });
-  return clientReusePage(20, data);
+  return clientReusePage(15, data);
 }
 
 export function meta() {
-  return [{ title: "归档箱 · EvoBioRadar" }];
+  return [{ title: "统一归档中心 · EvoBioRadar" }];
 }
 
-const ARCHIVE_BADGE: Record<"neutral" | "noise", { label: string; cls: string }> = {
-  neutral: { label: "一般", cls: "border border-blue-400/40 bg-blue-500/10 text-blue-700 dark:text-blue-300" },
-  noise: { label: "噪声", cls: "border border-slate-400/40 bg-slate-500/15 text-slate-700 dark:text-slate-300" },
+const INVALIDATE_BY_TYPE: Record<string, string[]> = {
+  paper: ["/", "/all", "/archive"],
+  hot: ["/hot", "/", "/archive"],
+  clip: ["/clips", "/archive"],
+  project: ["/my-research", "/archive"],
+  lab: ["/labs", "/archive"],
+  bookmark: ["/starred", "/archive"],
+  software: ["/software", "/archive"],
+  dataset: ["/datasets", "/archive"],
 };
 
 export default function ArchivePage() {
   const initial = useLoaderData<typeof loader>();
-  const [items, setItems] = useState<ArchivedFeedbackItem[]>(initial.items);
-  const [counts, setCounts] = useState(initial.counts);
-  const [filterLabel, setFilterLabel] = useState<"all" | "neutral" | "noise">(initial.filterLabel);
+  const [data, setData] = useState<UnifiedArchiveResponse>(initial);
+  const [typeFilter, setTypeFilter] = useState<string>(initial.type ?? "all");
+  const [bucketFilter, setBucketFilter] = useState<"all" | ArchiveBucket>(initial.bucket ?? "all");
+  const [reasonFilter, setReasonFilter] = useState<string>(initial.reason ?? "all");
+  const [sortBy, setSortBy] = useState<"recent" | "score">("recent");
   const [searchQ, setSearchQ] = useState("");
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [draftNote, setDraftNote] = useState("");
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [showMoreTypes, setShowMoreTypes] = useState(false);
+
+  const [selectedUids, setSelectedUids] = useState<Set<string>>(() => new Set());
+  const [busyUid, setBusyUid] = useState<string | null>(null);
+  const [batchBusy, setBatchBusy] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [total, setTotal] = useState<number>(initial.total ?? initial.counts.total);
-  const [hasMore, setHasMore] = useState<boolean>(Boolean(initial.hasMore));
   const [notice, setNotice] = useState<string | null>(null);
 
-  const loadMoreArchive = async (batch = ARCHIVE_PAGE_SIZE) => {
-    setLoadingMore(true);
+  // Preview drawers
+  const [previewEntry, setPreviewEntry] = useState<ArchiveUnifiedEntry | null>(null);
+  const [clipModal, setClipModal] = useState<{ entry: ArchiveUnifiedEntry; contentMd: string | null; loading: boolean } | null>(null);
+
+  const fetchArchive = async (opts?: {
+    type?: string;
+    bucket?: "all" | ArchiveBucket;
+    reason?: string;
+    q?: string;
+    sort?: "recent" | "score";
+    offset?: number;
+    append?: boolean;
+  }) => {
+    const nextType = opts?.type ?? typeFilter;
+    const nextBucket = opts?.bucket ?? bucketFilter;
+    const nextReason = opts?.reason ?? reasonFilter;
+    const nextQ = opts?.q ?? searchQ;
+    const nextSort = opts?.sort ?? sortBy;
+    const offset = opts?.offset ?? 0;
+
+    const qs = new URLSearchParams({
+      limit: String(ARCHIVE_PAGE_SIZE),
+      offset: String(offset),
+      sort: nextSort,
+    });
+    if (nextType !== "all") qs.set("type", nextType);
+    if (nextBucket !== "all") qs.set("bucket", nextBucket);
+    if (nextReason !== "all") qs.set("reason", nextReason);
+    if (nextQ.trim()) qs.set("q", nextQ.trim());
+
+    if (opts?.append) setLoadingMore(true);
     try {
-      const qs = new URLSearchParams({ limit: String(batch), offset: String(items.length) });
-      const res = await fetch(`/api/site/evobio/archive?${qs.toString()}`, { headers: { Accept: "application/json" } });
-      if (!res.ok) return;
-      const json = (await res.json()) as ArchivedFeedbackResponse;
-      setItems((prev) => {
-        const seen = new Set(prev.map((x) => x.articleId));
-        return [...prev, ...json.items.filter((x) => !seen.has(x.articleId))];
+      const res = await fetch(`/api/site/evobio/archive?${qs.toString()}`, {
+        headers: { Accept: "application/json" },
       });
-      setCounts(json.counts);
-      setTotal(json.total ?? json.counts.total);
-      setHasMore(Boolean(json.hasMore));
+      if (!res.ok) return;
+      const json = (await res.json()) as UnifiedArchiveResponse;
+      if (opts?.append) {
+        setData((prev) => {
+          const seen = new Set(prev.items.map((x) => x.uid));
+          return { ...json, items: [...prev.items, ...json.items.filter((x) => !seen.has(x.uid))] };
+        });
+      } else {
+        setData(json);
+        setSelectedUids(new Set());
+      }
     } finally {
-      setLoadingMore(false);
+      if (opts?.append) setLoadingMore(false);
     }
+  };
+
+  const applyFilter = (patch: { type?: string; bucket?: "all" | ArchiveBucket; reason?: string; sort?: "recent" | "score" }) => {
+    const t = patch.type ?? typeFilter;
+    const b = patch.bucket ?? bucketFilter;
+    const r = patch.reason ?? reasonFilter;
+    const s = patch.sort ?? sortBy;
+    setTypeFilter(t);
+    setBucketFilter(b);
+    setReasonFilter(r);
+    setSortBy(s);
+    void fetchArchive({ type: t, bucket: b, reason: r, sort: s, offset: 0 });
   };
 
   const visibleItems = useMemo(() => {
     const q = searchQ.trim().toLowerCase();
-    return items.filter((it) => {
-      if (filterLabel !== "all" && it.label !== filterLabel) return false;
-      if (q) {
-        const hay = `${it.title} ${it.journal ?? ""} ${it.sourceName} ${it.note ?? ""}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
+    if (!q) return data.items;
+    return data.items.filter((e) => {
+      const hay = `${e.title} ${e.subtitle ?? ""} ${e.sourceName ?? ""} ${e.summary ?? ""} ${e.note ?? ""} ${e.tags.join(" ")}`.toLowerCase();
+      return hay.includes(q);
     });
-  }, [items, filterLabel, searchQ]);
+  }, [data.items, searchQ]);
 
-  const recalcCounts = (list: readonly ArchivedFeedbackItem[]) => {
-    let neutral = 0;
-    let noise = 0;
-    for (const x of list) {
-      if (x.label === "neutral") neutral++;
-      else noise++;
-    }
-    return { total: neutral + noise, neutral, noise };
+  const primaryTypes = useMemo(
+    () => data.registeredTypes.filter((rt) => rt.core || rt.count > 0 || rt.type === typeFilter),
+    [data.registeredTypes, typeFilter],
+  );
+  const foldedTypes = useMemo(
+    () => data.registeredTypes.filter((rt) => !rt.core && rt.count === 0 && rt.type !== typeFilter),
+    [data.registeredTypes, typeFilter],
+  );
+
+  const toggleSelect = (uid: string) => {
+    setSelectedUids((prev) => {
+      const next = new Set(prev);
+      if (next.has(uid)) next.delete(uid);
+      else next.add(uid);
+      return next;
+    });
   };
 
-  const restoreToFeed = async (item: ArchivedFeedbackItem) => {
-    setBusyId(item.articleId);
+  const restoreOne = async (entry: ArchiveUnifiedEntry) => {
+    setBusyUid(entry.uid);
     setNotice(null);
     try {
-      const res = await fetch(`/api/site/evobio/feedback/${encodeURIComponent(item.articleId)}`, {
-        method: "DELETE",
+      const res = await fetch("/api/site/evobio/archive/restore", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: [{ entityType: entry.entityType, entityId: entry.entityId }] }),
       });
       if (!res.ok) {
         setNotice(`放回失败（HTTP ${res.status}）`);
         return;
       }
-      setItems((prev) => {
-        const next = prev.filter((x) => x.articleId !== item.articleId);
-        setCounts(recalcCounts(next));
-        return next;
-      });
-      clearArchivedFeedbackId(item.articleId);
-      invalidatePageReuse("/archive");
-      setNotice(`已将《${item.title}》放回信息流，精选与全部页面将重新显示。`);
-    } catch {
-      setNotice("网络异常，请稍后重试。");
+      if (entry.entityType === "paper") clearArchivedFeedbackId(entry.entityId);
+      invalidatePageReuse(INVALIDATE_BY_TYPE[entry.entityType] ?? ["/archive"]);
+      await fetchArchive({ offset: 0 });
+      setNotice(`已将《${entry.title.slice(0, 40)}》放回原模块。`);
     } finally {
-      setBusyId(null);
+      setBusyUid(null);
     }
   };
 
-  const updateFeedback = async (
-    item: ArchivedFeedbackItem,
-    nextLabel: FeedbackLabel,
-    nextNote?: string | null,
-  ) => {
-    setBusyId(item.articleId);
+  const restoreBatch = async () => {
+    const targets = data.items.filter((x) => selectedUids.has(x.uid));
+    if (targets.length === 0) return;
+    setBatchBusy(true);
     setNotice(null);
-    const noteToSave = nextNote !== undefined ? nextNote : item.note;
     try {
-      const res = await fetch("/api/site/evobio/feedback", {
+      const res = await fetch("/api/site/evobio/archive/restore", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          articleId: item.articleId,
-          label: nextLabel,
-          note: noteToSave && noteToSave.trim() ? noteToSave.trim() : null,
+          items: targets.map((t) => ({ entityType: t.entityType, entityId: t.entityId })),
         }),
       });
+      const out = (await res.json()) as { restored?: number };
       if (!res.ok) {
-        setNotice(`操作失败（HTTP ${res.status}）`);
+        setNotice(`批量放回失败（HTTP ${res.status}）`);
         return;
       }
-      const cleanNote = noteToSave && noteToSave.trim() ? noteToSave.trim() : null;
-      patchCachedFeedbackLabel(item.articleId, nextLabel, cleanNote);
-      invalidatePageReuse("/archive");
-      if (nextLabel === "must_read" || nextLabel === "useful") {
-        setItems((prev) => {
-          const next = prev.filter((x) => x.articleId !== item.articleId);
-          setCounts(recalcCounts(next));
-          return next;
-        });
-        setNotice(`已改标为「${nextLabel === "must_read" ? "必读" : "有用"}」并移出归档箱，重新回到信息流。`);
-      } else {
-        setItems((prev) => {
-          const next = prev.map((x) =>
-            x.articleId === item.articleId
-              ? { ...x, label: nextLabel, note: noteToSave && noteToSave.trim() ? noteToSave.trim() : null, updatedAt: new Date().toISOString() }
-              : x,
-          );
-          setCounts(recalcCounts(next));
-          return next;
-        });
-        setEditingId(null);
-        setNotice(nextNote !== undefined ? "已保存批注。" : `已切换为「${nextLabel === "noise" ? "噪声" : "一般"}」。`);
+      const touched = new Set<string>(["/archive"]);
+      for (const t of targets) {
+        if (t.entityType === "paper") clearArchivedFeedbackId(t.entityId);
+        for (const p of INVALIDATE_BY_TYPE[t.entityType] ?? []) touched.add(p);
       }
-    } catch {
-      setNotice("网络异常，请稍后重试。");
+      invalidatePageReuse([...touched]);
+      await fetchArchive({ offset: 0 });
+      setNotice(`已批量放回 ${out.restored ?? targets.length} 条记录到各自原模块。`);
     } finally {
-      setBusyId(null);
+      setBatchBusy(false);
     }
   };
 
+  const reclassifyOne = async (entry: ArchiveUnifiedEntry, reason: string) => {
+    setBusyUid(entry.uid);
+    setNotice(null);
+    try {
+      const res = await fetch("/api/site/evobio/archive/reclassify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ entityType: entry.entityType, entityId: entry.entityId, reason }),
+      });
+      if (!res.ok) {
+        setNotice(`改标失败（HTTP ${res.status}）`);
+        return;
+      }
+      if (entry.entityType === "paper" && ["must_read", "useful", "neutral", "noise"].includes(reason)) {
+        patchCachedFeedbackLabel(entry.entityId, reason as "must_read" | "useful" | "neutral" | "noise", entry.note ?? null);
+      }
+      invalidatePageReuse(INVALIDATE_BY_TYPE[entry.entityType] ?? ["/archive"]);
+      await fetchArchive({ offset: 0 });
+      setNotice(
+        reason === "must_read" || reason === "useful"
+          ? `已改标为「${reason === "must_read" ? "必读" : "有用"}」并移出归档箱${reason === "must_read" && entry.entityType === "paper" ? "（已同步加入收藏）" : ""}。`
+          : `已切换为「${ARCHIVE_REASON_LABEL[reason] ?? reason}」。`,
+      );
+    } finally {
+      setBusyUid(null);
+    }
+  };
+
+  const saveEntryNote = async (entry: ArchiveUnifiedEntry, nextNote: string | null): Promise<boolean> => {
+    const res = await fetch("/api/site/evobio/archive/note", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ entityType: entry.entityType, entityId: entry.entityId, note: nextNote }),
+    });
+    if (!res.ok) return false;
+    if (entry.entityType === "paper" || entry.entityType === "bookmark") {
+      patchCachedFeedbackNote(entry.entityId, nextNote);
+    }
+    invalidatePageReuse([...(INVALIDATE_BY_TYPE[entry.entityType] ?? ["/archive"]), "/my-research"]);
+    setData((prev) => ({
+      ...prev,
+      items: prev.items.map((x) => (x.uid === entry.uid ? { ...x, note: nextNote } : x)),
+    }));
+    setNotice(nextNote ? "已保存批注并双向写回原模块。" : "已清空批注。");
+    return true;
+  };
+
+  const purgeOne = async (entry: ArchiveUnifiedEntry) => {
+    if (!window.confirm(`确定要永久删除「${entry.title}」吗？此操作无法撤销。`)) return;
+    setBusyUid(entry.uid);
+    setNotice(null);
+    try {
+      const res = await fetch("/api/site/evobio/archive/purge", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ entityType: entry.entityType, entityId: entry.entityId }),
+      });
+      if (!res.ok) {
+        setNotice(`永久删除失败（HTTP ${res.status}）`);
+        return;
+      }
+      invalidatePageReuse(INVALIDATE_BY_TYPE[entry.entityType] ?? ["/archive"]);
+      await fetchArchive({ offset: 0 });
+      setNotice(`已永久删除「${entry.title.slice(0, 40)}」。`);
+    } finally {
+      setBusyUid(null);
+    }
+  };
+
+  const openClipSnapshot = async (entry: ArchiveUnifiedEntry) => {
+    setClipModal({ entry, contentMd: null, loading: true });
+    try {
+      const res = await fetch(`/api/site/evobio/clips/${encodeURIComponent(entry.entityId)}`);
+      if (!res.ok) {
+        setClipModal({ entry, contentMd: entry.summary ?? "未找到剪藏正文。", loading: false });
+        return;
+      }
+      const json = (await res.json()) as { item?: ClipItem };
+      setClipModal({ entry, contentMd: json.item?.contentMd || entry.summary || "该剪藏暂无正文快照。", loading: false });
+    } catch {
+      setClipModal({ entry, contentMd: "网络异常，暂无法读取正文快照。", loading: false });
+    }
+  };
+
+  const exportProjectMd = async (entry: ArchiveUnifiedEntry) => {
+    const res = await fetch(`/api/site/evobio/workspace/projects/${encodeURIComponent(entry.entityId)}/export`);
+    if (!res.ok) {
+      setNotice("导出项目大纲失败。");
+      return;
+    }
+    const out = (await res.json()) as { filename: string; markdown: string };
+    downloadMarkdown(out.filename, out.markdown);
+    setNotice(`已导出 ${out.filename}。`);
+  };
+
+  const exportArchiveList = async () => {
+    const qs = new URLSearchParams();
+    if (typeFilter !== "all") qs.set("type", typeFilter);
+    if (bucketFilter !== "all") qs.set("bucket", bucketFilter);
+    if (reasonFilter !== "all") qs.set("reason", reasonFilter);
+    if (searchQ.trim()) qs.set("q", searchQ.trim());
+    const res = await fetch(`/api/site/evobio/archive/export?${qs.toString()}`);
+    if (!res.ok) {
+      setNotice("导出归档清单失败。");
+      return;
+    }
+    const out = (await res.json()) as { filename: string; markdown: string; count: number };
+    downloadMarkdown(out.filename, out.markdown);
+    setNotice(`已导出 ${out.count} 条归档清单到 ${out.filename}。`);
+  };
+
+  const reasonOptions = useMemo(() => {
+    const set = new Set<string>(["neutral", "noise", "completed", "done", "published", "paused", "hidden", "ignored"]);
+    for (const it of data.items) if (it.reason) set.add(it.reason);
+    return [...set];
+  }, [data.items]);
+
   return (
-    <div className="space-y-5 pb-12">
-      <PhoneBar back={{ to: "/more", label: L("我的", "Me") }} title="归档箱" />
+    <div className="space-y-4 pb-12">
+      <PhoneBar back={{ to: "/more", label: L("我的", "Me") }} title="归档中心" />
       <header className="pt-2">
-        <h1 data-page-title="" className="text-ui-heading-lg font-semibold text-ink">
-          归档箱（一般 / 噪声）
-        </h1>
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h1 data-page-title="" className="text-ui-heading-lg font-semibold text-ink">
+            统一归档中心
+          </h1>
+          <div className="flex flex-wrap items-center gap-2 text-ui-caption">
+            <button
+              type="button"
+              onClick={() => void exportArchiveList()}
+              className="rounded-lg border border-line bg-surface px-3 py-1.5 font-medium text-ink-2 hover:border-accent hover:text-accent"
+            >
+              导出当前清单 (.md)
+            </button>
+            <Link to="/calibration" className="rounded-lg border border-line bg-surface px-3 py-1.5 font-medium text-accent hover:border-accent">
+              校准与反馈 →
+            </Link>
+          </div>
+        </div>
         <p className="mt-1.5 text-ui-label text-ink-3">
-          被判定为「一般」或「噪声」的文献会自动收纳于此，不再出现在「精选」和「全部」中。可在此补充批注、切换标签，或一键放回信息流以防误点。
+          统一汇聚全站降噪分流（一般/噪声）、完成封存（剪藏/论文/基金/收藏）与暂存搁置（隐藏 PI/忽略软件与数据），并预留适配器接口承接未来新类别。
         </p>
       </header>
 
-      <div className="flex flex-wrap items-center gap-2 text-ui-caption">
-        {([
-          ["all", `全部归档 (${counts.total})`],
-          ["neutral", `一般 (${counts.neutral})`],
-          ["noise", `噪声 (${counts.noise})`],
-        ] as const).map(([key, label]) => (
+      {/* Top 4 Bucket Summary Cards */}
+      <section className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+        <button
+          type="button"
+          onClick={() => applyFilter({ bucket: "all", reason: "all" })}
+          className={`rounded-xl border px-3.5 py-2.5 text-left transition-colors ${bucketFilter === "all" ? "border-ink bg-ink/[0.04]" : "border-line bg-surface hover:border-line-strong"}`}
+        >
+          <div className="text-[11px] text-ink-4">全部归档</div>
+          <div className="num mt-0.5 text-ui-heading-sm font-semibold text-ink">{data.counts.total}</div>
+          <div className="text-[11px] text-ink-4">共 {data.registeredTypes.length} 个已注册类别</div>
+        </button>
+        {(["filtered", "completed", "shelved"] as const).map((b) => {
+          const meta = ARCHIVE_BUCKET_META[b];
+          const active = bucketFilter === b;
+          return (
+            <button
+              key={b}
+              type="button"
+              onClick={() => applyFilter({ bucket: active ? "all" : b, reason: "all" })}
+              className={`rounded-xl border px-3.5 py-2.5 text-left transition-colors ${active ? "border-accent ring-1 ring-accent/30 " + meta.cardAccent : meta.cardAccent + " hover:border-accent"}`}
+            >
+              <div className="text-[11px] font-medium text-ink-2">{meta.label}</div>
+              <div className="num mt-0.5 text-ui-heading-sm font-semibold text-ink">{data.counts.byBucket[b] ?? 0}</div>
+              <div className="truncate text-[11px] text-ink-4">{meta.desc}</div>
+            </button>
+          );
+        })}
+      </section>
+
+      {/* 30-day Noise Insight Bar -> Calibration Linkage */}
+      {data.noiseInsights.length > 0 && (
+        <section className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-400/35 bg-amber-500/[0.05] px-3.5 py-2 text-ui-caption">
+          <span className="font-semibold text-amber-800 dark:text-amber-300">近 30 天高频降噪来源：</span>
+          {data.noiseInsights.map((ins) => (
+            <button
+              key={ins.sourceName}
+              type="button"
+              onClick={() => {
+                setSearchQ(ins.sourceName);
+                void fetchArchive({ q: ins.sourceName, bucket: "filtered", offset: 0 });
+                setBucketFilter("filtered");
+              }}
+              className="num rounded-full border border-amber-400/40 bg-surface px-2.5 py-0.5 text-ink-2 hover:border-accent hover:text-accent"
+            >
+              {ins.sourceName} ({ins.count}{ins.noiseCount > 0 ? ` · 噪声 ${ins.noiseCount}` : ""})
+            </button>
+          ))}
+          <Link to="/calibration" className="ml-auto font-medium text-accent hover:underline">
+            去校准页降权 →
+          </Link>
+        </section>
+      )}
+
+      {/* Dynamic Registered Type Tabs */}
+      <div className="flex flex-wrap items-center gap-1.5 text-ui-caption">
+        <button
+          type="button"
+          onClick={() => applyFilter({ type: "all" })}
+          className={`rounded-full px-3 py-1.5 font-medium transition-colors ${
+            typeFilter === "all" ? "bg-ink text-bg" : "border border-line bg-surface text-ink-2 hover:text-ink"
+          }`}
+        >
+          全部类别 <span className="num opacity-70">{data.counts.total}</span>
+        </button>
+        {primaryTypes.map((rt) => (
           <button
-            key={key}
+            key={rt.type}
             type="button"
-            onClick={() => setFilterLabel(key)}
+            onClick={() => applyFilter({ type: rt.type })}
             className={`rounded-full px-3 py-1.5 font-medium transition-colors ${
-              filterLabel === key ? "bg-ink text-bg" : "border border-line bg-surface text-ink-2 hover:text-ink"
+              typeFilter === rt.type ? "bg-ink text-bg" : "border border-line bg-surface text-ink-2 hover:text-ink"
             }`}
           >
-            {label}
+            {rt.label} <span className="num opacity-70">{rt.count}</span>
           </button>
         ))}
+        {foldedTypes.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setShowMoreTypes((v) => !v)}
+            className="rounded-full border border-dashed border-line-strong bg-surface px-2.5 py-1.5 text-ink-3 hover:border-accent hover:text-accent"
+          >
+            更多类别 ({foldedTypes.length}) {showMoreTypes ? "▴" : "▾"}
+          </button>
+        )}
+      </div>
+      {showMoreTypes && foldedTypes.length > 0 && (
+        <div className="flex flex-wrap gap-1.5 text-ui-caption">
+          {foldedTypes.map((rt) => (
+            <button
+              key={rt.type}
+              type="button"
+              onClick={() => applyFilter({ type: rt.type })}
+              className="chip hover:border-accent hover:text-accent"
+            >
+              {rt.label} <span className="num opacity-60">{rt.count}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Search / Filter / Sort / Batch Actions Toolbar */}
+      <div className="flex flex-wrap items-center gap-2 text-ui-caption">
         <input
           type="search"
           value={searchQ}
           onChange={(e) => setSearchQ(e.target.value)}
-          placeholder="搜索标题、期刊或批注..."
+          onKeyDown={(e) => {
+            if (e.key === "Enter") void fetchArchive({ q: searchQ, offset: 0 });
+          }}
+          placeholder="搜索标题、来源、标签或批注..."
           className="min-w-[200px] flex-1 rounded-full border border-line bg-surface px-3 py-1.5 text-ink placeholder:text-ink-4 focus:border-accent focus:outline-none"
         />
+        <select
+          value={reasonFilter}
+          onChange={(e) => applyFilter({ reason: e.target.value })}
+          aria-label="归档原因"
+          className="rounded-full border border-line bg-surface px-3 py-1.5 text-ink-2"
+        >
+          <option value="all">全部原因</option>
+          {reasonOptions.map((r) => (
+            <option key={r} value={r}>{ARCHIVE_REASON_LABEL[r] ?? r}</option>
+          ))}
+        </select>
+        <select
+          value={sortBy}
+          onChange={(e) => applyFilter({ sort: e.target.value as "recent" | "score" })}
+          aria-label="排序方式"
+          className="rounded-full border border-line bg-surface px-3 py-1.5 text-ink-2"
+        >
+          <option value="recent">按最新归档</option>
+          <option value="score">按科学/相关分</option>
+        </select>
+        {visibleItems.length > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              if (selectedUids.size === visibleItems.length) setSelectedUids(new Set());
+              else setSelectedUids(new Set(visibleItems.map((x) => x.uid)));
+            }}
+            className="rounded-full border border-line bg-surface px-3 py-1.5 text-ink-2 hover:border-accent hover:text-accent"
+          >
+            {selectedUids.size === visibleItems.length && visibleItems.length > 0 ? "取消全选" : "全选本页"}
+          </button>
+        )}
       </div>
+
+      {selectedUids.size > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-tile border border-accent/35 bg-accent/10 px-3.5 py-2 text-ui-caption">
+          <span className="font-medium text-accent">已选中 {selectedUids.size} 条归档记录</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={batchBusy}
+              onClick={() => void restoreBatch()}
+              className="rounded-md bg-accent px-3 py-1 font-medium text-white hover:opacity-90 disabled:opacity-50"
+            >
+              {batchBusy ? "放回中..." : `批量放回原模块 (${selectedUids.size})`}
+            </button>
+            <button type="button" onClick={() => setSelectedUids(new Set())} className="text-ink-3 hover:text-ink">
+              清除选择
+            </button>
+          </div>
+        </div>
+      )}
 
       {notice && (
         <div role="status" className="flex items-center justify-between gap-2 rounded-tile border border-accent/30 bg-accent-soft px-3.5 py-2 text-ui-caption-lg text-accent-ink dark:text-accent">
           <span>{notice}</span>
-          <button type="button" onClick={() => setNotice(null)} className="text-ink-3 hover:text-ink" aria-label="关闭">
-            ×
-          </button>
+          <button type="button" onClick={() => setNotice(null)} className="text-ink-3 hover:text-ink" aria-label="关闭">×</button>
         </div>
       )}
 
       {visibleItems.length === 0 ? (
         <div className="rounded-card border border-dashed border-line-strong px-6 py-12 text-center text-ui-label text-ink-3">
-          {items.length === 0
-            ? "归档箱为空。在精选或全部列表中点「一般」或「噪声」的文献会自动进入这里。"
-            : "当前筛选条件下没有匹配的归档文献。"}
+          {data.counts.total === 0
+            ? "归档中心为空。在文献、热点、剪藏、研究工作台、收藏、大佬 PI、软件或数据资源中点击归档或标记「一般/噪声」，会自动汇聚于此。"
+            : "当前筛选条件下没有匹配的归档记录。"}
         </div>
       ) : (
-        <ul className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-          {visibleItems.map((item) => {
-            const badge = ARCHIVE_BADGE[item.label];
-            const isEditing = editingId === item.articleId;
-            const busy = busyId === item.articleId;
+        <ul className="grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3">
+          {visibleItems.map((entry) => {
+            const typeStyle = getArchiveTypeStyle(entry.entityType);
+            const bucketMeta = ARCHIVE_BUCKET_META[entry.bucket];
+            const isSelected = selectedUids.has(entry.uid);
+            const busy = busyUid === entry.uid;
+            const hasAct = (a: string) => entry.actions.includes(a as ArchiveUnifiedEntry["actions"][number]);
+            const projectItemKey =
+              entry.entityType === "hot"
+                ? `hot-item:${entry.entityId}`
+                : entry.entityType === "clip"
+                  ? `clip:${entry.entityId}`
+                  : entry.entityType === "software"
+                    ? `software:${entry.entityId}`
+                    : entry.entityType === "dataset"
+                      ? `dataset:${entry.entityId}`
+                      : entry.entityId;
             return (
-              <li key={item.articleId} className="card flex h-full min-w-0 flex-col space-y-2 p-3.5">
-                <div className="flex flex-wrap items-center gap-2 text-ui-caption text-ink-4">
-                  <span className={`rounded-full px-2 py-0.5 font-medium ${badge.cls}`}>{badge.label}</span>
-                  <span className="font-medium text-ink-3">{item.journal || item.sourceName}</span>
-                  {item.publishedAt && <span className="num">· {item.publishedAt.slice(0, 10)}</span>}
-                  {item.scientificScore !== null && <span className="num">· 科学分 {item.scientificScore}</span>}
-                  {item.relevanceScore !== null && <span className="num">· 相关 {item.relevanceScore}</span>}
-                  <span className="num ml-auto">归档于 {item.updatedAt.slice(0, 16).replace("T", " ")}</span>
+              <li
+                key={entry.uid}
+                className={`card flex h-full min-w-0 flex-col space-y-2 border-l-[3px] p-3.5 transition-colors ${typeStyle.stripe} ${isSelected ? "ring-1 ring-accent bg-accent/[0.03]" : ""}`}
+              >
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-4">
+                  <input
+                    type="checkbox"
+                    checked={isSelected}
+                    onChange={() => toggleSelect(entry.uid)}
+                    aria-label={`选择 ${entry.title}`}
+                    className="accent-accent"
+                  />
+                  <span className={`rounded-full px-2 py-0 font-medium ${typeStyle.badge}`}>
+                    {typeStyle.label}
+                  </span>
+                  <span className={`rounded-full border px-1.5 py-0 ${bucketMeta.badgeCls}`}>
+                    {ARCHIVE_REASON_LABEL[entry.reason] ?? entry.reason}
+                  </span>
+                  {entry.sourceName && <span className="truncate max-w-[140px] text-ink-3">{entry.sourceName}</span>}
+                  <span className="num ml-auto">{entry.archivedAt.slice(0, 10)}</span>
                 </div>
 
-                <h2 className="line-clamp-2 text-ui-body font-semibold leading-snug text-ink">
-                  <Link to={`/items/${item.articleId}`} className="hover:text-accent">
-                    {item.title}
-                  </Link>
+                <h2 className="line-clamp-2 text-ui-body-sm font-semibold leading-snug text-ink">
+                  {entry.url?.startsWith("/") ? (
+                    <Link to={entry.url} className="hover:text-accent">{entry.title}</Link>
+                  ) : entry.url && /^https?:\/\//.test(entry.url) ? (
+                    <a href={entry.url} target="_blank" rel="noopener noreferrer" className="hover:text-accent">{entry.title}</a>
+                  ) : (
+                    entry.title
+                  )}
                 </h2>
 
-                {item.summary && (
-                  <p className="line-clamp-2 text-ui-body-sm leading-relaxed text-ink-3">{item.summary}</p>
+                {entry.subtitle && (
+                  <p className="line-clamp-1 text-[11px] text-ink-4">{entry.subtitle}</p>
                 )}
 
-                {item.note && !isEditing && (
-                  <p className="rounded-lg bg-bg-sunk px-3 py-1.5 text-ui-caption-lg text-ink-2">
-                    批注：{item.note}
+                {entry.summary && (
+                  <p className="line-clamp-2 text-ui-caption leading-relaxed text-ink-3">{entry.summary}</p>
+                )}
+
+                {(entry.scientificScore != null || entry.relevanceScore != null) && (
+                  <div className="num text-[11px] text-ink-3">
+                    {entry.scientificScore != null && <>科学分 <strong className="text-ink">{entry.scientificScore}</strong></>}
+                    {entry.scientificScore != null && entry.relevanceScore != null && " · "}
+                    {entry.relevanceScore != null && <>相关 <strong className="text-accent">{entry.relevanceScore}</strong></>}
+                  </div>
+                )}
+
+                {entry.note && (
+                  <p className="line-clamp-2 rounded-lg bg-bg-sunk/70 px-2.5 py-1.5 text-ui-caption text-ink-2">
+                    批注：{entry.note}
                   </p>
                 )}
 
-                <div className="mt-auto flex flex-wrap items-center gap-1.5 border-t border-line-soft pt-2.5 text-ui-caption">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void restoreToFeed(item)}
-                    className="rounded-md bg-accent px-2.5 py-1 font-medium text-white hover:opacity-90 disabled:opacity-50"
-                  >
-                    放回信息流
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void updateFeedback(item, "must_read")}
-                    className="rounded-md border border-rose-400/40 bg-rose-500/10 px-2.5 py-1 font-medium text-rose-700 hover:bg-rose-500/20 disabled:opacity-50 dark:text-rose-300"
-                  >
-                    改为必读
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void updateFeedback(item, "useful")}
-                    className="rounded-md border border-emerald-400/40 bg-emerald-500/10 px-2.5 py-1 font-medium text-emerald-700 hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-300"
-                  >
-                    改为有用
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void updateFeedback(item, item.label === "noise" ? "neutral" : "noise")}
-                    className="rounded-md border border-line bg-bg px-2.5 py-1 text-ink-2 hover:border-accent hover:text-accent disabled:opacity-50"
-                  >
-                    切为{item.label === "noise" ? "一般" : "噪声"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (isEditing) {
-                        setEditingId(null);
-                      } else {
-                        setEditingId(item.articleId);
-                        setDraftNote(item.note ?? "");
-                      }
-                    }}
-                    className="ml-auto text-ink-3 hover:text-accent"
-                  >
-                    {isEditing ? "收起批注" : "编辑批注"}
-                  </button>
-                </div>
-
-                {isEditing && (
-                  <div className="space-y-2 rounded-lg border border-line bg-bg p-3 text-ui-caption">
-                    <textarea
-                      rows={2}
-                      value={draftNote}
-                      onChange={(e) => setDraftNote(e.target.value)}
-                      placeholder="记录为什么判定为一般/噪声，方便后续校准阈值..."
-                      className="w-full rounded-md border border-line bg-surface px-2.5 py-1.5 text-ink focus:border-accent focus:outline-none"
-                    />
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void updateFeedback(item, item.label, draftNote)}
-                        className="rounded-md bg-ink px-3 py-1 font-medium text-bg hover:opacity-90 disabled:opacity-50"
-                      >
-                        保存批注
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setEditingId(null)}
-                        className="rounded-md border border-line px-3 py-1 text-ink-2 hover:text-ink"
-                      >
-                        取消
-                      </button>
-                    </div>
+                {entry.tags.length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {entry.tags.slice(0, 4).map((t) => <span key={t} className="chip text-[10px]">#{t}</span>)}
                   </div>
                 )}
+
+                <div className="mt-auto flex flex-wrap items-center gap-1.5 border-t border-line-soft pt-2.5 text-[11px]">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void restoreOne(entry)}
+                    className="rounded-md bg-accent px-2 py-0.5 font-medium text-white hover:opacity-90 disabled:opacity-50"
+                  >
+                    放回
+                  </button>
+                  {hasAct("promote_must_read") && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void reclassifyOne(entry, "must_read")}
+                      className="rounded-md border border-rose-400/40 bg-rose-500/10 px-2 py-0.5 font-medium text-rose-700 hover:bg-rose-500/20 dark:text-rose-300"
+                    >
+                      必读
+                    </button>
+                  )}
+                  {hasAct("promote_useful") && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void reclassifyOne(entry, "useful")}
+                      className="rounded-md border border-emerald-400/40 bg-emerald-500/10 px-2 py-0.5 font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                    >
+                      有用
+                    </button>
+                  )}
+                  {hasAct("toggle_noise") && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void reclassifyOne(entry, entry.reason === "noise" ? "neutral" : "noise")}
+                      className="rounded-md border border-line bg-bg px-2 py-0.5 text-ink-2 hover:border-accent hover:text-accent"
+                    >
+                      切{entry.reason === "noise" ? "一般" : "噪声"}
+                    </button>
+                  )}
+                  {hasAct("preview") && (
+                    <button
+                      type="button"
+                      onClick={() => setPreviewEntry(entry)}
+                      className="rounded px-1.5 py-0.5 font-medium text-accent hover:bg-accent/10"
+                    >
+                      预览
+                    </button>
+                  )}
+                  {hasAct("view_clip") && (
+                    <button
+                      type="button"
+                      onClick={() => void openClipSnapshot(entry)}
+                      className="rounded px-1.5 py-0.5 font-medium text-accent hover:bg-accent/10"
+                    >
+                      看快照
+                    </button>
+                  )}
+                  {hasAct("export_md") && (
+                    <button
+                      type="button"
+                      onClick={() => void exportProjectMd(entry)}
+                      className="rounded px-1.5 py-0.5 text-ink-2 hover:text-accent"
+                    >
+                      导出.md
+                    </button>
+                  )}
+                  {hasAct("edit_note") && (
+                    <QuickNotePopover
+                      note={entry.note ?? null}
+                      triggerLabel={entry.note ? "✎ 改批注" : "✎ 批注"}
+                      onSave={(nextNote) => saveEntryNote(entry, nextNote)}
+                    />
+                  )}
+                  {hasAct("attach_project") && (
+                    <ProjectAttachButton
+                      itemKey={projectItemKey}
+                      itemKind={entry.entityType === "bookmark" ? "paper" : entry.entityType}
+                      title={entry.title}
+                      url={entry.url ?? "/archive"}
+                      sourceName={entry.sourceName ?? entry.entityType}
+                    />
+                  )}
+                  {hasAct("purge") && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void purgeOne(entry)}
+                      className="ml-auto text-ink-4 hover:text-hot disabled:opacity-50"
+                    >
+                      彻底删除
+                    </button>
+                  )}
+                </div>
               </li>
             );
           })}
         </ul>
       )}
+
       <LoadMoreBar
-        loaded={items.length}
-        total={Math.max(total, counts.total)}
-        hasMore={hasMore}
+        loaded={data.items.length}
+        total={Math.max(data.total, data.items.length)}
+        hasMore={data.hasMore}
         loading={loadingMore}
         stepLabel={`加载更多 (+${ARCHIVE_PAGE_SIZE})`}
-        onLoadMore={() => void loadMoreArchive(ARCHIVE_PAGE_SIZE)}
-        onLoadAll={() => void loadMoreArchive(200)}
+        onLoadMore={() => void fetchArchive({ offset: data.items.length, append: true })}
+        onLoadAll={() => void fetchArchive({ offset: data.items.length, append: true })}
       />
+
+      {/* QuickPeekDrawer for archived papers & bookmarks */}
+      <QuickPeekDrawer
+        item={previewEntry ? toPreviewSummary(previewEntry) : null}
+        onClose={() => setPreviewEntry(null)}
+        hasPrev={false}
+        hasNext={false}
+        onPrev={() => {}}
+        onNext={() => {}}
+      />
+
+      {/* Clip Markdown Snapshot Reader Modal */}
+      {clipModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={() => setClipModal(null)}
+        >
+          <div
+            className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-line-soft px-5 py-3.5">
+              <div className="min-w-0">
+                <h3 className="line-clamp-2 text-ui-heading-sm font-semibold text-ink">{clipModal.entry.title}</h3>
+                <div className="mt-0.5 text-ui-caption text-ink-4">{clipModal.entry.sourceName}</div>
+              </div>
+              <div className="flex shrink-0 items-center gap-2 text-ui-caption">
+                {clipModal.contentMd && (
+                  <button
+                    type="button"
+                    onClick={() => void copyText(clipModal.contentMd!).then((ok) => setNotice(ok ? "已复制剪藏 Markdown。" : "复制失败。"))}
+                    className="rounded border border-line px-2 py-1 text-ink-2 hover:border-accent"
+                  >
+                    复制 MD
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setClipModal(null)}
+                  className="rounded border border-line px-2.5 py-1 text-ink-2 hover:text-ink"
+                >
+                  关闭
+                </button>
+              </div>
+            </div>
+            <div className="overflow-y-auto px-5 py-4">
+              {clipModal.loading ? (
+                <p className="text-ui-label text-ink-4">正在读取剪藏正文快照…</p>
+              ) : (
+                <MarkdownPreview content={clipModal.contentMd ?? ""} variant="article" />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

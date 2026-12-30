@@ -13,7 +13,7 @@ import { Link } from "../../lib/link";
 import { DayHeader } from "./Timeline";
 import { CompactFeedRow, FeedItem } from "./FeedItem";
 import { QuickPeekDrawer } from "./QuickPeekDrawer";
-import { matchesScholarlyFilter, ScholarlyFeedToolbar, useFeedViewMode, type ScholarlyQuickFilter } from "./ScholarlyFeedToolbar";
+import { feedGridClass, matchesScholarlyFilter, ScholarlyFeedToolbar, useFeedViewMode, type ScholarlyQuickFilter } from "./ScholarlyFeedToolbar";
 import { useT } from "../../lib/i18n";
 
 export function DayList({ items, rows, todayCount = null, headerAside, tagTopics, currentTopicSlug, fields, collapsible = false }: {
@@ -182,29 +182,6 @@ export function DayList({ items, rows, todayCount = null, headerAside, tagTopics
         </div>
       )}
       {items.length > 0 && (
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2 text-ui-caption text-ink-3">
-            <ToggleChip on={unreadOnly} onToggle={() => setUnreadOnly(!unreadOnly)}>
-              自动隐藏已读
-            </ToggleChip>
-            <ToggleChip on={hideAnnotated} onToggle={() => setHideAnnotated(!hideAnnotated)}>
-              隐藏已标注
-            </ToggleChip>
-            {((unreadOnly && hiddenReadCount > 0) || (hideAnnotated && hiddenAnnotatedCount > 0)) && (
-              <span className="num text-ink-4">
-                已隐藏本页
-                {unreadOnly && hiddenReadCount > 0 ? ` ${hiddenReadCount} 篇已读` : ""}
-                {unreadOnly && hiddenReadCount > 0 && hideAnnotated && hiddenAnnotatedCount > 0 ? " /" : ""}
-                {hideAnnotated && hiddenAnnotatedCount > 0 ? ` ${hiddenAnnotatedCount} 篇已标注` : ""}
-              </span>
-            )}
-          </div>
-          <Link to="/archive" className="text-ui-caption text-ink-3 hover:text-accent">
-            归档箱（一般/噪声）→
-          </Link>
-        </div>
-      )}
-      {items.length > 0 && (
         <ScholarlyFeedToolbar
           filter={quickFilter}
           onFilterChange={setQuickFilter}
@@ -212,6 +189,26 @@ export function DayList({ items, rows, todayCount = null, headerAside, tagTopics
           onViewModeChange={setViewMode}
           counts={quickCounts}
           showUnreadChip={false}
+          extraControls={
+            <div className="inline-flex flex-wrap items-center gap-1.5 text-ui-caption text-ink-3">
+              <ToggleChip on={unreadOnly} onToggle={() => setUnreadOnly(!unreadOnly)}>
+                自动隐藏已读
+              </ToggleChip>
+              <ToggleChip on={hideAnnotated} onToggle={() => setHideAnnotated(!hideAnnotated)}>
+                隐藏已标注
+              </ToggleChip>
+              {((unreadOnly && hiddenReadCount > 0) || (hideAnnotated && hiddenAnnotatedCount > 0)) && (
+                <span className="num text-ink-4">
+                  已藏
+                  {unreadOnly && hiddenReadCount > 0 ? ` ${hiddenReadCount}已读` : ""}
+                  {hideAnnotated && hiddenAnnotatedCount > 0 ? ` ${hiddenAnnotatedCount}已标` : ""}
+                </span>
+              )}
+              <Link to="/archive" className="px-1 text-ink-3 hover:text-accent">
+                归档箱 →
+              </Link>
+            </div>
+          }
         />
       )}
       {days.length === 0 && items.length > 0 && (
@@ -292,10 +289,10 @@ export function DayList({ items, rows, todayCount = null, headerAside, tagTopics
                   ))}
                 </div>
               ) : (
-                <ol className="grid grid-cols-1 gap-2.5 lg:gap-3 lg:pt-1 xl:grid-cols-2">
+                <ol className={feedGridClass(viewMode)}>
                   {list.map(({ it, row, at }) => (
                     <li key={it.id} data-card-key={it.id} className="min-w-0 border-b border-line-soft py-3 last:border-b-0 lg:border-b-0 lg:py-0">
-                      <FeedItem item={it} group={row?.group} developments={row?.developments} read={readSet.has(it.id)} onOpen={markRead} onPreview={openPreview} onArchived={handleArchived} active={focusedId === it.id} showTags tagTopics={tagTopics} currentTopicSlug={currentTopicSlug} fields={fields} at={at} />
+                      <FeedItem item={it} group={row?.group} developments={row?.developments} read={readSet.has(it.id)} onOpen={markRead} onPreview={openPreview} onArchived={handleArchived} active={focusedId === it.id} showTags tagTopics={tagTopics} currentTopicSlug={currentTopicSlug} fields={fields} at={at} dense={viewMode === "card3"} />
                     </li>
                   ))}
                 </ol>

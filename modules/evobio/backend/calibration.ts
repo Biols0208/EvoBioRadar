@@ -9,7 +9,7 @@ import {
   formatSelectBenchGoldJsonl,
   labelToGoldDecision,
 } from "./calibration-math.ts";
-import { upsertBookmark } from "./bookmarks.ts";
+import { syncExistingBookmarkNote, upsertBookmark } from "./bookmarks.ts";
 import { normalizeBookmarkInput } from "./bookmarks-math.ts";
 import { classifyBookmarkContentKind, classifyHotContentKind } from "./content-kind.ts";
 import type {
@@ -109,10 +109,11 @@ export async function upsertReadingFeedback(input: {
   if (!art) return null;
 
   const goldDecision = labelToGoldDecision(input.label);
-  const note = input.note && input.note.trim() ? input.note.trim().slice(0, 600) : null;
+  const hasNote = input.note !== undefined;
+  const note = hasNote ? (input.note && input.note.trim() ? input.note.trim().slice(0, 600) : null) : null;
   const matchedTopics = art.matched_topics ?? [];
 
-  const [saved] = await sql<{ updated_at: Date }[]>`
+  const [saved] = await sql<{ note: string | null; updated_at: Date }[]>`
     INSERT INTO evobio_reading_feedback (
       article_id, label, gold_decision, note, matched_topics,
       scientific_score, relevance_score, source_id, category, created_at, updated_at
@@ -124,17 +125,19 @@ export async function upsertReadingFeedback(input: {
     ON CONFLICT (article_id) DO UPDATE SET
       label = EXCLUDED.label,
       gold_decision = EXCLUDED.gold_decision,
-      note = EXCLUDED.note,
+      note = CASE WHEN ${hasNote} THEN EXCLUDED.note ELSE evobio_reading_feedback.note END,
       matched_topics = EXCLUDED.matched_topics,
       scientific_score = COALESCE(EXCLUDED.scientific_score, evobio_reading_feedback.scientific_score),
       relevance_score = COALESCE(EXCLUDED.relevance_score, evobio_reading_feedback.relevance_score),
       updated_at = now()
-    RETURNING updated_at`;
+    RETURNING note, updated_at`;
 
+  const savedNote = saved?.note ?? null;
   dispatchLocalCacheInvalidation("lists");
   await notifyPublicCache("lists");
 
-  // Auto-star papers marked must_read (必读) into local bookmarks DB + JSON snapshot.
+  // Auto-star papers marked must_read (必读) into local bookmarks DB + JSON snapshot,
+  // or keep existing bookmark note in sync when feedback note is explicitly changed.
   if (input.label === "must_read") {
     const bm = normalizeBookmarkInput({
       id: art.article_id,
@@ -145,20 +148,95 @@ export async function upsertReadingFeedback(input: {
       score: art.scientific_score,
       aiSelected: false,
       tags: ["必读"],
-      note,
+      note: savedNote,
     });
     if (bm) {
       await upsertBookmark(bm).catch(() => {});
     }
+    if (hasNote) {
+      await syncExistingBookmarkNote(art.article_id, savedNote).catch(() => {});
+    }
+  } else if (hasNote) {
+    await syncExistingBookmarkNote(art.article_id, savedNote).catch(() => {});
   }
 
   return {
     articleId: art.article_id,
     label: input.label,
     goldDecision,
-    note,
+    note: savedNote,
     updatedAt: saved?.updated_at.toISOString() ?? new Date().toISOString(),
   };
+}
+
+/**
+ * Save or clear an article's quick annotation without inventing a feedback label
+ * (preserves SelectBench calibration purity). Updates feedback + bookmark if present;
+ * creates a lightweight bookmark with tag "批注" only if neither exists and note is non-empty.
+ */
+export async function saveArticleQuickNote(
+  articleId: string,
+  rawNote: string | null,
+): Promise<{ ok: true; articleId: string; note: string | null; synced: "updated" | "bookmarked" | "noop" }> {
+  const cleanId = articleId.trim();
+  const note = rawNote && rawNote.trim() ? rawNote.trim().slice(0, 600) : null;
+
+  const [fbUpdated, bmUpdated] = await Promise.all([
+    sql<{ article_id: string }[]>`
+      UPDATE evobio_reading_feedback
+      SET note = ${note}, updated_at = now()
+      WHERE article_id = ${cleanId}
+      RETURNING article_id`,
+    syncExistingBookmarkNote(cleanId, note).catch(() => false),
+  ]);
+
+  let synced: "updated" | "bookmarked" | "noop" = "noop";
+  if (fbUpdated.length > 0 || bmUpdated) {
+    synced = "updated";
+  } else if (note !== null) {
+    const [art] = await sql<{
+      article_id: string;
+      title: string;
+      summary: string | null;
+      source_name: string;
+      published_at: Date | null;
+      scientific_score: number | null;
+    }[]>`
+      SELECT
+        a.id AS article_id,
+        coalesce(p.title, a.title) AS title,
+        coalesce(p.summary, '') AS summary,
+        coalesce(s.name, '') AS source_name,
+        coalesce(p.timeline_at, a.published_at) AS published_at,
+        r.scientific_score
+      FROM articles a
+      LEFT JOIN publications p ON p.article_id = a.id
+      LEFT JOIN sources s ON s.id = coalesce(p.source_id, a.source_id)
+      LEFT JOIN evobio_research_relevance r ON r.article_id = a.id
+      WHERE a.id = ${cleanId}
+      LIMIT 1`;
+    if (art) {
+      const bm = normalizeBookmarkInput({
+        id: art.article_id,
+        title: art.title,
+        summary: art.summary || null,
+        sourceName: art.source_name,
+        publishedAt: art.published_at ? art.published_at.toISOString() : null,
+        score: art.scientific_score,
+        aiSelected: false,
+        tags: ["批注"],
+        note,
+        readingStatus: "annotated",
+      });
+      if (bm) {
+        await upsertBookmark(bm).catch(() => {});
+        synced = "bookmarked";
+      }
+    }
+  }
+
+  dispatchLocalCacheInvalidation("lists");
+  return { ok: true, articleId: cleanId, note, synced };
 }
 
 export async function deleteReadingFeedback(articleId: string): Promise<boolean> {

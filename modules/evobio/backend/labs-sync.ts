@@ -14,6 +14,7 @@ import {
   buildLabTrajectory,
   computeLabMetricsFromWorks,
   loadFocalLabsConfig,
+  mergePreservedTitleZh,
   parseEuropePmcLabWork,
   parseOpenAlexAuthorCandidate,
   parseOpenAlexLabWork,
@@ -90,15 +91,15 @@ export async function seedFocalLabs(): Promise<number> {
         ${lab.focusAreas}, ${lab.relevanceToMe}, ${lab.keyTools}, now()
       )
       ON CONFLICT (slug) DO UPDATE SET
-        pi_name = EXCLUDED.pi_name,
-        lab_name = EXCLUDED.lab_name,
-        institution = EXCLUDED.institution,
-        country = COALESCE(EXCLUDED.country, evobio_focal_labs.country),
-        domain = EXCLUDED.domain,
+        pi_name = COALESCE(NULLIF(evobio_focal_labs.pi_name, ''), EXCLUDED.pi_name),
+        lab_name = COALESCE(NULLIF(evobio_focal_labs.lab_name, ''), EXCLUDED.lab_name),
+        institution = COALESCE(NULLIF(evobio_focal_labs.institution, ''), EXCLUDED.institution),
+        country = COALESCE(evobio_focal_labs.country, EXCLUDED.country),
+        domain = COALESCE(NULLIF(evobio_focal_labs.domain, ''), EXCLUDED.domain),
         orcid = COALESCE(evobio_focal_labs.orcid, EXCLUDED.orcid),
-        focus_areas = EXCLUDED.focus_areas,
-        relevance_to_me = EXCLUDED.relevance_to_me,
-        key_tools = EXCLUDED.key_tools,
+        focus_areas = CASE WHEN cardinality(evobio_focal_labs.focus_areas) = 0 THEN EXCLUDED.focus_areas ELSE evobio_focal_labs.focus_areas END,
+        relevance_to_me = COALESCE(NULLIF(evobio_focal_labs.relevance_to_me, ''), EXCLUDED.relevance_to_me),
+        key_tools = CASE WHEN cardinality(evobio_focal_labs.key_tools) = 0 THEN EXCLUDED.key_tools ELSE evobio_focal_labs.key_tools END,
         updated_at = now()`;
     count++;
   }
@@ -122,8 +123,13 @@ export async function syncFocalLabs(limit = 12): Promise<{
     institution: string;
     openalex_author_id: string | null;
     synced_at: Date | null;
+    recent_works: LabWorkItem[] | null;
+    foundational_works: LabWorkItem[] | null;
+    topic_evolution: LabEraItem[] | null;
   }[]>`
-    SELECT slug, pi_name, institution, openalex_author_id, synced_at FROM evobio_focal_labs`;
+    SELECT slug, pi_name, institution, openalex_author_id, synced_at, recent_works, foundational_works, topic_evolution
+    FROM evobio_focal_labs
+    WHERE sync_status <> 'hidden'`;
   const cfgMap = new Map(cfg.labs.map((l) => [l.slug, l]));
 
   const targets = [...existing]
@@ -136,6 +142,9 @@ export async function syncFocalLabs(limit = 12): Promise<{
         piName: r.pi_name,
         searchQuery: hint?.searchQuery ?? r.pi_name,
         institutionHint: hint?.institutionHint ?? r.institution,
+        prevRecent: r.recent_works,
+        prevFoundational: r.foundational_works,
+        prevEvolution: r.topic_evolution,
       };
     });
 
@@ -196,7 +205,11 @@ export async function syncFocalLabs(limit = 12): Promise<{
       }
 
       const works = rawWorks.map(parseOpenAlexLabWork).filter((w): w is NonNullable<typeof w> => Boolean(w));
-      const { topicEvolution, foundationalWorks, recentWorks } = buildLabTrajectory(works);
+      const merged = mergePreservedTitleZh(buildLabTrajectory(works), {
+        recentWorks: lab.prevRecent,
+        foundationalWorks: lab.prevFoundational,
+        topicEvolution: lab.prevEvolution,
+      });
 
       await sql`
         UPDATE evobio_focal_labs SET
@@ -207,9 +220,9 @@ export async function syncFocalLabs(limit = 12): Promise<{
           cited_by_count = ${author.citedByCount},
           h_index = ${author.hIndex},
           yearly_works = ${sql.json(author.yearlyWorks as never)},
-          topic_evolution = ${sql.json(topicEvolution as never)},
-          foundational_works = ${sql.json(foundationalWorks as never)},
-          recent_works = ${sql.json(recentWorks as never)},
+          topic_evolution = ${sql.json(merged.topicEvolution as never)},
+          foundational_works = ${sql.json(merged.foundationalWorks as never)},
+          recent_works = ${sql.json(merged.recentWorks as never)},
           sync_status = 'synced',
           synced_at = now(),
           updated_at = now()
@@ -228,7 +241,11 @@ export async function syncFocalLabs(limit = 12): Promise<{
       const { works, hitCount } = await fetchLabWorksFromEuropePmc(lab.searchQuery || lab.piName, headers);
       if (works.length === 0) throw new Error("Europe PMC returned 0 works");
       const validWorks = works.filter((w): w is NonNullable<typeof w> => Boolean(w));
-      const { topicEvolution, foundationalWorks, recentWorks } = buildLabTrajectory(validWorks);
+      const merged = mergePreservedTitleZh(buildLabTrajectory(validWorks), {
+        recentWorks: lab.prevRecent,
+        foundationalWorks: lab.prevFoundational,
+        topicEvolution: lab.prevEvolution,
+      });
       const metrics = computeLabMetricsFromWorks(validWorks, hitCount);
 
       await sql`
@@ -237,9 +254,9 @@ export async function syncFocalLabs(limit = 12): Promise<{
           cited_by_count = ${metrics.citedByCount},
           h_index = COALESCE(${metrics.hIndex}, h_index),
           yearly_works = ${sql.json(metrics.yearlyWorks as never)},
-          topic_evolution = ${sql.json(topicEvolution as never)},
-          foundational_works = ${sql.json(foundationalWorks as never)},
-          recent_works = ${sql.json(recentWorks as never)},
+          topic_evolution = ${sql.json(merged.topicEvolution as never)},
+          foundational_works = ${sql.json(merged.foundationalWorks as never)},
+          recent_works = ${sql.json(merged.recentWorks as never)},
           sync_status = 'synced',
           synced_at = now(),
           updated_at = now()

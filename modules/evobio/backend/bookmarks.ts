@@ -91,13 +91,51 @@ async function writeBookmarksSnapshotToDisk(items: readonly LocalBookmark[]): Pr
   return { primaryPath, mirrorPath, updatedAt: snapshot.updatedAt };
 }
 
+function isMissingBookmarkArchivedColError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const code = (err as { code?: unknown }).code;
+  const msg = err instanceof Error ? err.message : String(err);
+  return code === "42703" || /column .*archived_at.* does not exist/i.test(msg);
+}
+
 async function readAllBookmarksFromDb(): Promise<LocalBookmark[]> {
-  const rows = await sql<BookmarkRow[]>`
-    SELECT article_id, title, summary, source_name, published_at, score, ai_selected, saved_at, tags, note, reading_status
-    FROM evobio_bookmarks
-    ORDER BY saved_at DESC
-    LIMIT 1000`;
+  let rows: BookmarkRow[];
+  try {
+    rows = await sql<BookmarkRow[]>`
+      SELECT article_id, title, summary, source_name, published_at, score, ai_selected, saved_at, tags, note, reading_status
+      FROM evobio_bookmarks
+      WHERE archived_at IS NULL
+      ORDER BY saved_at DESC
+      LIMIT 1000`;
+  } catch (err) {
+    if (!isMissingBookmarkArchivedColError(err)) throw err;
+    rows = await sql<BookmarkRow[]>`
+      SELECT article_id, title, summary, source_name, published_at, score, ai_selected, saved_at, tags, note, reading_status
+      FROM evobio_bookmarks
+      ORDER BY saved_at DESC
+      LIMIT 1000`;
+  }
   return rows.map(rowToBookmark);
+}
+
+export async function setBookmarkArchived(articleId: string, archived: boolean, note?: string | null): Promise<boolean> {
+  try {
+    const cleanNote = note === undefined ? undefined : normalizeBookmarkNote(note);
+    const res = await sql`
+      UPDATE evobio_bookmarks
+      SET archived_at = ${archived ? sql`now()` : sql`NULL`},
+          note = CASE WHEN ${cleanNote !== undefined} THEN ${cleanNote ?? null} ELSE note END,
+          updated_at = now()
+      WHERE article_id = ${articleId}
+      RETURNING article_id`;
+    if (res.length === 0) return false;
+    const all = await readAllBookmarksFromDb();
+    await writeBookmarksSnapshotToDisk(all);
+    return true;
+  } catch (err) {
+    if (isMissingBookmarkArchivedColError(err)) return false;
+    throw err;
+  }
 }
 
 async function readDiskCandidates(): Promise<LocalBookmark[]> {
@@ -189,10 +227,11 @@ export async function listBookmarks(): Promise<{
     feedbackNote: string | null;
   }>();
   const projectNamesMap = new Map<string, string[]>();
+  const noteCountMap = new Map<string, number>();
 
   if (ids.length > 0) {
     const hotIds = ids.filter((id) => id.startsWith("hot-item:")).map((id) => id.slice("hot-item:".length));
-    const [metaRows, projRows, hotRows] = await Promise.all([
+    const [metaRows, projRows, hotRows, noteCountRows] = await Promise.all([
       sql<{
         article_id: string;
         raw_title: string | null;
@@ -251,6 +290,11 @@ export async function listBookmarks(): Promise<{
             FROM evobio_hot_items
             WHERE id = ANY(${hotIds}::text[])`
         : Promise.resolve([]),
+      sql<{ article_id: string; n: number }[]>`
+        SELECT article_id, count(*)::int AS n
+        FROM evobio_research_notes
+        WHERE article_id = ANY(${ids}::text[])
+        GROUP BY article_id`.catch(() => []),
     ]);
 
     for (const r of metaRows) {
@@ -286,6 +330,9 @@ export async function listBookmarks(): Promise<{
         feedbackNote: h.feedback_note,
       });
     }
+    for (const nr of noteCountRows) {
+      noteCountMap.set(nr.article_id, nr.n);
+    }
   }
   return {
     items: items.map((it) => {
@@ -318,6 +365,7 @@ export async function listBookmarks(): Promise<{
         feedbackNote: extra?.feedbackNote ?? hot?.feedbackNote ?? null,
         contentKind,
         projectNames: projectNamesMap.get(it.id) ?? [],
+        noteCount: noteCountMap.get(it.id) ?? 0,
       };
     }),
     count: items.length,
@@ -403,6 +451,25 @@ export async function deleteBookmark(articleId: string): Promise<{
   const all = await readAllBookmarksFromDb();
   const { updatedAt } = await writeBookmarksSnapshotToDisk(all);
   return { ok: true, removed: res.count > 0, count: all.length, updatedAt };
+}
+
+/** Update note on an already-bookmarked item without creating a new bookmark row. */
+export async function syncExistingBookmarkNote(articleId: string, rawNote: string | null): Promise<boolean> {
+  const note = normalizeBookmarkNote(rawNote);
+  const res = await sql<{ article_id: string }[]>`
+    UPDATE evobio_bookmarks SET
+      note = ${note},
+      reading_status = CASE
+        WHEN ${note !== null} AND reading_status = 'to_read' THEN 'annotated'
+        ELSE reading_status
+      END,
+      updated_at = now()
+    WHERE article_id = ${articleId}
+    RETURNING article_id`;
+  if (res.length === 0) return false;
+  const all = await readAllBookmarksFromDb();
+  await writeBookmarksSnapshotToDisk(all);
+  return true;
 }
 
 export async function updateBookmarkMeta(

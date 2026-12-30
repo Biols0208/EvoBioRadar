@@ -1,17 +1,22 @@
 import { useEffect, useState } from "react";
 import { Link } from "@aihot/web/lib/link";
 import { copyText } from "@aihot/web/lib/clipboard";
-import { clearArchivedFeedbackId, patchCachedFeedbackLabel } from "@aihot/web/lib/scholarly-badges";
+import { clearArchivedFeedbackId, patchCachedFeedbackLabel, patchCachedFeedbackNote } from "@aihot/web/lib/scholarly-badges";
+import { invalidatePageReuse } from "@aihot/web/lib/page-reuse";
 import { SafeThumb } from "@aihot/web/components/ui/ScholarlyMicroCharts";
 import { ProjectAttachButton } from "@aihot/web/components/ui/ProjectAttachButton";
+import { MarkdownPreview } from "./MarkdownPreview";
 import type {
   FeedbackLabel,
+  FocalLabDomain,
   ItemIntelligenceResponse,
+  MatchedPiBadge,
   ResearchInsights,
   ResearchNoteItem,
   ResearchNoteType,
 } from "../shared/types";
 import { buildBibtexEntry, buildMarkdownNote, makeCiteKey, type CitationInput } from "../shared/citation";
+import { extractCorrespondingAuthorName } from "../shared/labs-id";
 import { NOTE_TYPE_META } from "../backend/workspace-math";
 
 export function InsightLogicChain({
@@ -144,7 +149,15 @@ export interface ItemArticleContext {
 export function ItemIntelligencePanel({ data, article }: { data: ItemIntelligenceResponse; article?: ItemArticleContext }) {
   const { metadata, relevance, insights, software, dataResources, topics, enrichment, feedback } = data;
   const [fbLabel, setFbLabel] = useState<FeedbackLabel | null>(feedback?.label ?? null);
-  const [fbNote, setFbNote] = useState<string>(feedback?.note ?? "");
+  const [fbNote, setFbNote] = useState<string>(feedback?.note ?? data.bookmarkNote ?? "");
+  const [showNoteMeta, setShowNoteMeta] = useState(false);
+  const [matchedPis, setMatchedPis] = useState<MatchedPiBadge[]>(data.matchedPis ?? []);
+  const [showFollowPi, setShowFollowPi] = useState(false);
+  const [followPiName, setFollowPiName] = useState(() => extractCorrespondingAuthorName(article?.author) ?? "");
+  const [followPiInst, setFollowPiInst] = useState(data.enrichment?.institutionName ?? "");
+  const [followPiDomain, setFollowPiDomain] = useState<FocalLabDomain>("wgd_fish");
+  const [followPiBusy, setFollowPiBusy] = useState(false);
+  const [followPiMsg, setFollowPiMsg] = useState<string | null>(null);
   const [fbSaving, setFbSaving] = useState(false);
   const [fbMsg, setFbMsg] = useState<string | null>(null);
   const [exportMsg, setExportMsg] = useState<string | null>(null);
@@ -171,7 +184,52 @@ export function ItemIntelligencePanel({ data, article }: { data: ItemIntelligenc
 
   useEffect(() => {
     setArticleNotes(data.notes ?? []);
-  }, [data.articleId, data.notes]);
+    setMatchedPis(data.matchedPis ?? []);
+    setShowFollowPi(false);
+    setFollowPiMsg(null);
+    setFollowPiName(extractCorrespondingAuthorName(article?.author) ?? "");
+    setFollowPiInst(data.enrichment?.institutionName ?? "");
+  }, [data.articleId, data.notes, data.matchedPis]);
+
+  const submitFollowPi = async () => {
+    if (!followPiName.trim() || !followPiInst.trim()) {
+      setFollowPiMsg("请填写 PI 姓名和所在机构。");
+      return;
+    }
+    setFollowPiBusy(true);
+    setFollowPiMsg(null);
+    try {
+      const res = await fetch("/api/site/evobio/labs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          piName: followPiName.trim(),
+          institution: followPiInst.trim(),
+          country: enrichment?.institutionCountry ?? null,
+          domain: followPiDomain,
+          orcid: enrichment?.correspondingOrcid ?? null,
+          institutionRor: enrichment?.institutionRor ?? null,
+          relevanceToMe: `从精读论文《${citationInput.title.slice(0, 60)}》一键关注`,
+        }),
+      });
+      if (!res.ok) {
+        setFollowPiMsg(`关注失败（HTTP ${res.status}）`);
+        return;
+      }
+      const created = (await res.json()) as { slug: string; synced: boolean };
+      setMatchedPis((prev) => [
+        ...prev.filter((p) => p.slug !== created.slug),
+        { slug: created.slug, piName: followPiName.trim(), institution: followPiInst.trim() },
+      ]);
+      invalidatePageReuse("/labs");
+      setShowFollowPi(false);
+      setFollowPiMsg(created.synced ? "已关注并完成 OpenAlex 脉络同步。" : "已关注，后续将自动同步最新发文。");
+    } catch {
+      setFollowPiMsg("网络异常，请重试。");
+    } finally {
+      setFollowPiBusy(false);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -226,6 +284,8 @@ export function ItemIntelligencePanel({ data, article }: { data: ItemIntelligenc
       setNoteTitle("");
       setNoteContent("");
       setNoteTags("");
+      setShowNoteMeta(false);
+      invalidatePageReuse(["/my-research", "/starred"]);
       await refreshArticleNotes();
       setNoteMsg("已保存到本地数据库与磁盘 JSON 镜像，并同步至「我的研究 → 笔记与灵感」。");
     } catch {
@@ -346,6 +406,30 @@ export function ItemIntelligencePanel({ data, article }: { data: ItemIntelligenc
     setExportMsg(`已下载 ${key}.md`);
   };
 
+  const saveNoteOnly = async () => {
+    setFbSaving(true);
+    setFbMsg(null);
+    const cleaned = fbNote.trim() || null;
+    try {
+      const res = await fetch(`/api/site/evobio/items/${encodeURIComponent(data.articleId)}/note`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ note: cleaned }),
+      });
+      if (!res.ok) {
+        setFbMsg(`保存失败（HTTP ${res.status}）`);
+        return;
+      }
+      patchCachedFeedbackNote(data.articleId, cleaned);
+      invalidatePageReuse(["/starred", "/my-research"]);
+      setFbMsg(cleaned ? "批注已保存并同步至收藏与工作台。" : "已清空批注。");
+    } catch {
+      setFbMsg("网络异常，请稍后重试。");
+    } finally {
+      setFbSaving(false);
+    }
+  };
+
   const saveFeedback = async (nextLabel: FeedbackLabel) => {
     setFbSaving(true);
     setFbMsg(null);
@@ -361,6 +445,7 @@ export function ItemIntelligencePanel({ data, article }: { data: ItemIntelligenc
       }
       setFbLabel(nextLabel);
       patchCachedFeedbackLabel(data.articleId, nextLabel, fbNote.trim() || null);
+      invalidatePageReuse(["/starred", "/my-research"]);
       setFbMsg("已保存标注，将用于 SelectBench 阈值与权重校准。");
     } catch {
       setFbMsg("网络异常，请稍后重试。");
@@ -585,6 +670,76 @@ export function ItemIntelligencePanel({ data, article }: { data: ItemIntelligenc
         </div>
       )}
 
+      {(matchedPis.length > 0 || article?.author || enrichment?.correspondingOrcid) && (
+        <div className="space-y-2 rounded-lg border border-indigo-400/25 bg-indigo-500/[0.04] px-3 py-2 text-ui-caption-lg">
+          <div className="flex flex-wrap items-center gap-2">
+            {matchedPis.length > 0 ? (
+              <>
+                <span className="font-semibold text-indigo-700 dark:text-indigo-300">关注的大佬 PI：</span>
+                {matchedPis.map((pi) => (
+                  <Link
+                    key={pi.slug}
+                    to={`/labs?lab=${encodeURIComponent(pi.slug)}`}
+                    className="rounded-full border border-indigo-400/40 bg-indigo-500/10 px-2.5 py-0.5 text-ui-caption font-medium text-indigo-700 hover:bg-indigo-500/20 dark:text-indigo-300"
+                  >
+                    👤 {pi.piName}{pi.institution ? ` · ${pi.institution}` : ""} →
+                  </Link>
+                ))}
+              </>
+            ) : (
+              <>
+                <span className="text-ink-3">作者未在已关注 PI 列表中</span>
+                <button
+                  type="button"
+                  onClick={() => setShowFollowPi((v) => !v)}
+                  className="rounded-full border border-indigo-400/40 bg-surface px-2.5 py-0.5 text-ui-caption font-medium text-indigo-700 hover:bg-indigo-500/10 dark:text-indigo-300"
+                >
+                  {showFollowPi ? "收起 ▴" : "+ 关注该 PI"}
+                </button>
+              </>
+            )}
+            {followPiMsg && <span className="text-ui-caption text-emerald-700 dark:text-emerald-300">{followPiMsg}</span>}
+          </div>
+          {showFollowPi && (
+            <div className="flex flex-wrap items-center gap-2 border-t border-indigo-400/20 pt-2 text-ui-caption">
+              <input
+                type="text"
+                value={followPiName}
+                onChange={(e) => setFollowPiName(e.target.value)}
+                placeholder="PI 姓名（建议末位通讯作者）"
+                className="min-w-[140px] flex-1 rounded-md border border-line bg-surface px-2 py-1 text-ink"
+              />
+              <input
+                type="text"
+                value={followPiInst}
+                onChange={(e) => setFollowPiInst(e.target.value)}
+                placeholder="所在机构*"
+                className="min-w-[150px] flex-1 rounded-md border border-line bg-surface px-2 py-1 text-ink"
+              />
+              <select
+                value={followPiDomain}
+                onChange={(e) => setFollowPiDomain(e.target.value as FocalLabDomain)}
+                className="rounded-md border border-line bg-surface px-2 py-1 text-ink"
+              >
+                <option value="wgd_fish">鲑科 / 鱼类 WGD</option>
+                <option value="sex_evolution">性别与性染色体演化</option>
+                <option value="assembly_methods">组装与生信算法</option>
+                <option value="regulatory_singlecell">调控与跨物种单细胞</option>
+                <option value="te_polyploidy_cross">TE / 多倍体 / 跨界方法</option>
+              </select>
+              <button
+                type="button"
+                disabled={followPiBusy}
+                onClick={() => void submitFollowPi()}
+                className="rounded-md bg-indigo-600 px-3 py-1 font-medium text-white hover:opacity-90 disabled:opacity-50"
+              >
+                {followPiBusy ? "关注中..." : "确认关注"}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {enrichment && (enrichment.openalexId || enrichment.institutionName || enrichment.pmcid || enrichment.citedByCount !== null) && (
         <div className="space-y-1.5 rounded-lg border border-line-soft bg-bg-sunk/40 px-3 py-2.5 text-ui-caption-lg">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -703,25 +858,30 @@ export function ItemIntelligencePanel({ data, article }: { data: ItemIntelligenc
             </button>
           )}
         </div>
-        <div className="flex flex-wrap gap-2">
-          <input
-            type="text"
+        <div className="flex flex-wrap items-end gap-2">
+          <textarea
+            rows={2}
             value={fbNote}
             onChange={(e) => setFbNote(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                e.preventDefault();
+                if (fbLabel) void saveFeedback(fbLabel);
+                else void saveNoteOnly();
+              }
+            }}
             maxLength={600}
-            placeholder="可选批注（例如：方法设计可迁移到鲑科性腺单细胞 / 仅扩大样本量）"
-            className="min-w-[220px] flex-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-ui-caption-lg text-ink placeholder:text-ink-4 focus:border-accent focus:outline-none"
+            placeholder="可选批注（支持 Cmd/Ctrl + Enter 直接保存，无需先打标签）：方法设计可迁移到鲑科性腺单细胞 / 仅扩大样本量"
+            className="min-w-[220px] flex-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-ui-caption-lg leading-relaxed text-ink placeholder:text-ink-4 focus:border-accent focus:outline-none"
           />
-          {fbLabel && (
-            <button
-              type="button"
-              disabled={fbSaving}
-              onClick={() => void saveFeedback(fbLabel)}
-              className="rounded-lg bg-ink px-3 py-1.5 text-ui-caption font-medium text-bg hover:opacity-90 disabled:opacity-50"
-            >
-              更新批注
-            </button>
-          )}
+          <button
+            type="button"
+            disabled={fbSaving}
+            onClick={() => (fbLabel ? void saveFeedback(fbLabel) : void saveNoteOnly())}
+            className="rounded-lg bg-ink px-3 py-1.5 text-ui-caption font-medium text-bg hover:opacity-90 disabled:opacity-50"
+          >
+            {fbLabel ? "更新批注" : "保存批注"}
+          </button>
         </div>
         {fbMsg && <p className="text-ui-caption text-ink-3">{fbMsg}</p>}
       </div>
@@ -776,7 +936,9 @@ export function ItemIntelligencePanel({ data, article }: { data: ItemIntelligenc
                         <span className="font-semibold text-ink">{n.title}</span>
                         <span className="num ml-auto text-ink-4">{n.updatedAt.slice(0, 16).replace("T", " ")}</span>
                       </div>
-                      <p className="whitespace-pre-wrap text-ui-caption-lg leading-relaxed text-ink-2">{n.content}</p>
+                      <div className="rounded-md bg-bg-sunk/30 px-2.5 py-1.5">
+                        <MarkdownPreview content={n.content} />
+                      </div>
                       <div className="flex flex-wrap items-center gap-2 text-[11px]">
                         {n.tags.map((t) => <span key={t} className="chip">#{t}</span>)}
                         <div className="ml-auto flex items-center gap-2 text-ink-4">
@@ -794,28 +956,43 @@ export function ItemIntelligencePanel({ data, article }: { data: ItemIntelligenc
         )}
 
         <div className="space-y-2 overflow-hidden rounded-lg border border-dashed border-line bg-bg-sunk/30 p-3">
-          <div className="grid grid-cols-1 gap-2 text-ui-caption sm:grid-cols-[120px_minmax(0,1fr)]">
-            <select value={noteType} onChange={(e) => setNoteType(e.target.value as ResearchNoteType)} className="w-full min-w-0 rounded-lg border border-line bg-surface px-2 py-1.5 text-ink">
+          <div className="flex flex-wrap items-center gap-2 text-ui-caption">
+            <select value={noteType} onChange={(e) => setNoteType(e.target.value as ResearchNoteType)} className="rounded-lg border border-line bg-surface px-2 py-1.5 text-ink">
               <option value="reading">文献精读</option>
               <option value="idea">灵感假说</option>
               <option value="grant">基金思路</option>
               <option value="experiment">分析/实验</option>
             </select>
-            <select value={noteProjectId} onChange={(e) => setNoteProjectId(e.target.value)} className="w-full min-w-0 rounded-lg border border-line bg-surface px-2 py-1.5 text-ink">
+            <select value={noteProjectId} onChange={(e) => setNoteProjectId(e.target.value)} className="min-w-[160px] flex-1 rounded-lg border border-line bg-surface px-2 py-1.5 text-ink">
               <option value="">不绑定项目/基金（独立笔记）</option>
               {projectChoices.map((p) => <option key={p.id} value={p.id}>{p.title}</option>)}
             </select>
+            <button
+              type="button"
+              onClick={() => setShowNoteMeta((v) => !v)}
+              className="rounded-lg border border-line bg-surface px-2.5 py-1.5 text-ink-3 hover:border-accent hover:text-accent"
+            >
+              {showNoteMeta ? "收起标题/标签 ▴" : "+ 标题与标签"}
+            </button>
           </div>
-          <div className="grid grid-cols-1 gap-2 text-ui-caption sm:grid-cols-2">
-            <input type="text" value={noteTitle} onChange={(e) => setNoteTitle(e.target.value)} maxLength={160} placeholder="可选标题（留空自动生成）" className="w-full min-w-0 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-ink placeholder:text-ink-4" />
-            <input type="text" value={noteTags} onChange={(e) => setNoteTags(e.target.value)} placeholder="标签（逗号分隔）" className="w-full min-w-0 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-ink placeholder:text-ink-4" />
-          </div>
+          {showNoteMeta && (
+            <div className="grid grid-cols-1 gap-2 text-ui-caption sm:grid-cols-2">
+              <input type="text" value={noteTitle} onChange={(e) => setNoteTitle(e.target.value)} maxLength={160} placeholder="可选标题（留空自动生成）" className="w-full min-w-0 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-ink placeholder:text-ink-4" />
+              <input type="text" value={noteTags} onChange={(e) => setNoteTags(e.target.value)} placeholder="标签（逗号分隔）" className="w-full min-w-0 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-ink placeholder:text-ink-4" />
+            </div>
+          )}
           <textarea
             rows={4}
             value={noteContent}
             onChange={(e) => setNoteContent(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                e.preventDefault();
+                void saveNewNote();
+              }
+            }}
             maxLength={8000}
-            placeholder="自由记录本篇精读要点、可迁移思路、实验/生信复现想法、对基金或课题的启发..."
+            placeholder="支持 Markdown 与 LaTeX 公式（Cmd/Ctrl + Enter 快速保存）：自由记录精读要点、可迁移思路、复现想法..."
             className="w-full min-w-0 rounded-lg border border-line bg-surface px-3 py-2 text-ui-caption-lg leading-relaxed text-ink placeholder:text-ink-4 focus:border-accent focus:outline-none"
           />
           <div className="flex flex-wrap items-center justify-between gap-2 text-ui-caption">

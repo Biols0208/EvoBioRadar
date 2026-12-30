@@ -7,7 +7,7 @@ import { modelRoute } from "@aihot/backend/editorial/models";
 import { guardedFetch } from "@aihot/backend/lib/http-fetch";
 import { chatJson } from "@aihot/backend/providers/llm";
 import { completeReceipt } from "@aihot/backend/providers/receipts";
-import { upsertBookmark } from "./bookmarks.ts";
+import { syncExistingBookmarkNote, upsertBookmark } from "./bookmarks.ts";
 import { classifyHotContentKind } from "./content-kind.ts";
 import { extractCleanDoi, extractHtmlCitationMeta, parseCrossrefDate, stripJatsXml } from "./doi-import-math.ts";
 import { reconstructOpenAlexAbstract } from "./labs-math.ts";
@@ -20,10 +20,12 @@ import {
   discoverRssFeedUrlsFromHtml,
   filterHotItem,
   makeHotItemId,
+  parseAnyHotFeed,
   parseEnvHotFeeds,
   parseRssOrAtomXml,
   unwrapHotArticleUrl,
   type HotFeedFilterMode,
+  type HotFeedFormat,
   type HotFeedLang,
 } from "./hot-news-math.ts";
 
@@ -103,6 +105,8 @@ export async function seedDefaultHotFeeds(): Promise<{ seeded: number }> {
 export async function syncHotNewsFeeds(opts?: { feedId?: string }): Promise<{
   fetchedFeeds: number;
   keptItems: number;
+  parsedItems: number;
+  formats: Record<string, HotFeedFormat>;
   errors: Array<{ feedId: string; error: string }>;
 }> {
   if (!opts?.feedId) {
@@ -119,20 +123,21 @@ export async function syncHotNewsFeeds(opts?: { feedId?: string }): Promise<{
 
   let fetchedFeeds = 0;
   let keptItems = 0;
+  let parsedItems = 0;
+  const formats: Record<string, HotFeedFormat> = {};
   const errors: Array<{ feedId: string; error: string }> = [];
 
   for (const feed of feeds) {
     fetchedFeeds++;
     try {
-      const route = feed.url.includes(".cn") ? "direct-first" : "egress";
       const res = await guardedFetch(feed.url, {
-        route,
+        route: "direct-first",
         privateFeedHost: true,
         timeoutMs: 15_000,
         maxBytes: 2 * 1024 * 1024,
         headers: {
-          "User-Agent": "EvoBioRadar/1.0 (+RSS Hot Reader)",
-          Accept: "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.5",
+          "User-Agent": "EvoBioRadar/1.0 (+RSS/Blog Hot Reader)",
+          Accept: "application/rss+xml, application/atom+xml, application/feed+json, application/xml, text/xml, text/html;q=0.9, */*;q=0.5",
         },
       });
       if (res.status < 200 || res.status >= 300) {
@@ -142,9 +147,21 @@ export async function syncHotNewsFeeds(opts?: { feedId?: string }): Promise<{
         continue;
       }
       const bytes = new Uint8Array(res.body.buffer, res.body.byteOffset, res.body.byteLength);
-      const xml = decodeXmlBytes(bytes, res.headers.get("content-type"));
-      const parsed = parseRssOrAtomXml(xml, 35);
-      for (const item of parsed) {
+      const ct = res.headers.get("content-type");
+      const text = (ct ?? "").toLowerCase().includes("html") ? decodeHtmlBytes(bytes, ct) : decodeXmlBytes(bytes, ct);
+      const result = parseAnyHotFeed(text, feed.url, ct, 35);
+      formats[feed.id] = result.format;
+      parsedItems += result.items.length;
+
+      if (result.items.length === 0) {
+        const msg = "未解析到文章条目（请确认链接为 RSS/Atom、Sitemap 或含文章列表的博客页）";
+        errors.push({ feedId: feed.id, error: msg });
+        await sql`UPDATE evobio_hot_feeds SET last_error = ${msg}, updated_at = now() WHERE id = ${feed.id}`;
+        continue;
+      }
+
+      let keptForFeed = 0;
+      for (const item of result.items) {
         const verdict = filterHotItem({
           title: item.title,
           summary: item.summary,
@@ -165,8 +182,15 @@ export async function syncHotNewsFeeds(opts?: { feedId?: string }): Promise<{
             published_at = EXCLUDED.published_at,
             fetched_at = now()`;
         keptItems++;
+        keptForFeed++;
       }
-      await sql`UPDATE evobio_hot_feeds SET last_ok_at = now(), last_error = NULL, updated_at = now() WHERE id = ${feed.id}`;
+
+      if (keptForFeed === 0) {
+        const msg = `解析到 ${result.items.length} 条，但全部被「关键词过滤」排除；可改用「轻度去噪」或「全部显示」`;
+        await sql`UPDATE evobio_hot_feeds SET last_ok_at = now(), last_error = ${msg}, updated_at = now() WHERE id = ${feed.id}`;
+      } else {
+        await sql`UPDATE evobio_hot_feeds SET last_ok_at = now(), last_error = NULL, updated_at = now() WHERE id = ${feed.id}`;
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message.slice(0, 180) : String(err).slice(0, 180);
       errors.push({ feedId: feed.id, error: msg });
@@ -177,7 +201,7 @@ export async function syncHotNewsFeeds(opts?: { feedId?: string }): Promise<{
   if (!opts?.feedId) {
     void translatePendingScholarHotTitles(25).catch(() => {});
   }
-  return { fetchedFeeds, keptItems, errors };
+  return { fetchedFeeds, keptItems, parsedItems, formats, errors };
 }
 
 export async function queryHotNews(opts?: {
@@ -342,54 +366,113 @@ export async function addCustomHotFeed(input: {
   url: string;
   lang: HotFeedLang;
   filterMode: HotFeedFilterMode;
-}): Promise<{ ok: boolean; feedId?: string; keptItems?: number; discoveredFeedUrl?: string; error?: string }> {
+}): Promise<{
+  ok: boolean;
+  feedId?: string;
+  keptItems?: number;
+  parsedCount?: number;
+  format?: HotFeedFormat;
+  discoveredFeedUrl?: string;
+  error?: string;
+}> {
   let url = input.url.trim();
+  const originalUrl = url;
   const name = input.name.trim().slice(0, 80);
   if (!/^https?:\/\/\S+$/i.test(url)) return { ok: false, error: "RSS 或博客链接必须以 http:// 或 https:// 开头" };
   if (!name) return { ok: false, error: "请填写热点源名称" };
 
   let discoveredFeedUrl: string | undefined;
+  let detectedFormat: HotFeedFormat | undefined;
   try {
     const probeRes = await guardedFetch(url, {
-      route: url.includes(".cn") ? "direct-first" : "egress",
+      route: "direct-first",
       privateFeedHost: true,
       timeoutMs: 12_000,
       maxBytes: 2 * 1024 * 1024,
       truncate: true,
       headers: {
-        "User-Agent": "EvoBioRadar/1.0 (+RSS Auto-Discovery)",
-        Accept: "application/rss+xml, application/atom+xml, application/xml, text/xml, text/html;q=0.8",
+        "User-Agent": "EvoBioRadar/1.0 (+RSS/Blog Auto-Discovery)",
+        Accept: "application/rss+xml, application/atom+xml, application/feed+json, application/xml, text/xml, text/html;q=0.9",
       },
     });
     if (probeRes.status >= 200 && probeRes.status < 300) {
       const bytes = new Uint8Array(probeRes.body.buffer, probeRes.body.byteOffset, probeRes.body.byteLength);
-      const bodyText = decodeXmlBytes(bytes, probeRes.headers.get("content-type"));
-      const directItems = parseRssOrAtomXml(bodyText, 3);
-      if (directItems.length === 0 && /<html\b|<link\b/i.test(bodyText)) {
-        const candidates = discoverRssFeedUrlsFromHtml(bodyText, url).slice(0, 4);
+      const ct = probeRes.headers.get("content-type");
+      const bodyText = (ct ?? "").toLowerCase().includes("html") ? decodeHtmlBytes(bytes, ct) : decodeXmlBytes(bytes, ct);
+      const direct = parseAnyHotFeed(bodyText, url, ct, 12);
+
+      if (direct.format === "rss" || direct.format === "json_feed" || direct.format === "sitemap") {
+        detectedFormat = direct.format;
+      } else {
+        // First probe up to 8 discovered RSS/Atom/JSON/Sitemap candidates
+        const candidates = discoverRssFeedUrlsFromHtml(bodyText, url).slice(0, 8);
         for (const cand of candidates) {
           try {
             const cRes = await guardedFetch(cand, {
-              route: cand.includes(".cn") ? "direct-first" : "egress",
+              route: "direct-first",
               privateFeedHost: true,
               timeoutMs: 10_000,
               maxBytes: 2 * 1024 * 1024,
               truncate: true,
               headers: {
                 "User-Agent": "EvoBioRadar/1.0 (+RSS Auto-Discovery)",
-                Accept: "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9",
+                Accept: "application/rss+xml, application/atom+xml, application/feed+json, application/xml, text/xml;q=0.9",
               },
             });
             if (cRes.status < 200 || cRes.status >= 300) continue;
             const cBytes = new Uint8Array(cRes.body.buffer, cRes.body.byteOffset, cRes.body.byteLength);
-            const cXml = decodeXmlBytes(cBytes, cRes.headers.get("content-type"));
-            if (parseRssOrAtomXml(cXml, 3).length > 0) {
+            const cCt = cRes.headers.get("content-type");
+            const cText = decodeXmlBytes(cBytes, cCt);
+            const cParsed = parseAnyHotFeed(cText, cand, cCt, 5);
+            if (cParsed.format === "rss" || cParsed.format === "json_feed" || cParsed.format === "sitemap") {
               url = cand;
               discoveredFeedUrl = cand;
+              detectedFormat = cParsed.format;
               break;
             }
           } catch {
             // Try next candidate feed URL.
+          }
+        }
+
+        // Fallback: static HTML blog homepage directly (e.g. https://bioinformls.com/)
+        if (!discoveredFeedUrl) {
+          if (direct.format === "html" && direct.items.length >= 2) {
+            detectedFormat = "html";
+          } else {
+            // Try common static blog archive subpaths
+            const origin = (() => {
+              try { return new URL(originalUrl).origin; } catch { return ""; }
+            })();
+            if (origin) {
+              for (const sub of ["/history/", "/posts/", "/blog/", "/archives/", "/articles/"]) {
+                const subUrl = `${origin}${sub}`;
+                if (subUrl === originalUrl) continue;
+                try {
+                  const sRes = await guardedFetch(subUrl, {
+                    route: "direct-first",
+                    privateFeedHost: true,
+                    timeoutMs: 10_000,
+                    maxBytes: 2 * 1024 * 1024,
+                    truncate: true,
+                    headers: { "User-Agent": "EvoBioRadar/1.0 (+Blog Archive Discovery)", Accept: "text/html;q=0.9" },
+                  });
+                  if (sRes.status < 200 || sRes.status >= 300) continue;
+                  const sBytes = new Uint8Array(sRes.body.buffer, sRes.body.byteOffset, sRes.body.byteLength);
+                  const sCt = sRes.headers.get("content-type");
+                  const sHtml = decodeHtmlBytes(sBytes, sCt);
+                  const sParsed = parseAnyHotFeed(sHtml, subUrl, sCt, 10);
+                  if (sParsed.format === "html" && sParsed.items.length >= 2) {
+                    url = subUrl;
+                    discoveredFeedUrl = subUrl;
+                    detectedFormat = "html";
+                    break;
+                  }
+                } catch {
+                  // Try next archive subpath.
+                }
+              }
+            }
           }
         }
       }
@@ -411,6 +494,8 @@ export async function addCustomHotFeed(input: {
       ok: true,
       feedId,
       keptItems: syncRes.keptItems,
+      parsedCount: syncRes.parsedItems,
+      format: syncRes.formats[feedId] ?? detectedFormat,
       ...(discoveredFeedUrl ? { discoveredFeedUrl } : {}),
       error: syncRes.errors[0]?.error,
     };
@@ -420,14 +505,34 @@ export async function addCustomHotFeed(input: {
 }
 
 export async function toggleHotFeed(id: string, enabled: boolean): Promise<boolean> {
-  const res = await sql<{ id: string; url: string }[]>`
-    UPDATE evobio_hot_feeds SET enabled = ${enabled}, updated_at = now() WHERE id = ${id} RETURNING id, url`;
-  if (res.length === 0) return false;
-  if (enabled && !res[0]!.url.startsWith("email://")) {
-    const [countRow] = await sql<{ cnt: number }[]>`
-      SELECT count(*)::int AS cnt FROM evobio_hot_items WHERE feed_id = ${id}`;
-    if ((countRow?.cnt ?? 0) === 0) {
-      void syncHotNewsFeeds({ feedId: id }).catch(() => {});
+  return updateHotFeedConfig(id, { enabled });
+}
+
+export async function updateHotFeedConfig(
+  id: string,
+  patch: { enabled?: boolean; filterMode?: HotFeedFilterMode; lang?: HotFeedLang },
+): Promise<boolean> {
+  const [cur] = await sql<{ id: string; url: string; enabled: boolean }[]>`
+    SELECT id, url, enabled FROM evobio_hot_feeds WHERE id = ${id} LIMIT 1`;
+  if (!cur) return false;
+  await sql`
+    UPDATE evobio_hot_feeds SET
+      enabled = COALESCE(${patch.enabled ?? null}, enabled),
+      filter_mode = COALESCE(${patch.filterMode ?? null}, filter_mode),
+      lang = COALESCE(${patch.lang ?? null}, lang),
+      updated_at = now()
+    WHERE id = ${id}`;
+  const isNowEnabled = patch.enabled ?? cur.enabled;
+  if (isNowEnabled && !cur.url.startsWith("email://")) {
+    const modeChanged = patch.filterMode !== undefined || patch.lang !== undefined;
+    if (modeChanged) {
+      await syncHotNewsFeeds({ feedId: id }).catch(() => {});
+    } else if (patch.enabled === true) {
+      const [countRow] = await sql<{ cnt: number }[]>`
+        SELECT count(*)::int AS cnt FROM evobio_hot_items WHERE feed_id = ${id}`;
+      if ((countRow?.cnt ?? 0) === 0) {
+        void syncHotNewsFeeds({ feedId: id }).catch(() => {});
+      }
     }
   }
   return true;
@@ -535,8 +640,8 @@ export async function saveHotItemFeedback(
 
   if (!updated) return { ok: false, feedbackLabel: null, feedbackNote: null };
 
+  const bmId = `hot-item:${updated.id.replace(/[^A-Za-z0-9._:-]+/g, "").slice(0, 88)}`;
   if (input.label === "must_read") {
-    const bmId = `hot-item:${updated.id.replace(/[^A-Za-z0-9._:-]+/g, "").slice(0, 88)}`;
     const isScholar = updated.feed_id.includes("scholar") || updated.feed_name.toLowerCase().includes("scholar");
     await upsertBookmark({
       id: bmId,
@@ -551,9 +656,14 @@ export async function saveHotItemFeedback(
       note: updated.feedback_note,
       readingStatus: updated.feedback_note ? "annotated" : "to_read",
     });
+    if (cleanNote !== undefined) {
+      await syncExistingBookmarkNote(bmId, updated.feedback_note).catch(() => {});
+    }
     void import("./bookmarks-enrich.ts")
       .then((m) => m.enrichPendingBookmarks({ maxTranslate: 5, maxInsights: 2, promoteHotItems: true }))
       .catch(() => {});
+  } else if (cleanNote !== undefined) {
+    await syncExistingBookmarkNote(bmId, updated.feedback_note).catch(() => {});
   }
 
   return {
@@ -561,6 +671,23 @@ export async function saveHotItemFeedback(
     feedbackLabel: (updated.feedback_label as FeedbackLabel | null) ?? null,
     feedbackNote: updated.feedback_note ?? null,
   };
+}
+
+/** Update only a hot item's annotation without changing its feedback label. */
+export async function updateHotItemNoteOnly(
+  id: string,
+  rawNote: string | null,
+): Promise<{ ok: boolean; feedbackNote: string | null }> {
+  const cleanNote = rawNote && rawNote.trim() ? rawNote.trim().slice(0, 600) : null;
+  const [updated] = await sql<{ id: string; feedback_note: string | null }[]>`
+    UPDATE evobio_hot_items
+    SET feedback_note = ${cleanNote}
+    WHERE id = ${id}
+    RETURNING id, feedback_note`;
+  if (!updated) return { ok: false, feedbackNote: null };
+  const bmId = `hot-item:${updated.id.replace(/[^A-Za-z0-9._:-]+/g, "").slice(0, 88)}`;
+  await syncExistingBookmarkNote(bmId, updated.feedback_note).catch(() => {});
+  return { ok: true, feedbackNote: updated.feedback_note ?? null };
 }
 
 const HOT_READER_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";

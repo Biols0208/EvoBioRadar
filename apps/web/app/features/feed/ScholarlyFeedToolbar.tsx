@@ -4,17 +4,24 @@ import type { FeedItemSummary } from "@aihot/contracts/site";
 import type { CardScholarlyBadge } from "../../../../../modules/evobio/shared/types";
 
 export type ScholarlyQuickFilter = "all" | "preprint" | "published" | "code" | "high_rel" | "unread";
-export type FeedViewMode = "card" | "compact";
+export type FeedViewMode = "card2" | "card3" | "compact";
 
 const VIEW_MODE_KEY = "evobio-feed-view-mode";
 
+export function feedGridClass(viewMode: FeedViewMode): string {
+  return viewMode === "card3"
+    ? "grid grid-cols-1 gap-2.5 lg:grid-cols-2 lg:gap-3 lg:pt-1 xl:grid-cols-3"
+    : "grid grid-cols-1 gap-2.5 lg:grid-cols-2 lg:gap-3 lg:pt-1";
+}
+
 export function useFeedViewMode(): [FeedViewMode, (m: FeedViewMode) => void] {
-  const [mode, setMode] = useState<FeedViewMode>("card");
+  const [mode, setMode] = useState<FeedViewMode>("card2");
 
   useEffect(() => {
     try {
       const raw = window.localStorage.getItem(VIEW_MODE_KEY);
-      if (raw === "compact" || raw === "card") setMode(raw);
+      if (raw === "card") setMode("card2");
+      else if (raw === "card2" || raw === "card3" || raw === "compact") setMode(raw);
     } catch {
       // Ignore storage failures.
     }
@@ -55,6 +62,7 @@ export function ScholarlyFeedToolbar({
   onViewModeChange,
   counts,
   showUnreadChip = true,
+  extraControls,
 }: {
   filter: ScholarlyQuickFilter;
   onFilterChange: (next: ScholarlyQuickFilter) => void;
@@ -62,6 +70,7 @@ export function ScholarlyFeedToolbar({
   onViewModeChange: (next: FeedViewMode) => void;
   counts: Record<ScholarlyQuickFilter, number>;
   showUnreadChip?: boolean;
+  extraControls?: React.ReactNode;
 }) {
   const chips: Array<{ key: ScholarlyQuickFilter; label: string }> = [
     { key: "all", label: "全部" },
@@ -98,14 +107,46 @@ export function ScholarlyFeedToolbar({
         })}
       </div>
 
-      <div className="ml-auto flex items-center gap-2">
-        <span className="hidden text-ink-4 xl:inline">j/k 切换 · Enter 预览</span>
-        <div className="inline-flex rounded-full border border-line bg-bg p-0.5" role="group" aria-label="阅读视图切换">
+      <div className="ml-auto flex flex-wrap items-center gap-2">
+        {extraControls}
+        <span className="hidden text-ink-4 2xl:inline">j/k 切换 · Enter 预览</span>
+        {/* Desktop: 2列 / 3列 / 紧凑 */}
+        <div className="hidden rounded-full border border-line bg-bg p-0.5 lg:inline-flex" role="group" aria-label="桌面阅读列数切换">
           <button
             type="button"
-            onClick={() => onViewModeChange("card")}
+            onClick={() => onViewModeChange("card2")}
             className={`rounded-full px-2.5 py-0.5 font-medium transition-colors ${
-              viewMode === "card" ? "bg-surface text-ink shadow-sm" : "text-ink-4 hover:text-ink"
+              viewMode === "card2" ? "bg-surface text-ink shadow-sm" : "text-ink-4 hover:text-ink"
+            }`}
+          >
+            2列
+          </button>
+          <button
+            type="button"
+            onClick={() => onViewModeChange("card3")}
+            className={`rounded-full px-2.5 py-0.5 font-medium transition-colors ${
+              viewMode === "card3" ? "bg-surface text-ink shadow-sm" : "text-ink-4 hover:text-ink"
+            }`}
+          >
+            3列
+          </button>
+          <button
+            type="button"
+            onClick={() => onViewModeChange("compact")}
+            className={`rounded-full px-2.5 py-0.5 font-medium transition-colors ${
+              viewMode === "compact" ? "bg-surface text-ink shadow-sm" : "text-ink-4 hover:text-ink"
+            }`}
+          >
+            紧凑
+          </button>
+        </div>
+        {/* Mobile: 卡片 / 紧凑 */}
+        <div className="inline-flex rounded-full border border-line bg-bg p-0.5 lg:hidden" role="group" aria-label="手机阅读视图切换">
+          <button
+            type="button"
+            onClick={() => onViewModeChange("card2")}
+            className={`rounded-full px-2.5 py-0.5 font-medium transition-colors ${
+              viewMode !== "compact" ? "bg-surface text-ink shadow-sm" : "text-ink-4 hover:text-ink"
             }`}
           >
             卡片

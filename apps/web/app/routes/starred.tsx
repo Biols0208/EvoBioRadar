@@ -24,8 +24,11 @@ import {
 import { fullDateTime } from "../lib/format";
 import { copyText } from "../lib/clipboard";
 import { IconBookmark, IconDownload, IconClose } from "../components/icons";
+import { ArchiveActionButton } from "../components/ui/ArchiveActionButton";
 import { ProjectAttachButton } from "../components/ui/ProjectAttachButton";
-import { patchCachedFeedbackLabel } from "../lib/scholarly-badges";
+import { QuickNotePopover } from "../components/ui/QuickNotePopover";
+import { invalidatePageReuse } from "../lib/page-reuse";
+import { patchCachedFeedbackLabel, patchCachedFeedbackNote } from "../lib/scholarly-badges";
 import { buildBibtexEntry, buildMarkdownNote } from "../../../../modules/evobio/shared/citation";
 import type { BookmarkReadingStatus, ContentKind, PositiveFeedbackItem, PositiveFeedbackResponse, SynthesisResponse } from "../../../../modules/evobio/shared/types";
 import { ClientPaginationBar, LoadMoreBar } from "../../../../modules/evobio/web/PaginationBar";
@@ -150,6 +153,7 @@ export default function StarredPage() {
     feedbackNote?: string | null;
     contentKind?: ContentKind;
     projectNames?: string[];
+    noteCount?: number;
   }>>({});
   const [enrichBusy, setEnrichBusy] = useState(false);
   const autoEnrichStartedRef = useRef(false);
@@ -516,6 +520,7 @@ export default function StarredPage() {
           feedbackNote?: string | null;
           contentKind?: ContentKind;
           projectNames?: string[];
+          noteCount?: number;
         }>;
       };
       const map: Record<string, {
@@ -530,6 +535,7 @@ export default function StarredPage() {
         feedbackNote?: string | null;
         contentKind?: ContentKind;
         projectNames?: string[];
+        noteCount?: number;
       }> = {};
       let needsEnrich = false;
       for (const item of data.items ?? []) {
@@ -551,6 +557,7 @@ export default function StarredPage() {
           feedbackNote: item.feedbackNote ?? null,
           contentKind: kind,
           projectNames: Array.isArray(item.projectNames) ? item.projectNames : [],
+          noteCount: Number(item.noteCount ?? 0),
         };
       }
       setBookmarkMeta(map);
@@ -782,6 +789,7 @@ export default function StarredPage() {
   // A row taken out here stays where it was, faded, for as long as the reader is on this page: pressing its
   // bookmark again puts it back as it was. It is gone the next time the page opens.
   const [removed, setRemoved] = useState<Array<{ item: StarredItem; index: number }>>([]);
+  const [archivedLocalIds, setArchivedLocalIds] = useState<Set<string>>(() => new Set());
   const kindCounts = useMemo(() => {
     const out = { paper: 0, preprint: 0, software: 0, news_blog: 0 };
     for (const s of starred) {
@@ -799,6 +807,7 @@ export default function StarredPage() {
     }
     const q = searchQ.trim().toLowerCase();
     return list.filter(({ item }) => {
+      if (archivedLocalIds.has(item.id)) return false;
       const meta = bookmarkMeta[item.id] ?? { tags: [], note: null, readingStatus: "to_read" as BookmarkReadingStatus };
       const k = inferBookmarkKind(item.id, item.sourceName, meta.contentKind);
       if (!matchesKindFilter(k, activeKind)) return false;
@@ -810,7 +819,7 @@ export default function StarredPage() {
       }
       return true;
     });
-  }, [starred, removed, activeKind, activeTag, activeStatus, searchQ, bookmarkMeta]);
+  }, [starred, removed, archivedLocalIds, activeKind, activeTag, activeStatus, searchQ, bookmarkMeta]);
   useEffect(() => {
     setBookmarkPage(1);
   }, [activeKind, activeTag, activeStatus, searchQ]);
@@ -1713,6 +1722,14 @@ export default function StarredPage() {
                           已归入：{pname}
                         </Link>
                       ))}
+                      {(meta?.noteCount ?? 0) > 0 && (
+                        <Link
+                          to={s.id.startsWith("hot-item:") || s.id.startsWith("pi-work:") ? "/my-research?tab=notes" : `/items/${s.id}`}
+                          className="rounded-full border border-sky-400/35 bg-sky-500/10 px-2 py-0 font-medium text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                        >
+                          📝 {meta!.noteCount} 条精读笔记 →
+                        </Link>
+                      )}
                     </div>
                   );
                 })()}
@@ -1748,7 +1765,32 @@ export default function StarredPage() {
                               ))}
                             </div>
                           )}
-                          {meta.note && <p className="rounded-lg bg-bg-sunk px-2.5 py-1.5 text-ui-caption-lg text-ink-2">{meta.note}</p>}
+                          {meta.note && (
+                            <QuickNotePopover
+                              note={meta.note}
+                              align="left"
+                              onSave={async (nextNote) => {
+                                const res = await fetch(`/api/site/evobio/bookmarks/${encodeURIComponent(s.id)}`, {
+                                  method: "PATCH",
+                                  headers: { "Content-Type": "application/json" },
+                                  body: JSON.stringify({ note: nextNote }),
+                                });
+                                if (!res.ok) return false;
+                                setBookmarkMeta((prev) => ({
+                                  ...prev,
+                                  [s.id]: { ...prev[s.id], note: nextNote, feedbackNote: nextNote },
+                                }));
+                                patchCachedFeedbackNote(s.id, nextNote);
+                                invalidatePageReuse(["/my-research", "/starred"]);
+                                setNotice({ kind: "ok", text: nextNote ? "已原地更新批注并同步。" : "已清空批注。" });
+                                return true;
+                              }}
+                            >
+                              <p className="rounded-lg bg-bg-sunk px-2.5 py-1.5 text-ui-caption-lg text-ink-2 transition-colors hover:ring-1 hover:ring-accent/40">
+                                {meta.note}
+                              </p>
+                            </QuickNotePopover>
+                          )}
                         </div>
                       )}
                       <div className="flex flex-wrap items-center gap-3 text-ui-caption text-ink-3">
@@ -1782,6 +1824,22 @@ export default function StarredPage() {
                         >
                           复制 Markdown
                         </button>
+                        <ArchiveActionButton
+                          entityType="bookmark"
+                          entityId={s.id}
+                          bucket="completed"
+                          reason="done"
+                          title={title}
+                          sourceName={current?.sourceName ?? s.sourceName}
+                          label="封存归档"
+                          invalidatePaths={["/starred"]}
+                          className="ml-auto text-ink-4 hover:text-accent disabled:opacity-50"
+                          onError={(err) => setNotice({ kind: "error", text: err })}
+                          onArchived={() => {
+                            setArchivedLocalIds((prev) => new Set(prev).add(s.id));
+                            setNotice({ kind: "ok", text: `已将《${title.slice(0, 32)}》封存至归档中心（/archive），保留全部批注与记录，随时可放回。` });
+                          }}
+                        />
                       </div>
                       {isEditing && (
                         <div className="space-y-2 rounded-lg border border-line bg-bg p-3 text-ui-caption">
@@ -1808,7 +1866,13 @@ export default function StarredPage() {
                             rows={2}
                             value={draftNote}
                             onChange={(e) => setDraftNote(e.target.value)}
-                            placeholder="一句话批注（如：可借鉴其对比思路用于鲑科 LORe 章节）"
+                            onKeyDown={(e) => {
+                              if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                                e.preventDefault();
+                                void saveBookmarkMeta(s.id);
+                              }
+                            }}
+                            placeholder="一句话批注（Cmd/Ctrl + Enter 保存，如：可借鉴其对比思路用于鲑科 LORe 章节）"
                             className="w-full rounded-md border border-line bg-surface px-2.5 py-1.5 text-ink"
                           />
                           <div className="flex gap-2">

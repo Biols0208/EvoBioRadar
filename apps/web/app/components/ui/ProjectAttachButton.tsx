@@ -1,9 +1,16 @@
-// Reusable cross-site "+ 归入项目" popover button connecting /hot, /starred, /labs, /my-research & /items/:id.
+// Reusable cross-site "+ 归入项目" popover button with global membership hydration & removal.
 import { useEffect, useRef, useState } from "react";
 import { Link } from "../../lib/link";
+import { invalidatePageReuse } from "../../lib/page-reuse";
 
 type ProjectChoice = { id: string; title: string; kind: string; status: string };
 type ItemRole = "evidence" | "method" | "comparison" | "controversy" | "inspiration";
+type MembershipEntry = {
+  itemId: string;
+  projectId: string;
+  projectTitle: string;
+  role: ItemRole;
+};
 
 const ROLE_OPTIONS: Array<{ key: ItemRole; label: string }> = [
   { key: "evidence", label: "立项依据" },
@@ -13,31 +20,53 @@ const ROLE_OPTIONS: Array<{ key: ItemRole; label: string }> = [
   { key: "inspiration", label: "跨界灵感" },
 ];
 
-let cachedChoices: ProjectChoice[] | null = null;
-let inflight: Promise<ProjectChoice[]> | null = null;
+const ROLE_LABEL: Record<ItemRole, string> = {
+  evidence: "立项依据",
+  controversy: "争议空白",
+  method: "方法参考",
+  comparison: "对比数据",
+  inspiration: "跨界灵感",
+};
 
-export function invalidateProjectChoicesCache(): void {
-  cachedChoices = null;
-  inflight = null;
+let cachedProjects: ProjectChoice[] | null = null;
+let cachedMemberships: Record<string, MembershipEntry[]> = {};
+let hydrated = false;
+let inflight: Promise<void> | null = null;
+const storeListeners = new Set<() => void>();
+
+function emitStore() {
+  for (const cb of storeListeners) cb();
 }
 
-async function loadChoices(): Promise<ProjectChoice[]> {
-  if (cachedChoices) return cachedChoices;
-  if (!inflight) {
-    inflight = fetch("/api/site/evobio/workspace/projects", { headers: { Accept: "application/json" } })
-      .then(async (res) => {
-        if (!res.ok) return [] as ProjectChoice[];
-        const json = (await res.json()) as { items?: ProjectChoice[] };
-        const items = json.items ?? [];
-        cachedChoices = items;
-        return items;
-      })
-      .catch(() => [] as ProjectChoice[])
-      .finally(() => {
-        inflight = null;
-      });
-  }
-  return inflight;
+async function fetchMemberships(force = false): Promise<void> {
+  if (hydrated && !force) return;
+  if (inflight && !force) return inflight;
+  const run = fetch("/api/site/evobio/workspace/project-memberships", {
+    headers: { Accept: "application/json" },
+  })
+    .then(async (res) => {
+      if (!res.ok) return;
+      const json = (await res.json()) as {
+        projects?: ProjectChoice[];
+        memberships?: Record<string, MembershipEntry[]>;
+      };
+      cachedProjects = json.projects ?? [];
+      cachedMemberships = json.memberships ?? {};
+      hydrated = true;
+      emitStore();
+    })
+    .catch(() => {})
+    .finally(() => {
+      if (inflight === run) inflight = null;
+    });
+  inflight = run;
+  return run;
+}
+
+export function invalidateProjectChoicesCache(): void {
+  cachedProjects = null;
+  hydrated = false;
+  void fetchMemberships(true);
 }
 
 export function ProjectAttachButton({
@@ -48,6 +77,7 @@ export function ProjectAttachButton({
   sourceName,
   defaultRole = "evidence",
   compact = true,
+  ultraCompact = false,
 }: {
   itemKey: string;
   itemKind?: string;
@@ -56,23 +86,39 @@ export function ProjectAttachButton({
   sourceName?: string | null;
   defaultRole?: ItemRole;
   compact?: boolean;
+  ultraCompact?: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const [choices, setChoices] = useState<ProjectChoice[]>(cachedChoices ?? []);
+  const [, setTick] = useState(0);
   const [selectedId, setSelectedId] = useState("");
   const [role, setRole] = useState<ItemRole>(defaultRole);
   const [takeaway, setTakeaway] = useState("");
   const [busy, setBusy] = useState(false);
-  const [attached, setAttached] = useState(false);
+  const [removingId, setRemovingId] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const wrapRef = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
+    const onChange = () => setTick((n) => n + 1);
+    storeListeners.add(onChange);
+    if (!hydrated) void fetchMemberships(false);
+    return () => {
+      storeListeners.delete(onChange);
+    };
+  }, []);
+
+  const choices = cachedProjects ?? [];
+  const memberships = cachedMemberships[itemKey] ?? [];
+  const joinedProjectIds = new Set(memberships.map((m) => m.projectId));
+  const availableChoices = choices.filter((c) => !joinedProjectIds.has(c.id));
+
+  useEffect(() => {
     if (!open) return;
-    void loadChoices().then((list) => {
-      setChoices(list);
-      if (list.length > 0 && !selectedId) setSelectedId(list[0]!.id);
-    });
+    if (!hydrated) void fetchMemberships(false);
+    const preferred = availableChoices[0]?.id ?? choices[0]?.id ?? "";
+    if (!selectedId || (joinedProjectIds.has(selectedId) && availableChoices.length > 0)) {
+      setSelectedId(preferred);
+    }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setOpen(false);
     };
@@ -85,7 +131,7 @@ export function ProjectAttachButton({
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("mousedown", onDown);
     };
-  }, [open, selectedId]);
+  }, [open, choices.length, memberships.length]);
 
   const submit = async () => {
     if (!selectedId) return;
@@ -109,7 +155,16 @@ export function ProjectAttachButton({
         setMsg(`归入失败（HTTP ${res.status}）`);
         return;
       }
-      setAttached(true);
+      const json = (await res.json()) as { id?: string };
+      const projectTitle = choices.find((c) => c.id === selectedId)?.title ?? "项目";
+      const prev = cachedMemberships[itemKey] ?? [];
+      const filtered = prev.filter((m) => m.projectId !== selectedId);
+      cachedMemberships[itemKey] = [
+        { itemId: json.id ?? `${selectedId}:${itemKey}`, projectId: selectedId, projectTitle, role },
+        ...filtered,
+      ];
+      emitStore();
+      invalidatePageReuse(["/my-research", "/starred"]);
       setTakeaway("");
       setOpen(false);
     } catch {
@@ -118,6 +173,36 @@ export function ProjectAttachButton({
       setBusy(false);
     }
   };
+
+  const removeMembership = async (entry: MembershipEntry) => {
+    setRemovingId(entry.itemId);
+    setMsg(null);
+    try {
+      const res = await fetch(`/api/site/evobio/workspace/items/${encodeURIComponent(entry.itemId)}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) {
+        setMsg(`移出失败（HTTP ${res.status}）`);
+        return;
+      }
+      cachedMemberships[itemKey] = (cachedMemberships[itemKey] ?? []).filter((m) => m.itemId !== entry.itemId);
+      emitStore();
+      invalidatePageReuse(["/my-research", "/starred"]);
+    } catch {
+      setMsg("网络异常，请重试");
+    } finally {
+      setRemovingId(null);
+    }
+  };
+
+  const attached = memberships.length > 0;
+  const firstProj = memberships[0]?.projectTitle ?? "";
+  const extraCount = memberships.length - 1;
+  const buttonText = attached
+    ? (ultraCompact
+        ? `✓ ${memberships.length}`
+        : `✓ ${firstProj}${extraCount > 0 ? ` +${extraCount}` : ""}`)
+    : (ultraCompact ? "+ 项目" : "+ 归入项目");
 
   return (
     <span ref={wrapRef} className="relative inline-flex">
@@ -129,26 +214,58 @@ export function ProjectAttachButton({
           setOpen((v) => !v);
         }}
         className={`inline-flex shrink-0 items-center gap-1 rounded-full border transition-colors ${
-          compact ? "px-2 py-0.5 text-[11px]" : "rounded-lg px-2.5 py-1 text-ui-caption"
+          ultraCompact
+            ? "px-1.5 py-0.5 text-[10px]"
+            : compact
+              ? "px-2 py-0.5 text-[11px]"
+              : "rounded-lg px-2.5 py-1 text-ui-caption"
         } font-medium ${
           attached
             ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
             : "border-line bg-bg text-ink-3 hover:border-accent hover:text-accent"
         }`}
-        title="归入我的研究项目或基金申报池"
+        title={attached ? `已归入：${memberships.map((m) => m.projectTitle).join("、")}（点击管理）` : "归入我的研究项目或基金申报池"}
       >
-        {attached ? "✓ 已归入项目" : "+ 归入项目"}
+        <span className={attached && compact ? "max-w-[100px] truncate" : ""}>{buttonText}</span>
       </button>
 
       {open && (
         <div
-          onClick={(e) => e.stopPropagation()}
-          className="absolute right-0 top-full z-40 mt-1.5 w-[280px] space-y-2.5 rounded-xl border border-line bg-surface p-3 text-left text-ui-caption shadow-xl"
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          className="absolute right-0 top-full z-50 mt-1.5 w-[290px] max-w-[calc(100vw-2rem)] space-y-2.5 rounded-xl border border-line bg-surface p-3 text-left text-ui-caption shadow-xl"
         >
           <div className="flex items-center justify-between">
             <span className="font-semibold text-ink">归入项目 / 基金</span>
             <button type="button" onClick={() => setOpen(false)} className="text-ink-4 hover:text-ink">×</button>
           </div>
+
+          {memberships.length > 0 && (
+            <div className="space-y-1.5 rounded-lg border border-emerald-500/25 bg-emerald-500/[0.06] p-2">
+              <div className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">已归入项目</div>
+              <ul className="space-y-1">
+                {memberships.map((m) => (
+                  <li key={m.itemId} className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="min-w-0 truncate text-ink">
+                      {m.projectTitle}
+                      <span className="ml-1 text-[10px] text-ink-4">· {ROLE_LABEL[m.role] ?? m.role}</span>
+                    </span>
+                    <button
+                      type="button"
+                      disabled={removingId === m.itemId}
+                      onClick={() => void removeMembership(m)}
+                      className="shrink-0 text-ink-4 hover:text-hot disabled:opacity-50"
+                    >
+                      {removingId === m.itemId ? "移出中" : "移出"}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           {choices.length === 0 ? (
             <div className="space-y-2 py-1 text-ink-3">
               <p>还没有创建项目或基金池。</p>
@@ -164,7 +281,9 @@ export function ProjectAttachButton({
                 className="w-full rounded-lg border border-line bg-bg px-2 py-1.5 text-ink"
               >
                 {choices.map((c) => (
-                  <option key={c.id} value={c.id}>{c.title}</option>
+                  <option key={c.id} value={c.id}>
+                    {c.title}{joinedProjectIds.has(c.id) ? "（已归入·可更新角色）" : ""}
+                  </option>
                 ))}
               </select>
               <div className="flex flex-wrap gap-1">
@@ -197,7 +316,7 @@ export function ProjectAttachButton({
                 onClick={() => void submit()}
                 className="w-full rounded-lg bg-accent px-3 py-1.5 font-medium text-white hover:opacity-90 disabled:opacity-50"
               >
-                {busy ? "保存中..." : "确认归入"}
+                {busy ? "保存中..." : (joinedProjectIds.has(selectedId) ? "更新角色/要点" : "确认归入")}
               </button>
             </>
           )}

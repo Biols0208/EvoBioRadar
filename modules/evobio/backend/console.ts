@@ -14,6 +14,8 @@ import {
   releaseUnknownReceipt,
 } from "@aihot/backend/providers/receipts";
 import { collectSource } from "@aihot/backend/sources/collect";
+import { listedCondition } from "@aihot/backend/publication/scope";
+import { findTopic } from "@aihot/backend/publication/topics";
 import { beijingDate } from "@aihot/contracts/time";
 import { getInsightsPolicy } from "./insights.ts";
 import { getWechatPushStatus } from "./wechat-push.ts";
@@ -587,7 +589,7 @@ const GrantSynthesisSchema = z.object({
 
 export async function synthesizeResearchGaps(input: {
   mode: "deterministic" | "llm";
-  sourceType: "bookmark_tag" | "trend_topic" | "bookmark_ids";
+  sourceType: "bookmark_tag" | "trend_topic" | "bookmark_ids" | "industry_topic";
   sourceValue?: string;
   articleIds?: string[];
   limit?: number;
@@ -652,6 +654,43 @@ export async function synthesizeResearchGaps(input: {
       LEFT JOIN evobio_research_relevance r ON r.article_id = b.article_id
       WHERE ${value === "__all__" ? sql`true` : sql`${value} = ANY(b.tags)`}
       ORDER BY b.saved_at DESC
+      LIMIT ${safeLimit}`;
+  } else if (input.sourceType === "industry_topic") {
+    const topic = findTopic(value);
+    if (!topic) {
+      return {
+        ok: false,
+        mode: "deterministic",
+        paperCount: 0,
+        title: "研究空白与基金选题合成",
+        markdown: "",
+        tokensUsed: 0,
+        error: `未找到主题：${value}`,
+      };
+    }
+    sourceLabel = `主题专题：${topic.name}`;
+    const now = new Date();
+    const pattern = topic.pattern === null ? sql`NULL::text` : sql`${topic.pattern}::text`;
+    rows = await sql`
+      SELECT
+        p.article_id,
+        p.title,
+        m.journal,
+        p.timeline_at::text AS published_at,
+        m.doi,
+        p.url,
+        p.summary,
+        r.scientific_score,
+        r.relevance_score,
+        m.insights
+      FROM publications p
+      LEFT JOIN evobio_paper_metadata m ON m.article_id = p.article_id
+      LEFT JOIN evobio_research_relevance r ON r.article_id = p.article_id
+      WHERE ${listedCondition(now)}
+        AND p.tags && ${topic.tags}::text[]
+        AND (${pattern} IS NULL OR p.title ~* ${pattern} OR coalesce(p.original_title, '') ~* ${pattern}
+          OR (SELECT count(*) FROM unnest(p.tags) AS e(tag) WHERE e.tag LIKE 'entity:%') = 1)
+      ORDER BY coalesce(r.scientific_score, p.score, 0) DESC, p.timeline_at DESC NULLS LAST
       LIMIT ${safeLimit}`;
   } else {
     const [topic] = await sql<{ name: string }[]>`SELECT name FROM evobio_research_topics WHERE slug = ${value} LIMIT 1`;

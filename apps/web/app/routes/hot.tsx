@@ -11,6 +11,7 @@ import type { Screen } from "../components/shell/screens";
 import { L } from "../lib/i18n";
 import { SafeThumb } from "../components/ui/ScholarlyMicroCharts";
 import { ProjectAttachButton } from "../components/ui/ProjectAttachButton";
+import { QuickNotePopover } from "../components/ui/QuickNotePopover";
 import { IconBookmark } from "../components/icons";
 import { toggleStar, useStarred } from "../lib/local-state";
 import type {
@@ -147,7 +148,7 @@ export default function HotPage() {
   const [newName, setNewName] = useState("");
   const [newUrl, setNewUrl] = useState("");
   const [newLang, setNewLang] = useState<"zh" | "en">("zh");
-  const [newMode, setNewMode] = useState<"keyword" | "light" | "all">("keyword");
+  const [newMode, setNewMode] = useState<"keyword" | "light" | "all">("light");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(
@@ -260,7 +261,7 @@ export default function HotPage() {
     setLastAutoReadBatch(null);
   }, [lastAutoReadBatch, persistReadSet]);
 
-  const saveHotFeedback = async (it: HotNewsEntry, label: FeedbackLabel | null, note?: string | null) => {
+  const saveHotFeedback = async (it: HotNewsEntry, label: FeedbackLabel | null, note?: string | null): Promise<boolean> => {
     const prevLabel = it.feedbackLabel ?? null;
     const prevNote = it.feedbackNote ?? null;
     const nextNote = note !== undefined ? (note && note.trim() ? note.trim() : null) : prevNote;
@@ -281,15 +282,17 @@ export default function HotPage() {
       if (!res.ok) {
         setItems((prev) => prev.map((x) => (x.id === it.id ? { ...x, feedbackLabel: prevLabel, feedbackNote: prevNote } : x)));
         setMsg(`标注保存失败（HTTP ${res.status}）`);
-        return;
+        return false;
       }
       if (note !== undefined) {
         setNoteOpenId(null);
         setMsg("已保存热点批注。");
       }
+      return true;
     } catch {
       setItems((prev) => prev.map((x) => (x.id === it.id ? { ...x, feedbackLabel: prevLabel, feedbackNote: prevNote } : x)));
       setMsg("网络异常，标注保存失败。");
+      return false;
     }
   };
 
@@ -410,7 +413,14 @@ export default function HotPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name: newName.trim(), url: newUrl.trim(), lang: newLang, filterMode: newMode }),
       });
-      const out = (await res.json()) as { ok: boolean; keptItems?: number; discoveredFeedUrl?: string; error?: string };
+      const out = (await res.json()) as {
+        ok: boolean;
+        keptItems?: number;
+        parsedCount?: number;
+        format?: "rss" | "json_feed" | "sitemap" | "html" | "none";
+        discoveredFeedUrl?: string;
+        error?: string;
+      };
       if (!res.ok || !out.ok) {
         setMsg(out.error ?? `添加失败（HTTP ${res.status}）`);
         return;
@@ -418,8 +428,26 @@ export default function HotPage() {
       setNewName("");
       setNewUrl("");
       await reloadHot();
-      const autoNote = out.discoveredFeedUrl ? `（已自动发现 RSS：${out.discoveredFeedUrl}）` : "";
-      setMsg(out.error ? `已添加该源${autoNote}，但首次抓取异常：${out.error}` : `已添加并抓取到 ${out.keptItems ?? 0} 条匹配热点${autoNote}。`);
+      const fmtLabel =
+        out.format === "rss"
+          ? "RSS/Atom"
+          : out.format === "json_feed"
+            ? "JSON Feed"
+            : out.format === "sitemap"
+              ? "Sitemap"
+              : out.format === "html"
+                ? "静态博客 HTML"
+                : "";
+      const autoNote = out.discoveredFeedUrl ? `（已自动识别：${out.discoveredFeedUrl}）` : "";
+      const fmtNote = fmtLabel ? ` [${fmtLabel}]` : "";
+      const parsedNote = typeof out.parsedCount === "number" && out.parsedCount > (out.keptItems ?? 0)
+        ? `（共解析 ${out.parsedCount} 条，过滤保留 ${out.keptItems ?? 0} 条）`
+        : "";
+      setMsg(
+        out.error
+          ? `已添加该源${fmtNote}${autoNote}，但首次抓取提示：${out.error}`
+          : `已添加并抓取到 ${out.keptItems ?? 0} 条热点${parsedNote}${fmtNote}${autoNote}。`,
+      );
     } catch {
       setMsg("网络异常，请稍后重试。");
     } finally {
@@ -816,7 +844,37 @@ export default function HotPage() {
                       <span className="rounded border border-sky-400/35 bg-sky-500/10 px-1.5 py-0.5 text-sky-700 dark:text-sky-300">邮件订阅</span>
                     )}
                     <span className="rounded bg-bg px-1.5 py-0.5 text-ink-3">{f.lang === "zh" ? "中文" : "EN"}</span>
-                    <span className="rounded bg-bg px-1.5 py-0.5 text-ink-4">{FILTER_MODE_LABEL[f.filterMode]}</span>
+                    {f.url.startsWith("email://") ? (
+                      <span className="rounded bg-bg px-1.5 py-0.5 text-ink-4">{FILTER_MODE_LABEL[f.filterMode]}</span>
+                    ) : (
+                      <select
+                        value={f.filterMode}
+                        disabled={busy}
+                        onChange={async (e) => {
+                          const nextMode = e.target.value as "keyword" | "light" | "all";
+                          setBusy(true);
+                          try {
+                            const r = await fetch(`/api/site/evobio/hot-news/feeds/${encodeURIComponent(f.id)}`, {
+                              method: "PATCH",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ filterMode: nextMode }),
+                            });
+                            if (r.ok) {
+                              await reloadHot();
+                              setMsg(`已将「${f.name}」过滤模式调整为「${FILTER_MODE_LABEL[nextMode]}」并重新同步。`);
+                            }
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                        aria-label={`${f.name} 过滤模式`}
+                        className="rounded border border-line-soft bg-bg px-1.5 py-0.5 text-[11px] text-ink-2"
+                      >
+                        <option value="keyword">关键词过滤</option>
+                        <option value="light">轻度去噪</option>
+                        <option value="all">全部显示</option>
+                      </select>
+                    )}
                     <span className="num text-ink-4">{f.itemCount} 条</span>
                     <button
                       type="button"
@@ -1417,6 +1475,22 @@ export default function HotPage() {
                         </span>
                       ))}
                     </div>
+                    {readerHot.feedbackNote && (
+                      <div className="mt-3">
+                        <QuickNotePopover
+                          note={readerHot.feedbackNote}
+                          align="left"
+                          onSave={async (nextNote) => {
+                            return saveHotFeedback(readerHot, readerHot.feedbackLabel ?? null, nextNote);
+                          }}
+                        >
+                          <p className="rounded-lg border border-accent/25 bg-accent/[0.06] px-3 py-2 text-ui-caption text-ink-2 hover:border-accent/50">
+                            <span className="mr-1 font-semibold text-accent">批注：</span>
+                            {readerHot.feedbackNote}
+                          </p>
+                        </QuickNotePopover>
+                      </div>
+                    )}
                   </header>
 
                   {readerData?.fallbackNote && (
@@ -1487,6 +1561,12 @@ export default function HotPage() {
                     <IconBookmark size={12} filled={starredIds.has(hotItemBookmarkId(readerHot))} />
                     {starredIds.has(hotItemBookmarkId(readerHot)) ? "已收藏" : "收藏"}
                   </button>
+                  <QuickNotePopover
+                    note={readerHot.feedbackNote ?? null}
+                    onSave={async (nextNote) => {
+                      return saveHotFeedback(readerHot, readerHot.feedbackLabel ?? null, nextNote);
+                    }}
+                  />
                   <ProjectAttachButton
                     itemKey={hotItemBookmarkId(readerHot)}
                     itemKind={isPaperHot ? "paper" : "hot"}

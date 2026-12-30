@@ -302,6 +302,11 @@ export interface SoftwarePackageItem {
   discoveredFromArticleId: string | null;
   mentionCount: number;
   starredBy?: string[];
+  githubStars?: number | null;
+  language?: string | null;
+  discoverySource?: "watchlist" | "github_star" | "github_curated" | "discovered" | string | null;
+  pushedAt?: string | null;
+  isCoreDomain?: boolean;
 }
 
 export interface GithubStarAccountItem {
@@ -315,12 +320,22 @@ export interface GithubStarAccountItem {
   lastError: string | null;
 }
 
+export type SoftwareListMode =
+  | "watched"
+  | "recent_releases"
+  | "github_top"
+  | "github_stars"
+  | "discovered"
+  | "all";
+
 export interface SoftwareListResponse {
-  mode: "watched" | "discovered" | "github_stars" | "all";
+  mode: SoftwareListMode;
   category: string | "all";
   categories: Array<{ key: string; label: string }>;
   items: SoftwarePackageItem[];
   githubAccounts?: GithubStarAccountItem[];
+  counts?: Record<SoftwareListMode, number>;
+  recentReleases?: SoftwarePackageItem[];
   total?: number;
   limit?: number;
   offset?: number;
@@ -342,6 +357,9 @@ export interface DataResourceItem {
   relevanceNote: string | null;
   publishedAt: string | null;
   firstSeenAt: string;
+  relevanceScore?: number | null;
+  scientificScore?: number | null;
+  articleTitle?: string | null;
 }
 
 export interface DataResourcesResponse {
@@ -349,6 +367,12 @@ export interface DataResourcesResponse {
   taxon: string | "all";
   resourceType: string | "all";
   items: DataResourceItem[];
+  counts?: {
+    total: number;
+    focus: number;
+    byRepo: Record<string, number>;
+    byType: Record<string, number>;
+  };
   total?: number;
   limit?: number;
   offset?: number;
@@ -358,6 +382,7 @@ export interface DataResourcesResponse {
 export interface PaperVersionItem {
   articleId: string;
   title: string;
+  originalTitle?: string | null;
   sourceName: string;
   url: string;
   doi: string | null;
@@ -375,12 +400,24 @@ export interface PaperVersionItem {
   firstSeenAt: string;
   evidenceScope: string;
   hasInsights: boolean;
+  scientificScore?: number | null;
+  relevanceScore?: number | null;
+  isStarred?: boolean;
+  feedbackLabel?: FeedbackLabel | null;
+  feedbackNote?: string | null;
+  lagDays?: number | null;
 }
 
 export interface PaperVersionsResponse {
   status: string;
   counts: Record<string, number>;
   items: PaperVersionItem[];
+  radar?: {
+    upgradedRecent30d: number;
+    starredUpgraded: number;
+    avgLagDays: number | null;
+    trackedPreprints: number;
+  };
   total?: number;
   limit?: number;
   offset?: number;
@@ -512,6 +549,27 @@ export type FocalLabDomain =
   | "regulatory_singlecell"
   | "te_polyploidy_cross";
 
+export interface MatchedPiBadge {
+  slug: string;
+  piName: string;
+  institution?: string;
+}
+
+export interface LabMatchedTool {
+  name: string;
+  softwareSlug: string | null;
+  latestVersion: string | null;
+  topicSlug: string | null;
+}
+
+export interface LabOverlapInfo {
+  level: "high" | "medium" | "explore";
+  label: string;
+  matchedAreas: string[];
+  matchedTopics: Array<{ slug: string; name: string }>;
+  matchedTrendSlug: string | null;
+}
+
 export interface LabWorkItem {
   id: string;
   title: string;
@@ -529,6 +587,7 @@ export interface LabWorkItem {
   localArticleId?: string | null;
   hasInsights?: boolean;
   titleZh?: string | null;
+  note?: string | null;
 }
 
 export interface LabEraItem {
@@ -561,6 +620,9 @@ export interface FocalLabItem {
   syncedAt: string | null;
   latestWork?: LabWorkItem | null;
   recentWorksPreview?: LabWorkItem[];
+  matchedTools?: LabMatchedTool[];
+  overlap?: LabOverlapInfo;
+  recent30dCount?: number;
 }
 
 export interface FocalLabDetail extends FocalLabItem {
@@ -582,6 +644,9 @@ export interface FocalLabsResponse {
   domains: Array<{ key: FocalLabDomain; label: string; count: number }>;
   selectedLab: FocalLabDetail | null;
   items: FocalLabItem[];
+  hiddenLabs?: Array<{ slug: string; piName: string; institution: string }>;
+  recent30dWorks?: number;
+  recent90dWorks?: number;
 }
 
 export interface TrendNetworkResponse {
@@ -642,7 +707,9 @@ export interface ItemIntelligenceResponse {
   }>;
   enrichment?: PaperEnrichmentInfo | null;
   feedback?: ReadingFeedbackSummary | null;
+  bookmarkNote?: string | null;
   notes?: ResearchNoteItem[];
+  matchedPis?: MatchedPiBadge[];
 }
 
 export interface CardScholarlyBadge {
@@ -659,6 +726,7 @@ export interface CardScholarlyBadge {
   feedbackNote?: string | null;
   imageUrl?: string | null;
   originalTitle?: string | null;
+  matchedPis?: MatchedPiBadge[];
 }
 
 export interface TodayBriefingResponse {
@@ -831,6 +899,73 @@ export interface ArchivedFeedbackResponse {
   hasMore?: boolean;
 }
 
+export type ArchiveBucket = "filtered" | "completed" | "shelved";
+export type ArchiveAction =
+  | "restore"
+  | "promote_must_read"
+  | "promote_useful"
+  | "toggle_noise"
+  | "edit_note"
+  | "attach_project"
+  | "preview"
+  | "view_clip"
+  | "export_md"
+  | "purge";
+
+export interface ArchiveRegisteredType {
+  type: string;
+  label: string;
+  defaultBucket: ArchiveBucket;
+  count: number;
+  core: boolean;
+}
+
+export interface ArchiveUnifiedEntry {
+  uid: string;
+  entityType: string;
+  entityId: string;
+  bucket: ArchiveBucket;
+  reason: string;
+  title: string;
+  subtitle?: string | null;
+  url?: string | null;
+  sourceName?: string | null;
+  publishedAt?: string | null;
+  summary?: string | null;
+  note?: string | null;
+  tags: string[];
+  scientificScore?: number | null;
+  relevanceScore?: number | null;
+  archivedAt: string;
+  meta?: Record<string, unknown>;
+  actions: ArchiveAction[];
+}
+
+export interface ArchiveNoiseInsight {
+  sourceName: string;
+  count: number;
+  noiseCount: number;
+  neutralCount: number;
+}
+
+export interface UnifiedArchiveResponse {
+  type: string;
+  bucket: "all" | ArchiveBucket;
+  reason: string;
+  counts: {
+    total: number;
+    byBucket: Record<ArchiveBucket, number>;
+    byType: Record<string, number>;
+  };
+  registeredTypes: ArchiveRegisteredType[];
+  noiseInsights: ArchiveNoiseInsight[];
+  items: ArchiveUnifiedEntry[];
+  total: number;
+  limit: number;
+  offset: number;
+  hasMore: boolean;
+}
+
 export interface HotNewsFeedItem {
   id: string;
   name: string;
@@ -923,9 +1058,62 @@ export interface PositiveFeedbackResponse {
 }
 
 export type ResearchProjectKind = "ongoing_grant" | "grant" | "paper" | "direction" | "idea";
-export type ResearchProjectStatus = "active" | "drafting" | "paused" | "completed";
+export type ResearchProjectStatus =
+  | "active"
+  | "drafting"
+  | "paused"
+  | "completed"
+  | "outlining"
+  | "revising"
+  | "submitted"
+  | "under_review"
+  | "major_revision"
+  | "minor_revision"
+  | "accepted"
+  | "published"
+  | "rejected"
+  | "preparing"
+  | "review"
+  | "funded"
+  | "midpoint"
+  | "closing";
 export type ProjectItemRole = "evidence" | "method" | "comparison" | "controversy" | "inspiration";
 export type ResearchNoteType = "idea" | "reading" | "grant" | "experiment";
+export type ProjectThinkMode = "critique" | "grant_outline" | "methods_plan" | "qa";
+
+export interface ProjectStageEntry {
+  at: string;
+  stage: ResearchProjectStatus;
+  version?: string | null;
+  venue?: string | null;
+  note: string;
+}
+
+export interface ProjectThinkResponse {
+  ok: boolean;
+  mode: ProjectThinkMode;
+  projectId: string;
+  projectTitle: string;
+  modelUsed: string;
+  isThinkModel: boolean;
+  title: string;
+  markdown: string;
+  reasoning?: string | null;
+  tokensIn: number;
+  tokensOut: number;
+  paperCount: number;
+  noteCount: number;
+  error?: string;
+}
+
+export interface WorkspaceThinkStatusResponse {
+  enabled: boolean;
+  configuredModel: string;
+  actualModelName: string;
+  isThinkMode: boolean;
+  envVar: string;
+  presets: string[];
+}
 
 export interface ResearchProjectSummary {
   id: string;
@@ -937,11 +1125,15 @@ export interface ResearchProjectSummary {
   keyMethods: string | null;
   deadline: string | null;
   notes: string | null;
+  targetVenue?: string | null;
+  currentVersion?: string | null;
+  stageHistory?: ProjectStageEntry[];
   itemCount: number;
   noteCount: number;
   roleCounts: Record<ProjectItemRole, number>;
   createdAt: string;
   updatedAt: string;
+  archivedAt?: string | null;
 }
 
 export interface ResearchProjectItem {
@@ -973,14 +1165,69 @@ export interface ResearchNoteItem {
 
 export interface SyncedAnnotationItem {
   key: string;
-  source: "bookmark" | "feedback";
+  source: "bookmark" | "feedback" | "hot" | "clip";
   articleId: string;
   title: string;
   sourceName: string;
   label: string | null;
   note: string;
   tags: string[];
+  url?: string | null;
   updatedAt: string;
+}
+
+export interface ProjectMembershipEntry {
+  itemId: string;
+  projectId: string;
+  projectTitle: string;
+  role: ProjectItemRole;
+}
+
+export interface ProjectMembershipsResponse {
+  projects: Array<{ id: string; title: string; kind: ResearchProjectKind; status: ResearchProjectStatus }>;
+  memberships: Record<string, ProjectMembershipEntry[]>;
+}
+
+export interface TopicEnrichmentEntry {
+  slug: string;
+  poolTotal: number;
+  poolRecent: number;
+  latestPool: { id: string; title: string; at: string } | null;
+  isCoreFocus: boolean;
+  personalWeight: number;
+  personalHint: string | null;
+  trend: {
+    slug: string;
+    name: string;
+    status: string;
+    growthFold: number;
+    growthGAdj: number;
+    count30d: number;
+    sparkline: number[];
+  } | null;
+  software: {
+    slug: string;
+    name: string;
+    latestVersion: string | null;
+    repo: string | null;
+    homepage: string | null;
+  } | null;
+}
+
+export interface TopicsEnrichmentResponse {
+  bySlug: Record<string, TopicEnrichmentEntry>;
+  trendToTopic: Record<string, { slug: string; name: string }>;
+  softwareToTopic: Record<string, { slug: string; name: string }>;
+  updatedAt: string;
+}
+
+export interface TopicPoolResponse {
+  slug: string;
+  page: number;
+  pageSize: number;
+  total: number;
+  pageCount: number;
+  items: unknown[];
 }
 
 export interface WorkspaceOverviewResponse {
@@ -1023,6 +1270,7 @@ export interface ClipItem {
   projectNames?: string[];
   createdAt: string;
   updatedAt: string;
+  archivedAt?: string | null;
 }
 
 export interface ClipsListResponse {

@@ -35,6 +35,10 @@ export const PURPOSE_LABELS: Record<string, PurposeMeta> = {
   group_gray: { label: "灰区相似事件复核", tip: "对相似度处于边界的候选论文做二次归组判定" },
   score_tiebreak: { label: "双评分分歧仲裁", tip: "两次独立评分差距较大时的第三次仲裁评分" },
   grant_synthesis: { label: "基金选题/空白深度合成", tip: "仅在你手动点击「AI 深度合成」时触发" },
+  project_think_critique: { label: "我的研究·函评与审稿诊断（思考）", tip: "仅在你于「我的研究」手动点击深度推演时触发，可用 RESEARCH_THINK_MODEL 单独指定思考模型" },
+  project_think_grant: { label: "我的研究·立项依据与假说推演（思考）", tip: "仅在你于「我的研究」手动点击深度推演时触发，可用 RESEARCH_THINK_MODEL 单独指定思考模型" },
+  project_think_methods: { label: "我的研究·技术路线与风险预案（思考）", tip: "仅在你于「我的研究」手动点击深度推演时触发，可用 RESEARCH_THINK_MODEL 单独指定思考模型" },
+  project_think_qa: { label: "我的研究·项目自由科研追问（思考）", tip: "仅在你于「我的研究」手动点击深度推演时触发，可用 RESEARCH_THINK_MODEL 单独指定思考模型" },
 };
 
 export interface TokenUsageRawRow {

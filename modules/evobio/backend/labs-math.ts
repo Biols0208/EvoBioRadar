@@ -2,7 +2,7 @@
 // Zero DB, zero network: safe to reuse in standalone tests.
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import type { FocalLabDomain, LabEraItem, LabWorkItem } from "../shared/types.ts";
+import type { FocalLabDomain, LabEraItem, LabOverlapInfo, LabWorkItem } from "../shared/types.ts";
 
 export interface FocalLabConfigEntry {
   slug: string;
@@ -332,8 +332,189 @@ export function buildLabTrajectory(works: readonly LabWorkItem[]): {
     .sort((a, b) => b.citedByCount - a.citedByCount)
     .slice(0, 8);
   const recentWorks = [...list]
-    .sort((a, b) => (b.year ?? 0) - (a.year ?? 0) || b.citedByCount - a.citedByCount)
+    .sort((a, b) => (b.publishedDate || `${b.year ?? 0}-00-00`).localeCompare(a.publishedDate || `${a.year ?? 0}-00-00`) || b.citedByCount - a.citedByCount)
     .slice(0, 10);
 
   return { topicEvolution, foundationalWorks, recentWorks };
+}
+
+function normDoiKey(raw: string | null | undefined): string {
+  if (!raw) return "";
+  return raw.trim().toLowerCase().replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, "").replace(/^doi:\s*/i, "");
+}
+
+/**
+ * Preserve already-translated Chinese titles when re-syncing OpenAlex / Europe PMC works
+ * so repeated syncs never waste LLM tokens re-translating the same papers.
+ */
+export function mergePreservedTitleZh(
+  incoming: { recentWorks: LabWorkItem[]; foundationalWorks: LabWorkItem[]; topicEvolution: LabEraItem[] },
+  existing: { recentWorks?: LabWorkItem[] | null; foundationalWorks?: LabWorkItem[] | null; topicEvolution?: LabEraItem[] | null },
+): { recentWorks: LabWorkItem[]; foundationalWorks: LabWorkItem[]; topicEvolution: LabEraItem[] } {
+  const byDoi = new Map<string, string>();
+  const byId = new Map<string, string>();
+  const byTitle = new Map<string, string>();
+
+  const record = (w: LabWorkItem | null | undefined) => {
+    if (!w || !w.titleZh || !w.titleZh.trim()) return;
+    const zh = w.titleZh.trim();
+    const d = normDoiKey(w.doi);
+    if (d && !byDoi.has(d)) byDoi.set(d, zh);
+    if (w.id && !byId.has(w.id)) byId.set(w.id, zh);
+    const t = w.title?.trim().toLowerCase();
+    if (t && !byTitle.has(t)) byTitle.set(t, zh);
+  };
+
+  for (const w of existing.recentWorks ?? []) record(w);
+  for (const w of existing.foundationalWorks ?? []) record(w);
+  for (const e of existing.topicEvolution ?? []) record(e.highlightWork);
+
+  const restore = (w: LabWorkItem): LabWorkItem => {
+    if (w.titleZh && w.titleZh.trim()) return w;
+    const d = normDoiKey(w.doi);
+    const t = w.title?.trim().toLowerCase();
+    const zh = (d ? byDoi.get(d) : undefined) ?? (w.id ? byId.get(w.id) : undefined) ?? (t ? byTitle.get(t) : undefined);
+    return zh ? { ...w, titleZh: zh } : w;
+  };
+
+  return {
+    recentWorks: incoming.recentWorks.map(restore),
+    foundationalWorks: incoming.foundationalWorks.map(restore),
+    topicEvolution: incoming.topicEvolution.map((e) => (e.highlightWork ? { ...e, highlightWork: restore(e.highlightWork) } : e)),
+  };
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function splitPiNameParts(piName: string): { first: string; last: string } | null {
+  const clean = piName.replace(/\([^)]*\)/g, "").replace(/\s+/g, " ").trim();
+  const tokens = clean.split(" ").map((x) => x.replace(/\.+$/, "")).filter(Boolean);
+  if (tokens.length < 2) return null;
+  const first = tokens[0]!;
+  const last = tokens[tokens.length - 1]!;
+  if (last.length < 2) return null;
+  return { first, last };
+}
+
+/**
+ * Strictly match an article to a tracked PI (never by bare institution ROR or bare common surname).
+ * Checks: (1) normalized ORCID equality, (2) known DOI membership, (3) strict first-name/initial + surname match.
+ */
+export function matchArticleToPi(
+  article: { author?: string | null; correspondingOrcid?: string | null; doi?: string | null },
+  pi: { piName: string; orcid?: string | null; knownDois?: ReadonlySet<string> },
+): boolean {
+  const artOrcid = normalizeOrcid(article.correspondingOrcid);
+  const piOrcid = normalizeOrcid(pi.orcid);
+  if (artOrcid && piOrcid && artOrcid === piOrcid) return true;
+
+  const artDoi = normDoiKey(article.doi);
+  if (artDoi && pi.knownDois?.has(artDoi)) return true;
+
+  const authorText = article.author?.trim() ?? "";
+  if (!authorText) return false;
+  const parts = splitPiNameParts(pi.piName);
+  if (!parts) return false;
+
+  const lastEsc = escapeRegExp(parts.last);
+  const firstEsc = escapeRegExp(parts.first);
+  const firstInit = escapeRegExp(parts.first[0]!);
+
+  // Full name (either "Dan Macqueen", "Dan L. Macqueen", or "Macqueen, Dan")
+  const fullForward = new RegExp(`(?<![A-Za-z])${firstEsc}(?:\\s+[A-Za-z]\\.?){0,2}\\s+${lastEsc}(?![A-Za-z])`, "i");
+  const fullReverse = new RegExp(`(?<![A-Za-z])${lastEsc}\\s*,\\s*${firstEsc}(?![A-Za-z])`, "i");
+  if (fullForward.test(authorText) || fullReverse.test(authorText)) return true;
+
+  // Initial + surname (requires surname >= 4 chars or explicit initial dot/comma to cut false positives for short surnames like Li/Wu)
+  if (parts.last.length >= 4) {
+    const initForward = new RegExp(`(?<![A-Za-z])${firstInit}\\.?\\s+(?:[A-Za-z]\\.?\\s+)?${lastEsc}(?![A-Za-z])`, "i");
+    const initReverse = new RegExp(`(?<![A-Za-z])${lastEsc}\\s*,?\\s+${firstInit}\\.?(?![A-Za-z])`, "i");
+    if (initForward.test(authorText) || initReverse.test(authorText)) return true;
+  } else {
+    const strictInitForward = new RegExp(`(?<![A-Za-z])${firstInit}\\.\\s+${lastEsc}(?![A-Za-z])`, "i");
+    const strictInitReverse = new RegExp(`(?<![A-Za-z])${lastEsc},\\s*${firstInit}(?![A-Za-z])`, "i");
+    if (strictInitForward.test(authorText) || strictInitReverse.test(authorText)) return true;
+  }
+
+  return false;
+}
+
+/**
+ * Dynamically score overlap between a focal lab and the reader's personal_interests.json profile,
+ * returning clickable industry topics and optional trend slug.
+ */
+export function computePiOverlapWithProfile(
+  lab: { domain: FocalLabDomain; focusAreas: string[]; relevanceToMe: string | null; keyTools: string[] },
+  personalTopics: ReadonlyArray<{ slug: string; label: string; weight: number; tags: string[]; keywords: string[] }>,
+  focalTaxaKeywords: readonly string[],
+  industryTopics: ReadonlyArray<{ slug: string; name: string; tags: string[] }>,
+  trendTopicsByTag: Readonly<Record<string, string>> = {},
+): LabOverlapInfo {
+  const haystack = `${lab.focusAreas.join(" ")} ${lab.relevanceToMe ?? ""} ${lab.keyTools.join(" ")}`.toLowerCase();
+  const matchedAreas: string[] = [];
+  const topicHits = new Map<string, { slug: string; name: string; weight: number; tags: string[] }>();
+  let totalScore = 0;
+
+  const taxaHit = focalTaxaKeywords.some((kw) => kw && haystack.includes(kw.toLowerCase()));
+  if (taxaHit) totalScore += 18;
+  if (lab.domain === "wgd_fish" || lab.domain === "sex_evolution") totalScore += 14;
+
+  for (const pt of personalTopics) {
+    const hitKw = pt.keywords.some((kw) => kw && kw.length >= 2 && haystack.includes(kw.toLowerCase()));
+    if (!hitKw) continue;
+    totalScore += pt.weight;
+    const ind = industryTopics.find((t) => t.slug === pt.slug)
+      ?? industryTopics.find((t) => t.tags.some((tg) => pt.tags.includes(tg)));
+    if (ind && !topicHits.has(ind.slug)) {
+      topicHits.set(ind.slug, { slug: ind.slug, name: ind.name, weight: pt.weight, tags: ind.tags });
+    }
+  }
+
+  for (const area of lab.focusAreas) {
+    const lowerArea = area.toLowerCase();
+    const matched = focalTaxaKeywords.some((kw) => kw && lowerArea.includes(kw.toLowerCase()))
+      || personalTopics.some((pt) => pt.keywords.some((kw) => kw && kw.length >= 2 && lowerArea.includes(kw.toLowerCase())));
+    if (matched) matchedAreas.push(area);
+  }
+
+  const orderedTopics = [...topicHits.values()].sort((a, b) => b.weight - a.weight);
+  let matchedTrendSlug: string | null = null;
+  for (const tp of orderedTopics) {
+    for (const tg of tp.tags) {
+      if (trendTopicsByTag[tg]) {
+        matchedTrendSlug = trendTopicsByTag[tg]!;
+        break;
+      }
+    }
+    if (matchedTrendSlug) break;
+  }
+
+  const level: LabOverlapInfo["level"] = totalScore >= 42 ? "high" : totalScore >= 18 ? "medium" : "explore";
+  const label = level === "high" ? "高重合" : level === "medium" ? "中重合" : "跨界拓展";
+
+  return {
+    level,
+    label,
+    matchedAreas,
+    matchedTopics: orderedTopics.slice(0, 4).map((t) => ({ slug: t.slug, name: t.name })),
+    matchedTrendSlug,
+  };
+}
+
+/** Extract a clean corresponding (last) author name from a multi-author string for quick "+ 关注该 PI" prefill. */
+export function extractCorrespondingAuthorName(authorString: string | null | undefined): string | null {
+  if (!authorString || !authorString.trim()) return null;
+  const cleaned = authorString
+    .replace(/\bet\s+al\.?/gi, "")
+    .replace(/\([^)]*\)/g, "")
+    .replace(/\[[^\]]*\]/g, "")
+    .trim();
+  const parts = cleaned
+    .split(/[;；,，、]|\s+and\s+/i)
+    .map((s) => s.replace(/[*†‡§\d]+$/g, "").replace(/\s+/g, " ").trim())
+    .filter((s) => s.length >= 3 && s.length <= 64 && !/consortium|group|team|collaboration|project|committee/i.test(s));
+  if (parts.length === 0) return null;
+  return parts[parts.length - 1]!;
 }

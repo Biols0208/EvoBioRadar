@@ -19,8 +19,11 @@ import { rememberPreview } from "../item/preview";
 import { Link } from "../../lib/link";
 import { useLocale, useT } from "../../lib/i18n";
 import { getStarred, markRead, toggleStar } from "../../lib/local-state";
-import { patchCachedFeedbackLabel, useScholarlyBadge } from "../../lib/scholarly-badges";
+import { invalidatePageReuse } from "../../lib/page-reuse";
+import { patchCachedFeedbackLabel, patchCachedFeedbackNote, useScholarlyBadge } from "../../lib/scholarly-badges";
 import { QuadrantMicroPlot, SafeThumb } from "../../components/ui/ScholarlyMicroCharts";
+import { QuickNotePopover } from "../../components/ui/QuickNotePopover";
+import { ProjectAttachButton } from "../../components/ui/ProjectAttachButton";
 import type { FeedbackLabel } from "../../../../../modules/evobio/shared/types";
 
 const QUICK_FEEDBACK_OPTIONS: Array<{ key: FeedbackLabel; label: string; title: string; activeCls: string }> = [
@@ -95,9 +98,15 @@ export interface FeedItemProps {
   fields?: string[];
   /** The time the item sits at in its list; phones show it in the source line (desktop: on the rail). */
   at?: string;
+  /** Hide the Selected badge on pages made solely of picks (/). */
+  hideSelectedBadge?: boolean;
+  /** Highlight the top daily pick subtly. */
+  spotlight?: boolean;
+  /** Tighter spacing for 3-column desktop grid. */
+  dense?: boolean;
 }
 
-export const FeedItem = memo(function FeedItem({ item, group, developments, filters, read = false, onOpen, onPreview, onArchived, active = false, showTags = false, tagTopics, currentTopicSlug, fields, at }: FeedItemProps) {
+export const FeedItem = memo(function FeedItem({ item, group, developments, filters, read = false, onOpen, onPreview, onArchived, active = false, showTags = false, tagTopics, currentTopicSlug, fields, at, hideSelectedBadge = false, spotlight = false, dense = false }: FeedItemProps) {
   const t = useT();
   const locale = useLocale();
   const isX = item.channel === "x" && !!item.x;
@@ -129,18 +138,6 @@ export const FeedItem = memo(function FeedItem({ item, group, developments, filt
   };
   const strategyInfo = scholarly?.strategy ? STRATEGY_BADGE[scholarly.strategy] : undefined;
   const showJournal = Boolean(scholarly?.journal && scholarly.journal.trim().toLowerCase() !== item.source.name.trim().toLowerCase());
-  const showScholarlyRow = Boolean(
-    scholarly && (
-      showJournal
-      || scholarly.versionStatus === "preprint_only"
-      || scholarly.versionStatus === "preprint_and_published"
-      || scholarly.versionStatus === "software_release"
-      || scholarly.relevanceScore !== null
-      || scholarly.hasCode
-      || scholarly.hasData
-      || (scholarly.citedByCount !== null && scholarly.citedByCount >= 5)
-    ),
-  );
   const open = () => {
     rememberPreview(item);
     onOpen?.(item.id);
@@ -160,66 +157,88 @@ export const FeedItem = memo(function FeedItem({ item, group, developments, filt
     : [];
 
   const fbVisual = activeFb ? FEEDBACK_VISUAL[activeFb] : null;
+  const spotlightCls = spotlight && !fbVisual
+    ? "lg:border-accent/45 lg:bg-[linear-gradient(180deg,var(--accent-softer)_0%,transparent_28%)]"
+    : "";
+  const padCls = dense ? "lg:px-3.5 lg:py-2.5" : "lg:px-4 lg:py-3";
+
   return (
-    <article className={`relative flex h-full min-w-0 flex-col lg:card lg:card-hover lg:px-4 lg:py-3 ${fbVisual ? fbVisual.cardAccent : ""} ${active ? "lg:ring-1 lg:ring-accent/60" : ""}`} data-item-id={item.id}>
-      <header className="flex min-h-[22px] flex-wrap items-center gap-x-1.5 gap-y-1 text-ui-caption-lg leading-[18px] text-ink-4 lg:min-h-[18px] lg:gap-x-2">
-        <SourceLine item={item} className="text-ink-4" />
-        {at && (
-          <time dateTime={at} className="mono shrink-0 text-ui-caption">
-            · {beijingTime(at)}
-          </time>
-        )}
-        {/* Every pick wears its badge, also in lists made only of picks (精选, a topic): the card looks the same wherever it appears. */}
-        {item.selected && (
-          <span className="hidden lg:inline-flex">
-            {item.sameEvent ? <SameEventBadge /> : <SelectedBadge />}
+    <article className={`relative flex h-full min-w-0 flex-col lg:card lg:card-hover ${padCls} ${fbVisual ? fbVisual.cardAccent : ""} ${spotlightCls} ${active ? "lg:ring-1 lg:ring-accent/60" : ""}`} data-item-id={item.id}>
+      {/* Tier 1: strict single-line header */}
+      <header className="flex min-h-[22px] items-center gap-1.5 text-ui-caption leading-[18px] text-ink-4">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+          {spotlight && (
+            <span className="shrink-0 rounded-full bg-accent px-1.5 py-0 text-[10px] font-semibold leading-[16px] text-white">
+              今日焦点
+            </span>
+          )}
+          {showJournal && !isX ? (
+            <span className="truncate font-medium text-ink-3" title={`${scholarly!.journal} · ${item.source.name}`}>
+              {scholarly!.journal}
+            </span>
+          ) : (
+            <SourceLine item={item} className="truncate text-ink-4" />
+          )}
+          {scholarly?.versionStatus === "preprint_only" && (
+            <span className="shrink-0 rounded-full border border-amber-400/35 bg-amber-500/10 px-1.5 py-0 text-[10px] font-medium leading-[16px] text-amber-700 dark:text-amber-300">预印本</span>
+          )}
+          {scholarly?.versionStatus === "preprint_and_published" && (
+            <span className="shrink-0 rounded-full border border-emerald-400/35 bg-emerald-500/10 px-1.5 py-0 text-[10px] font-medium leading-[16px] text-emerald-700 dark:text-emerald-300">已转正</span>
+          )}
+          {scholarly?.versionStatus === "software_release" && (
+            <span className="shrink-0 rounded-full border border-indigo-400/35 bg-indigo-500/10 px-1.5 py-0 text-[10px] font-medium leading-[16px] text-indigo-700 dark:text-indigo-300">软件</span>
+          )}
+          {at && (
+            <time dateTime={at} className="mono hidden shrink-0 text-[11px] sm:inline">
+              · {beijingTime(at)}
+            </time>
+          )}
+          {!hideSelectedBadge && item.selected && (
+            <span className="hidden shrink-0 lg:inline-flex">
+              {item.sameEvent ? <SameEventBadge /> : <SelectedBadge />}
+            </span>
+          )}
+          {fbVisual && (
+            <span className={`inline-flex shrink-0 items-center rounded-full px-1.5 py-0 text-[10px] leading-[16px] ${fbVisual.badgeCls}`}>
+              {dense ? fbVisual.compactText : fbVisual.badgeText}
+            </span>
+          )}
+        </div>
+        <div className="ml-auto flex shrink-0 items-center gap-1 pl-1">
+          <ScoreLabel score={item.score} compact />
+          {scholarly?.relevanceScore !== null && scholarly?.relevanceScore !== undefined && (
+            <span className={`num rounded-full px-1.5 py-0 text-[11px] leading-[18px] ${scholarly.relevanceScore >= 70 ? "border border-accent/30 bg-accent/10 font-medium text-accent" : "border border-line-soft bg-bg-sunk/60 text-ink-4"}`}>
+              相关{scholarly.relevanceScore}
+            </span>
+          )}
+          {!dense && item.score !== null && scholarly?.relevanceScore !== null && scholarly?.relevanceScore !== undefined && (
+            <span className="hidden xl:inline-flex">
+              <QuadrantMicroPlot
+                scientificScore={item.score}
+                relevanceScore={scholarly.relevanceScore}
+                strategy={scholarly.strategy}
+                size={26}
+              />
+            </span>
+          )}
+          <span className="-my-[8px] -mr-2 inline-flex lg:-my-1 lg:mr-0">
+            <StarButton item={item} className="size-9 lg:size-[26px] lg:touch:before:absolute lg:touch:before:-inset-[9px] lg:touch:before:content-['']" />
           </span>
-        )}
-        {fbVisual ? (
-          <span className={`inline-flex shrink-0 items-center rounded-full px-2 py-0 text-[11px] leading-[18px] ${fbVisual.badgeCls}`}>
-            {fbVisual.badgeText}
-          </span>
-        ) : (
-          <span className="hidden shrink-0 items-center rounded-full border border-dashed border-line px-1.5 py-0 text-[10px] leading-[16px] text-ink-4 lg:inline-flex">
-            待标注
-          </span>
-        )}
-        <span className="relative z-10 inline-flex shrink-0 items-center gap-0.5 text-[11px]">
-          {QUICK_FEEDBACK_OPTIONS.map((opt) => (
-            <button
-              key={opt.key}
-              type="button"
-              onClick={(e) => sendQuickFb(opt.key, e)}
-              className={`rounded px-1.5 py-0.5 transition-colors ${activeFb === opt.key ? opt.activeCls : "text-ink-4 hover:bg-bg-sunk hover:text-ink-2"}`}
-              title={opt.title}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </span>
-        <span className="ml-auto flex shrink-0 items-center gap-1 pl-2 lg:gap-1.5">
-          <span className="hidden lg:inline-flex">
-            <ScoreLabel score={item.score} />
-          </span>
-          <span className="lg:hidden">
-            <ScoreLabel score={item.score} compact />
-          </span>
-          <span className="-my-[11px] -mr-3 inline-flex lg:-my-1 lg:mr-0">
-            <StarButton item={item} className="size-11 lg:size-[26px] lg:touch:before:absolute lg:touch:before:-inset-[9px] lg:touch:before:content-['']" />
-          </span>
-        </span>
+        </div>
       </header>
 
+      {/* Tier 2: focused reading body */}
+      <div className="flex-1 pb-2.5">
       {isX ? (
-        item.summary ? <p className={`mt-1.5 whitespace-pre-line text-ui-body leading-[1.75] line-clamp-5 lg:mt-2 lg:line-clamp-4 ${readTone(read, "text-ink")}`}>
+        item.summary ? <p className={`mt-1.5 whitespace-pre-line text-ui-body leading-[1.7] line-clamp-5 lg:mt-2 lg:line-clamp-4 ${readTone(read, "text-ink")}`}>
           <IntentLink viewTransition to={`/items/${item.id}`} onClick={open} className="after:absolute after:inset-0 after:content-['']">
             {shortAddresses(item.summary)}
           </IntentLink>
         </p> : <IntentLink viewTransition to={`/items/${item.id}`} onClick={open} aria-label={t(`查看 ${item.x!.authorName} 的帖子`, `View ${item.x!.authorName}'s post`)} className="absolute inset-0" />
       ) : (
-        <div className={scholarly?.imageUrl ? "mt-1.5 flex items-start gap-3" : undefined}>
+        <div className={scholarly?.imageUrl ? "mt-2 flex items-start gap-3" : "mt-2"}>
           <div className="min-w-0 flex-1">
-            <h3 className={`line-clamp-2 text-ui-body-lg font-[650] leading-[1.45] ${scholarly?.imageUrl ? "" : "mt-1.5"} ${readTone(read, "text-ink")}`}>
+            <h3 className={`line-clamp-2 ${dense ? "text-ui-body" : "text-ui-body-lg"} font-[650] leading-[1.42] ${readTone(read, "text-ink")}`}>
               <IntentLink viewTransition to={`/items/${item.id}`} onClick={open} className="after:absolute after:inset-0 after:content-['']">
                 {item.title}
               </IntentLink>
@@ -227,13 +246,13 @@ export const FeedItem = memo(function FeedItem({ item, group, developments, filt
             {scholarly?.originalTitle && (
               <p className="mt-0.5 line-clamp-1 text-ui-caption leading-snug text-ink-4" title={scholarly.originalTitle}>{scholarly.originalTitle}</p>
             )}
-            {item.summary && <p className="mt-1.5 line-clamp-2 text-ui-body-sm leading-[1.65] text-ink-3">{shortAddresses(item.summary)}</p>}
+            {item.summary && <p className="mt-1.5 line-clamp-2 text-ui-body-sm leading-[1.6] text-ink-3">{shortAddresses(item.summary)}</p>}
           </div>
           {scholarly?.imageUrl && (
             <SafeThumb
               src={scholarly.imageUrl}
               alt={item.title}
-              className="hidden h-[68px] w-[100px] shrink-0 rounded-lg border border-line-soft bg-bg-sunk object-cover sm:block"
+              className={`hidden shrink-0 rounded-lg border border-line-soft bg-bg-sunk object-cover sm:block ${dense ? "h-[58px] w-[84px]" : "h-[68px] w-[100px]"}`}
             />
           )}
         </div>
@@ -243,78 +262,38 @@ export const FeedItem = memo(function FeedItem({ item, group, developments, filt
       {isX && item.x!.quoted?.text && <QuotedLine quoted={item.x!.quoted} />}
 
       {scholarly?.feedbackNote && (
-        <div className="relative z-10 mt-2 rounded-lg border border-accent/25 bg-accent/[0.06] px-2.5 py-1.5 text-ui-caption leading-relaxed text-ink-2">
-          <span className="mr-1 font-semibold text-accent">批注：</span>
-          {scholarly.feedbackNote}
+        <div className="relative z-10 mt-2">
+          <QuickNotePopover
+            note={scholarly.feedbackNote}
+            align="left"
+            onSave={async (nextNote) => {
+              const res = await fetch(`/api/site/evobio/items/${encodeURIComponent(item.id)}/note`, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ note: nextNote }),
+              });
+              if (!res.ok) return false;
+              patchCachedFeedbackNote(item.id, nextNote);
+              invalidatePageReuse(["/starred", "/my-research"]);
+              return true;
+            }}
+          >
+            <div className="rounded-lg border border-accent/25 bg-accent/[0.06] px-2.5 py-1 text-ui-caption leading-relaxed text-ink-2 transition-colors hover:border-accent/50">
+              <p className="line-clamp-2">
+                <span className="mr-1 font-semibold text-accent">批注：</span>
+                {scholarly.feedbackNote}
+              </p>
+            </div>
+          </QuickNotePopover>
         </div>
       )}
 
-      {(showScholarlyRow || onPreview) && (
-        <div className="relative z-10 mt-auto flex flex-wrap items-center gap-1.5 pt-2 text-ui-caption">
-          {showScholarlyRow && scholarly && (
-            <>
-              {scholarly.versionStatus === "preprint_only" && (
-                <span className="rounded-full border border-amber-400/35 bg-amber-500/10 px-2 py-0.5 font-medium text-amber-700 dark:text-amber-300">预印本</span>
-              )}
-              {scholarly.versionStatus === "preprint_and_published" && (
-                <span className="rounded-full border border-emerald-400/35 bg-emerald-500/10 px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-300">已正式发表</span>
-              )}
-              {scholarly.versionStatus === "software_release" && (
-                <span className="rounded-full border border-indigo-400/35 bg-indigo-500/10 px-2 py-0.5 font-medium text-indigo-700 dark:text-indigo-300">软件更新</span>
-              )}
-              {scholarly.relevanceScore !== null && scholarly.relevanceScore >= 70 && (
-                <span className="num rounded-full border border-accent/30 bg-accent/10 px-2 py-0.5 font-medium text-accent">
-                  相关 {scholarly.relevanceScore}
-                </span>
-              )}
-              {strategyInfo && (
-                <span className={`rounded-full px-2 py-0.5 font-medium ${strategyInfo.cls}`}>{strategyInfo.label}</span>
-              )}
-              {showJournal && (
-                <span className="rounded-full border border-line-soft bg-bg-sunk/60 px-2 py-0.5 text-ink-3">{scholarly.journal}</span>
-              )}
-              {scholarly.relevanceScore !== null && scholarly.relevanceScore < 70 && (
-                <span className="num rounded-full border border-line-soft bg-bg-sunk/50 px-2 py-0.5 text-ink-4">
-                  相关 {scholarly.relevanceScore}
-                </span>
-              )}
-              {scholarly.hasCode && (
-                <span className="mono rounded-full border border-line-soft bg-bg-sunk/60 px-2 py-0.5 text-ink-2">&lt;/&gt; 代码</span>
-              )}
-              {scholarly.hasData && (
-                <span className="rounded-full border border-line-soft bg-bg-sunk/60 px-2 py-0.5 text-ink-3">数据</span>
-              )}
-              {scholarly.citedByCount !== null && scholarly.citedByCount >= 5 && (
-                <span className="num rounded-full border border-line-soft bg-bg-sunk/50 px-2 py-0.5 text-ink-4">引用 {scholarly.citedByCount}</span>
-              )}
-              {item.score !== null && scholarly.relevanceScore !== null && (
-                <span className="hidden sm:inline-flex">
-                  <QuadrantMicroPlot
-                    scientificScore={item.score}
-                    relevanceScore={scholarly.relevanceScore}
-                    strategy={scholarly.strategy}
-                    size={32}
-                  />
-                </span>
-              )}
-            </>
-          )}
-          {onPreview && (
-            <span className="ml-auto inline-flex items-center gap-1">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  onPreview(item);
-                }}
-                className="rounded px-1.5 py-0.5 text-ink-3 transition-colors hover:bg-bg-sunk hover:text-accent"
-                title="快速预览摘要与 10 字段拆解"
-              >
-                预览
-              </button>
-            </span>
-          )}
+      {item.reason && (
+        <div className="mb-2.5 mt-2 rounded-lg bg-bg-sunk/55 px-2.5 py-1.5" title={item.reason}>
+          <p className="line-clamp-2 text-ui-caption leading-[1.55] text-note">
+            <span className="font-medium text-ink-3">{t(`${ITEM_COPY.reasonLabel}：`, `${ENGLISH?.reasonLabel ?? ITEM_COPY.reasonLabel}: `)}</span>
+            {item.reason}
+          </p>
         </div>
       )}
 
@@ -347,14 +326,92 @@ export const FeedItem = memo(function FeedItem({ item, group, developments, filt
         </div>
       )}
 
-      {item.reason && (
-        <div className="mt-1 lg:mt-3 lg:border-t lg:border-line-soft lg:pt-3">
-          <p className="line-clamp-1 text-ui-label leading-[1.65] text-note lg:line-clamp-none lg:leading-[1.75]">{t(`${ITEM_COPY.reasonLabel}：`, `${ENGLISH?.reasonLabel ?? ITEM_COPY.reasonLabel}: `)}{item.reason}</p>
-        </div>
-      )}
-
       {/* Phones: the developments and the duplicate reports open in a sheet. */}
       {folds && <GroupButton group={group} developments={developments} filters={filters} parentId={item.id} />}
+      </div>
+
+      {/* Tier 3: fixed bottom action footer */}
+      <footer className="relative z-10 mt-auto flex flex-wrap items-center gap-1 border-t border-line-soft pt-2 text-[11px]">
+        <span className="inline-flex items-center gap-0.5">
+          {QUICK_FEEDBACK_OPTIONS.map((opt) => (
+            <button
+              key={opt.key}
+              type="button"
+              onClick={(e) => sendQuickFb(opt.key, e)}
+              className={`rounded px-1.5 py-0.5 transition-colors ${activeFb === opt.key ? opt.activeCls : "text-ink-4 hover:bg-bg-sunk hover:text-ink-2"}`}
+              title={opt.title}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </span>
+        <span className="ml-auto flex flex-wrap items-center gap-1.5">
+          {strategyInfo && (
+            <span className={`hidden rounded-full px-1.5 py-0 text-[10px] font-medium leading-[16px] sm:inline-flex ${strategyInfo.cls}`}>
+              {strategyInfo.label}
+            </span>
+          )}
+          {scholarly?.matchedPis && scholarly.matchedPis.length > 0 && scholarly.matchedPis.slice(0, 1).map((pi) => (
+            <Link
+              key={pi.slug}
+              to={`/labs?lab=${encodeURIComponent(pi.slug)}`}
+              onClick={(e) => e.stopPropagation()}
+              className="hidden shrink-0 rounded-full border border-indigo-400/35 bg-indigo-500/10 px-1.5 py-0 text-[10px] font-medium leading-[16px] text-indigo-700 hover:bg-indigo-500/20 sm:inline-flex dark:text-indigo-300"
+              title={`关注的大佬 PI：${pi.piName}${pi.institution ? `（${pi.institution}）` : ""}`}
+            >
+              👤 {pi.piName}
+            </Link>
+          ))}
+          {scholarly?.hasCode && (
+            <span className="mono rounded-full border border-line-soft bg-bg-sunk/60 px-1.5 py-0 text-[10px] leading-[16px] text-ink-2">&lt;/&gt; 代码</span>
+          )}
+          {scholarly?.hasData && (
+            <span className="hidden rounded-full border border-line-soft bg-bg-sunk/60 px-1.5 py-0 text-[10px] leading-[16px] text-ink-3 sm:inline-flex">数据</span>
+          )}
+          {scholarly?.citedByCount !== null && scholarly?.citedByCount !== undefined && scholarly.citedByCount >= 5 && (
+            <span className="num hidden rounded-full border border-line-soft bg-bg-sunk/50 px-1.5 py-0 text-[10px] leading-[16px] text-ink-4 sm:inline-flex">
+              引用 {scholarly.citedByCount}
+            </span>
+          )}
+          <QuickNotePopover
+            note={scholarly?.feedbackNote ?? null}
+            triggerLabel={scholarly?.feedbackNote ? "✎ 改批注" : "✎ 批注"}
+            onSave={async (nextNote) => {
+              const res = await fetch(`/api/site/evobio/items/${encodeURIComponent(item.id)}/note`, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ note: nextNote }),
+              });
+              if (!res.ok) return false;
+              patchCachedFeedbackNote(item.id, nextNote);
+              invalidatePageReuse(["/starred", "/my-research"]);
+              return true;
+            }}
+          />
+          <ProjectAttachButton
+            itemKey={item.id}
+            itemKind="paper"
+            title={item.title}
+            url={`/items/${item.id}`}
+            sourceName={scholarly?.journal || item.source.name}
+            ultraCompact
+          />
+          {onPreview && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onPreview(item);
+              }}
+              className="rounded px-1.5 py-0.5 font-medium text-ink-3 transition-colors hover:bg-bg-sunk hover:text-accent"
+              title="快速预览摘要、完整推荐理由与 10 字段拆解"
+            >
+              预览
+            </button>
+          )}
+        </span>
+      </footer>
     </article>
   );
 });
@@ -473,9 +530,43 @@ export const CompactFeedRow = memo(function CompactFeedRow({
             批注：{scholarly.feedbackNote}
           </span>
         )}
+        {scholarly?.matchedPis && scholarly.matchedPis.length > 0 && scholarly.matchedPis.slice(0, 1).map((pi) => (
+          <Link
+            key={pi.slug}
+            to={`/labs?lab=${encodeURIComponent(pi.slug)}`}
+            onClick={(e) => e.stopPropagation()}
+            className="hidden max-w-[110px] truncate rounded-full border border-indigo-400/35 bg-indigo-500/10 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 hover:bg-indigo-500/20 lg:inline dark:text-indigo-300"
+            title={`关注的大佬 PI：${pi.piName}`}
+          >
+            👤 {pi.piName}
+          </Link>
+        ))}
         {scholarly?.hasCode && (
           <span className="mono rounded border border-line-soft px-1 py-0.5 text-[11px] text-ink-2">&lt;/&gt;</span>
         )}
+        <QuickNotePopover
+          note={scholarly?.feedbackNote ?? null}
+          triggerLabel={scholarly?.feedbackNote ? "✎*" : "✎"}
+          onSave={async (nextNote) => {
+            const res = await fetch(`/api/site/evobio/items/${encodeURIComponent(item.id)}/note`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ note: nextNote }),
+            });
+            if (!res.ok) return false;
+            patchCachedFeedbackNote(item.id, nextNote);
+            invalidatePageReuse(["/starred", "/my-research"]);
+            return true;
+          }}
+        />
+        <ProjectAttachButton
+          itemKey={item.id}
+          itemKind="paper"
+          title={item.title}
+          url={`/items/${item.id}`}
+          sourceName={venue}
+          ultraCompact
+        />
         {onPreview && (
           <button
             type="button"

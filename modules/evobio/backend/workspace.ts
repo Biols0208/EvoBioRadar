@@ -5,6 +5,9 @@ import { config } from "@aihot/backend/config";
 import { sql } from "@aihot/backend/db";
 import type {
   ProjectItemRole,
+  ProjectMembershipEntry,
+  ProjectMembershipsResponse,
+  ProjectStageEntry,
   ResearchNoteItem,
   ResearchNoteType,
   ResearchProjectItem,
@@ -14,6 +17,11 @@ import type {
   SyncedAnnotationItem,
   WorkspaceOverviewResponse,
 } from "../shared/types.ts";
+import { dedupeSyncedAnnotations } from "./topics-math.ts";
+import { updateBookmarkMeta } from "./bookmarks.ts";
+import { saveArticleQuickNote } from "./calibration.ts";
+import { updateHotItemNoteOnly } from "./hot-news.ts";
+import { updateClip } from "./clips.ts";
 import {
   buildProjectBriefMarkdown,
   makeWorkspaceSlug,
@@ -21,8 +29,16 @@ import {
   normalizeNoteType,
   normalizeProjectKind,
   normalizeProjectStatus,
+  normalizeStageHistory,
   normalizeWorkspaceTags,
 } from "./workspace-math.ts";
+
+function isMissingProjectColError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const code = (err as { code?: unknown }).code;
+  const msg = err instanceof Error ? err.message : String(err);
+  return code === "42703" || /column .*(target_venue|current_version|stage_history|archived_at).* does not exist/i.test(msg);
+}
 
 const DISPLAY_BACKUP_PATH = ".data/workspace/evobio-workspace.json";
 
@@ -138,13 +154,26 @@ export async function hydrateWorkspaceFromDiskIfEmpty(): Promise<{ projects: num
 export async function listWorkspaceProjectChoices(): Promise<
   Array<{ id: string; title: string; kind: ResearchProjectKind; status: ResearchProjectStatus }>
 > {
-  const rows = await sql<{ id: string; title: string; kind: string; status: string }[]>`
-    SELECT id, title, kind, status
-    FROM evobio_research_projects
-    ORDER BY
-      CASE status WHEN 'active' THEN 1 WHEN 'drafting' THEN 2 WHEN 'paused' THEN 3 ELSE 4 END,
-      updated_at DESC
-    LIMIT 100`;
+  let rows: Array<{ id: string; title: string; kind: string; status: string }>;
+  try {
+    rows = await sql<{ id: string; title: string; kind: string; status: string }[]>`
+      SELECT id, title, kind, status
+      FROM evobio_research_projects
+      WHERE archived_at IS NULL
+      ORDER BY
+        CASE status WHEN 'active' THEN 1 WHEN 'drafting' THEN 2 WHEN 'paused' THEN 3 ELSE 4 END,
+        updated_at DESC
+      LIMIT 100`;
+  } catch (err) {
+    if (!isMissingProjectColError(err)) throw err;
+    rows = await sql<{ id: string; title: string; kind: string; status: string }[]>`
+      SELECT id, title, kind, status
+      FROM evobio_research_projects
+      ORDER BY
+        CASE status WHEN 'active' THEN 1 WHEN 'drafting' THEN 2 WHEN 'paused' THEN 3 ELSE 4 END,
+        updated_at DESC
+      LIMIT 100`;
+  }
   return rows.map((r) => ({
     id: r.id,
     title: r.title,
@@ -154,25 +183,70 @@ export async function listWorkspaceProjectChoices(): Promise<
 }
 
 export async function queryWorkspaceOverview(opts?: { projectId?: string }): Promise<WorkspaceOverviewResponse> {
-  const [projRows, itemRows, noteRows, bmNotes, fbNotes] = await Promise.all([
-    sql<{
-      id: string;
-      title: string;
-      kind: string;
-      status: string;
-      scientific_goal: string | null;
-      hypothesis: string | null;
-      key_methods: string | null;
-      deadline: string | null;
-      notes: string | null;
-      created_at: Date;
-      updated_at: Date;
-    }[]>`
-      SELECT id, title, kind, status, scientific_goal, hypothesis, key_methods, deadline, notes, created_at, updated_at
-      FROM evobio_research_projects
-      ORDER BY
-        CASE status WHEN 'active' THEN 1 WHEN 'drafting' THEN 2 WHEN 'paused' THEN 3 ELSE 4 END,
-        updated_at DESC`,
+  const fetchProjectRows = async () => {
+    try {
+      return await sql<{
+        id: string;
+        title: string;
+        kind: string;
+        status: string;
+        scientific_goal: string | null;
+        hypothesis: string | null;
+        key_methods: string | null;
+        deadline: string | null;
+        notes: string | null;
+        target_venue: string | null;
+        current_version: string | null;
+        stage_history: unknown;
+        created_at: Date;
+        updated_at: Date;
+      }[]>`
+        SELECT id, title, kind, status, scientific_goal, hypothesis, key_methods, deadline, notes, target_venue, current_version, stage_history, created_at, updated_at
+        FROM evobio_research_projects
+        WHERE archived_at IS NULL
+        ORDER BY
+          CASE status
+            WHEN 'major_revision' THEN 1
+            WHEN 'minor_revision' THEN 2
+            WHEN 'active' THEN 3
+            WHEN 'drafting' THEN 4
+            WHEN 'revising' THEN 5
+            WHEN 'outlining' THEN 6
+            WHEN 'preparing' THEN 7
+            WHEN 'under_review' THEN 8
+            WHEN 'review' THEN 9
+            WHEN 'submitted' THEN 10
+            WHEN 'funded' THEN 11
+            WHEN 'midpoint' THEN 12
+            WHEN 'closing' THEN 13
+            WHEN 'paused' THEN 14
+            WHEN 'rejected' THEN 15
+            ELSE 16
+          END,
+          updated_at DESC`;
+    } catch (err) {
+      if (!isMissingProjectColError(err)) throw err;
+      const legacy = await sql<{
+        id: string;
+        title: string;
+        kind: string;
+        status: string;
+        scientific_goal: string | null;
+        hypothesis: string | null;
+        key_methods: string | null;
+        deadline: string | null;
+        notes: string | null;
+        created_at: Date;
+        updated_at: Date;
+      }[]>`
+        SELECT id, title, kind, status, scientific_goal, hypothesis, key_methods, deadline, notes, created_at, updated_at
+        FROM evobio_research_projects
+        ORDER BY updated_at DESC`;
+      return legacy.map((r) => ({ ...r, target_venue: null, current_version: null, stage_history: [] }));
+    }
+  };
+  const [projRows, itemRows, noteRows, bmNotes, fbNotes, hotNotes, clipNotes] = await Promise.all([
+    fetchProjectRows(),
     sql<{
       id: string;
       project_id: string;
@@ -219,6 +293,18 @@ export async function queryWorkspaceOverview(opts?: { projectId?: string }): Pro
       WHERE f.note IS NOT NULL AND btrim(f.note) <> ''
       ORDER BY f.updated_at DESC
       LIMIT 80`,
+    sql<{ id: string; feed_name: string; title: string; title_zh: string | null; url: string; feedback_label: string | null; feedback_note: string; published_at: Date }[]>`
+      SELECT id, feed_name, title, title_zh, url, feedback_label, feedback_note, published_at
+      FROM evobio_hot_items
+      WHERE feedback_note IS NOT NULL AND btrim(feedback_note) <> ''
+      ORDER BY published_at DESC
+      LIMIT 80`.catch(() => []),
+    sql<{ id: string; source_name: string; title: string; url: string | null; note: string; tags: string[] | null; updated_at: Date }[]>`
+      SELECT id, source_name, title, url, note, tags, updated_at
+      FROM evobio_clips
+      WHERE note IS NOT NULL AND btrim(note) <> ''
+      ORDER BY updated_at DESC
+      LIMIT 80`.catch(() => []),
   ]);
 
   const roleCountMap = new Map<string, Record<ProjectItemRole, number>>();
@@ -247,6 +333,9 @@ export async function queryWorkspaceOverview(opts?: { projectId?: string }): Pro
     keyMethods: r.key_methods,
     deadline: r.deadline,
     notes: r.notes,
+    targetVenue: r.target_venue ?? null,
+    currentVersion: r.current_version ?? null,
+    stageHistory: normalizeStageHistory(r.stage_history),
     itemCount: itemCountMap.get(r.id) ?? 0,
     noteCount: noteCountMap.get(r.id) ?? 0,
     roleCounts: roleCountMap.get(r.id) ?? { evidence: 0, method: 0, comparison: 0, controversy: 0, inspiration: 0 },
@@ -286,7 +375,7 @@ export async function queryWorkspaceOverview(opts?: { projectId?: string }): Pro
       updatedAt: n.updated_at.toISOString(),
     }));
 
-  const syncedAnnotations: SyncedAnnotationItem[] = [
+  const rawSynced: SyncedAnnotationItem[] = [
     ...bmNotes.map((b) => ({
       key: `bm:${b.article_id}`,
       source: "bookmark" as const,
@@ -296,6 +385,7 @@ export async function queryWorkspaceOverview(opts?: { projectId?: string }): Pro
       label: null,
       note: b.note,
       tags: Array.isArray(b.tags) ? b.tags : [],
+      url: b.article_id.startsWith("hot-item:") || b.article_id.startsWith("pi-work:") ? null : `/items/${b.article_id}`,
       updatedAt: b.updated_at.toISOString(),
     })),
     ...fbNotes.map((f) => ({
@@ -307,9 +397,35 @@ export async function queryWorkspaceOverview(opts?: { projectId?: string }): Pro
       label: f.label,
       note: f.note,
       tags: [],
+      url: `/items/${f.article_id}`,
       updatedAt: f.updated_at.toISOString(),
     })),
-  ].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    ...hotNotes.map((h) => ({
+      key: `hot:${h.id}`,
+      source: "hot" as const,
+      articleId: `hot-item:${h.id}`,
+      title: h.title_zh || h.title,
+      sourceName: h.feed_name || "热点",
+      label: h.feedback_label,
+      note: h.feedback_note,
+      tags: [],
+      url: h.url || "/hot",
+      updatedAt: h.published_at.toISOString(),
+    })),
+    ...clipNotes.map((c) => ({
+      key: `clip:${c.id}`,
+      source: "clip" as const,
+      articleId: `clip:${c.id}`,
+      title: c.title,
+      sourceName: c.source_name || "剪藏",
+      label: null,
+      note: c.note,
+      tags: Array.isArray(c.tags) ? c.tags : [],
+      url: c.url || "/clips",
+      updatedAt: c.updated_at.toISOString(),
+    })),
+  ];
+  const syncedAnnotations = dedupeSyncedAnnotations(rawSynced);
 
   return {
     projects,
@@ -329,23 +445,58 @@ export async function createWorkspaceProject(input: {
   keyMethods?: string | null;
   deadline?: string | null;
   notes?: string | null;
+  targetVenue?: string | null;
+  currentVersion?: string | null;
 }): Promise<{ id: string }> {
   const id = makeWorkspaceSlug("proj", input.title);
-  await sql`
-    INSERT INTO evobio_research_projects (id, title, kind, status, scientific_goal, hypothesis, key_methods, deadline, notes, created_at, updated_at)
-    VALUES (
-      ${id},
-      ${input.title.trim().slice(0, 140)},
-      ${normalizeProjectKind(input.kind)},
-      ${normalizeProjectStatus(input.status)},
-      ${input.scientificGoal?.trim().slice(0, 2000) || null},
-      ${input.hypothesis?.trim().slice(0, 2000) || null},
-      ${input.keyMethods?.trim().slice(0, 2000) || null},
-      ${input.deadline?.trim().slice(0, 80) || null},
-      ${input.notes?.trim().slice(0, 4000) || null},
-      now(),
-      now()
-    )`;
+  const kind = normalizeProjectKind(input.kind);
+  const status = normalizeProjectStatus(input.status);
+  const targetVenue = input.targetVenue?.trim().slice(0, 120) || null;
+  const currentVersion = input.currentVersion?.trim().slice(0, 60) || null;
+  const initialHistory: ProjectStageEntry[] = [{
+    at: new Date().toISOString(),
+    stage: status,
+    version: currentVersion ?? "v0.1",
+    venue: targetVenue,
+    note: kind === "paper" ? "创建论文稿件工作台" : "创建项目/基金工作台",
+  }];
+  try {
+    await sql`
+      INSERT INTO evobio_research_projects (id, title, kind, status, scientific_goal, hypothesis, key_methods, deadline, notes, target_venue, current_version, stage_history, created_at, updated_at)
+      VALUES (
+        ${id},
+        ${input.title.trim().slice(0, 140)},
+        ${kind},
+        ${status},
+        ${input.scientificGoal?.trim().slice(0, 2000) || null},
+        ${input.hypothesis?.trim().slice(0, 2000) || null},
+        ${input.keyMethods?.trim().slice(0, 2000) || null},
+        ${input.deadline?.trim().slice(0, 80) || null},
+        ${input.notes?.trim().slice(0, 4000) || null},
+        ${targetVenue},
+        ${currentVersion},
+        ${JSON.stringify(initialHistory)}::jsonb,
+        now(),
+        now()
+      )`;
+  } catch (err) {
+    if (!isMissingProjectColError(err)) throw err;
+    await sql`
+      INSERT INTO evobio_research_projects (id, title, kind, status, scientific_goal, hypothesis, key_methods, deadline, notes, created_at, updated_at)
+      VALUES (
+        ${id},
+        ${input.title.trim().slice(0, 140)},
+        ${kind},
+        ${status},
+        ${input.scientificGoal?.trim().slice(0, 2000) || null},
+        ${input.hypothesis?.trim().slice(0, 2000) || null},
+        ${input.keyMethods?.trim().slice(0, 2000) || null},
+        ${input.deadline?.trim().slice(0, 80) || null},
+        ${input.notes?.trim().slice(0, 4000) || null},
+        now(),
+        now()
+      )`;
+  }
   await atomicWriteWorkspaceBackup();
   return { id };
 }
@@ -361,24 +512,103 @@ export async function updateWorkspaceProject(
     keyMethods?: string | null;
     deadline?: string | null;
     notes?: string | null;
+    targetVenue?: string | null;
+    currentVersion?: string | null;
   },
 ): Promise<boolean> {
   const [cur] = await sql<{ id: string }[]>`SELECT id FROM evobio_research_projects WHERE id = ${id}`;
   if (!cur) return false;
-  await sql`
-    UPDATE evobio_research_projects SET
-      title = COALESCE(${patch.title ? patch.title.trim().slice(0, 140) : null}, title),
-      kind = COALESCE(${patch.kind ? normalizeProjectKind(patch.kind) : null}, kind),
-      status = COALESCE(${patch.status ? normalizeProjectStatus(patch.status) : null}, status),
-      scientific_goal = CASE WHEN ${patch.scientificGoal !== undefined} THEN ${patch.scientificGoal?.trim().slice(0, 2000) || null} ELSE scientific_goal END,
-      hypothesis = CASE WHEN ${patch.hypothesis !== undefined} THEN ${patch.hypothesis?.trim().slice(0, 2000) || null} ELSE hypothesis END,
-      key_methods = CASE WHEN ${patch.keyMethods !== undefined} THEN ${patch.keyMethods?.trim().slice(0, 2000) || null} ELSE key_methods END,
-      deadline = CASE WHEN ${patch.deadline !== undefined} THEN ${patch.deadline?.trim().slice(0, 80) || null} ELSE deadline END,
-      notes = CASE WHEN ${patch.notes !== undefined} THEN ${patch.notes?.trim().slice(0, 4000) || null} ELSE notes END,
-      updated_at = now()
-    WHERE id = ${id}`;
+  try {
+    await sql`
+      UPDATE evobio_research_projects SET
+        title = COALESCE(${patch.title ? patch.title.trim().slice(0, 140) : null}, title),
+        kind = COALESCE(${patch.kind ? normalizeProjectKind(patch.kind) : null}, kind),
+        status = COALESCE(${patch.status ? normalizeProjectStatus(patch.status) : null}, status),
+        scientific_goal = CASE WHEN ${patch.scientificGoal !== undefined} THEN ${patch.scientificGoal?.trim().slice(0, 2000) || null} ELSE scientific_goal END,
+        hypothesis = CASE WHEN ${patch.hypothesis !== undefined} THEN ${patch.hypothesis?.trim().slice(0, 2000) || null} ELSE hypothesis END,
+        key_methods = CASE WHEN ${patch.keyMethods !== undefined} THEN ${patch.keyMethods?.trim().slice(0, 2000) || null} ELSE key_methods END,
+        deadline = CASE WHEN ${patch.deadline !== undefined} THEN ${patch.deadline?.trim().slice(0, 80) || null} ELSE deadline END,
+        notes = CASE WHEN ${patch.notes !== undefined} THEN ${patch.notes?.trim().slice(0, 4000) || null} ELSE notes END,
+        target_venue = CASE WHEN ${patch.targetVenue !== undefined} THEN ${patch.targetVenue?.trim().slice(0, 120) || null} ELSE target_venue END,
+        current_version = CASE WHEN ${patch.currentVersion !== undefined} THEN ${patch.currentVersion?.trim().slice(0, 60) || null} ELSE current_version END,
+        updated_at = now()
+      WHERE id = ${id}`;
+  } catch (err) {
+    if (!isMissingProjectColError(err)) throw err;
+    await sql`
+      UPDATE evobio_research_projects SET
+        title = COALESCE(${patch.title ? patch.title.trim().slice(0, 140) : null}, title),
+        kind = COALESCE(${patch.kind ? normalizeProjectKind(patch.kind) : null}, kind),
+        status = COALESCE(${patch.status ? normalizeProjectStatus(patch.status) : null}, status),
+        scientific_goal = CASE WHEN ${patch.scientificGoal !== undefined} THEN ${patch.scientificGoal?.trim().slice(0, 2000) || null} ELSE scientific_goal END,
+        hypothesis = CASE WHEN ${patch.hypothesis !== undefined} THEN ${patch.hypothesis?.trim().slice(0, 2000) || null} ELSE hypothesis END,
+        key_methods = CASE WHEN ${patch.keyMethods !== undefined} THEN ${patch.keyMethods?.trim().slice(0, 2000) || null} ELSE key_methods END,
+        deadline = CASE WHEN ${patch.deadline !== undefined} THEN ${patch.deadline?.trim().slice(0, 80) || null} ELSE deadline END,
+        notes = CASE WHEN ${patch.notes !== undefined} THEN ${patch.notes?.trim().slice(0, 4000) || null} ELSE notes END,
+        updated_at = now()
+      WHERE id = ${id}`;
+  }
   await atomicWriteWorkspaceBackup();
   return true;
+}
+
+export async function appendProjectStageLog(
+  id: string,
+  input: {
+    stage: ResearchProjectStatus;
+    version?: string | null;
+    venue?: string | null;
+    note: string;
+  },
+): Promise<{ ok: boolean; stageHistory?: ProjectStageEntry[]; error?: string }> {
+  const cleanNote = input.note.trim().slice(0, 2000);
+  if (!cleanNote) return { ok: false, error: "请填写阶段/版本变更或审稿意见内容。" };
+  const stage = normalizeProjectStatus(input.stage);
+  const version = input.version?.trim().slice(0, 60) || null;
+  const venue = input.venue?.trim().slice(0, 120) || null;
+  try {
+    const [row] = await sql<{ stage_history: unknown }[]>`
+      SELECT stage_history FROM evobio_research_projects WHERE id = ${id} LIMIT 1`;
+    if (!row) return { ok: false, error: "project_not_found" };
+    const nextHistory: ProjectStageEntry[] = [
+      ...normalizeStageHistory(row.stage_history),
+      { at: new Date().toISOString(), stage, version, venue, note: cleanNote },
+    ].slice(-100);
+    await sql`
+      UPDATE evobio_research_projects SET
+        status = ${stage},
+        current_version = COALESCE(${version}, current_version),
+        target_venue = COALESCE(${venue}, target_venue),
+        stage_history = ${JSON.stringify(nextHistory)}::jsonb,
+        updated_at = now()
+      WHERE id = ${id}`;
+    await atomicWriteWorkspaceBackup();
+    return { ok: true, stageHistory: nextHistory };
+  } catch (err) {
+    if (isMissingProjectColError(err)) {
+      return { ok: false, error: "数据库尚未执行 0366 迁移，请部署重启以启用版本/审稿日志。" };
+    }
+    throw err;
+  }
+}
+
+export async function setProjectArchived(id: string, archived: boolean, note?: string | null): Promise<boolean> {
+  try {
+    const cleanNote = note === undefined ? undefined : (note && note.trim() ? note.trim().slice(0, 4000) : null);
+    const res = await sql`
+      UPDATE evobio_research_projects
+      SET archived_at = ${archived ? sql`now()` : sql`NULL`},
+          notes = CASE WHEN ${cleanNote !== undefined} THEN ${cleanNote ?? null} ELSE notes END,
+          updated_at = now()
+      WHERE id = ${id}
+      RETURNING id`;
+    if (res.length === 0) return false;
+    await atomicWriteWorkspaceBackup();
+    return true;
+  } catch (err) {
+    if (isMissingProjectColError(err)) return false;
+    throw err;
+  }
 }
 
 export async function deleteWorkspaceProject(id: string): Promise<boolean> {
@@ -524,6 +754,68 @@ export async function deleteWorkspaceNote(id: string): Promise<boolean> {
     return true;
   }
   return false;
+}
+
+export async function queryProjectMemberships(): Promise<ProjectMembershipsResponse> {
+  const [projects, rows] = await Promise.all([
+    listWorkspaceProjectChoices(),
+    sql<{ item_id: string; project_id: string; project_title: string; item_key: string; role: string }[]>`
+      SELECT
+        pi.id AS item_id,
+        pi.project_id,
+        rp.title AS project_title,
+        pi.item_key,
+        pi.role
+      FROM evobio_project_items pi
+      JOIN evobio_research_projects rp ON rp.id = pi.project_id
+      ORDER BY pi.added_at DESC
+      LIMIT 2000`.catch(() => []),
+  ]);
+  const memberships: Record<string, ProjectMembershipEntry[]> = {};
+  for (const r of rows) {
+    const list = memberships[r.item_key] ?? [];
+    list.push({
+      itemId: r.item_id,
+      projectId: r.project_id,
+      projectTitle: r.project_title,
+      role: normalizeItemRole(r.role),
+    });
+    memberships[r.item_key] = list;
+  }
+  return { projects, memberships };
+}
+
+export async function updateSyncedAnnotation(input: {
+  source: "bookmark" | "feedback" | "hot" | "clip";
+  key: string;
+  note: string | null;
+}): Promise<{ ok: boolean; note: string | null }> {
+  const cleanNote = input.note && input.note.trim() ? input.note.trim().slice(0, 1000) : null;
+  if (input.source === "clip") {
+    const clipId = input.key.startsWith("clip:") ? input.key.slice("clip:".length) : input.key;
+    const updated = await updateClip(clipId, { note: cleanNote });
+    return { ok: Boolean(updated), note: updated?.note ?? null };
+  }
+  if (input.source === "hot") {
+    const hotId = input.key.startsWith("hot-item:")
+      ? input.key.slice("hot-item:".length)
+      : input.key.startsWith("hot:")
+        ? input.key.slice("hot:".length)
+        : input.key;
+    const res = await updateHotItemNoteOnly(hotId, cleanNote);
+    return { ok: res.ok, note: res.feedbackNote };
+  }
+  if (input.source === "bookmark") {
+    const articleId = input.key.replace(/^(?:bm:|fb:)/, "");
+    await updateBookmarkMeta(articleId, { note: cleanNote });
+    if (articleId.startsWith("hot-item:")) {
+      await updateHotItemNoteOnly(articleId.slice("hot-item:".length), cleanNote).catch(() => {});
+    }
+    return { ok: true, note: cleanNote };
+  }
+  const articleId = input.key.replace(/^(?:bm:|fb:)/, "");
+  const res = await saveArticleQuickNote(articleId, cleanNote);
+  return { ok: res.ok, note: res.note };
 }
 
 export async function exportProjectBrief(projectId: string): Promise<{ filename: string; markdown: string } | null> {
