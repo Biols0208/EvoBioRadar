@@ -504,10 +504,6 @@ export async function addCustomHotFeed(input: {
   }
 }
 
-export async function toggleHotFeed(id: string, enabled: boolean): Promise<boolean> {
-  return updateHotFeedConfig(id, { enabled });
-}
-
 export async function updateHotFeedConfig(
   id: string,
   patch: { enabled?: boolean; filterMode?: HotFeedFilterMode; lang?: HotFeedLang },

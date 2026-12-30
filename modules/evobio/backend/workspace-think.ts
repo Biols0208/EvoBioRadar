@@ -198,6 +198,8 @@ export async function runProjectDeepThink(
       temperature: thinkMode ? 0.6 : 0.3,
       maxTokens: 3200,
       timeoutMs: 150_000,
+      stream: true,
+      freshConnection: true,
     });
 
   let res: Awaited<ReturnType<typeof runCall>>;

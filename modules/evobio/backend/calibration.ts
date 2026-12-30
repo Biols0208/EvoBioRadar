@@ -13,7 +13,6 @@ import { syncExistingBookmarkNote, upsertBookmark } from "./bookmarks.ts";
 import { normalizeBookmarkInput } from "./bookmarks-math.ts";
 import { classifyBookmarkContentKind, classifyHotContentKind } from "./content-kind.ts";
 import type {
-  ArchivedFeedbackResponse,
   CalibrationOverrides,
   CalibrationReportResponse,
   FeedbackLabel,
@@ -439,112 +438,6 @@ export async function queryPositiveFeedback(opts: {
     offset: safeOffset,
     hasMore: safeOffset + combined.length < totalCount,
     items: combined,
-  };
-}
-
-export async function queryArchivedFeedback(opts: {
-  label?: string;
-  q?: string;
-  limit?: number;
-  offset?: number;
-} = {}): Promise<ArchivedFeedbackResponse> {
-  const safeLimit = Math.max(1, Math.min(opts.limit ?? 48, 200));
-  const safeOffset = Math.max(0, Math.min(Math.floor(opts.offset ?? 0), 20_000));
-  const filterLabel: "all" | "neutral" | "noise" =
-    opts.label === "neutral" || opts.label === "noise" ? opts.label : "all";
-  const keyword = opts.q?.trim() ? opts.q.trim() : null;
-  const pattern = keyword ? `%${keyword}%` : null;
-
-  const [countRows, totalRows, rows] = await Promise.all([
-    sql<{ neutral: number; noise: number }[]>`
-      SELECT
-        count(*) FILTER (WHERE label = 'neutral')::int AS neutral,
-        count(*) FILTER (WHERE label = 'noise')::int AS noise
-      FROM evobio_reading_feedback
-      WHERE label IN ('neutral', 'noise')`,
-    sql<{ n: number }[]>`
-      SELECT count(*)::int AS n
-      FROM evobio_reading_feedback fb
-      JOIN articles a ON a.id = fb.article_id
-      LEFT JOIN publications p ON p.article_id = fb.article_id
-      LEFT JOIN sources s ON s.id = coalesce(p.source_id, a.source_id, fb.source_id)
-      LEFT JOIN evobio_paper_metadata m ON m.article_id = fb.article_id
-      WHERE fb.label IN ('neutral', 'noise')
-        ${filterLabel !== "all" ? sql`AND fb.label = ${filterLabel}` : sql``}
-        ${pattern ? sql`AND (
-          coalesce(p.title, a.title) ILIKE ${pattern}
-          OR coalesce(m.journal, '') ILIKE ${pattern}
-          OR coalesce(fb.note, '') ILIKE ${pattern}
-          OR coalesce(s.name, '') ILIKE ${pattern}
-        )` : sql``}`,
-    sql<{
-      article_id: string;
-      title: string;
-      summary: string | null;
-      url: string | null;
-      journal: string | null;
-      source_name: string;
-      published_at: Date | null;
-      label: "neutral" | "noise";
-      note: string | null;
-      scientific_score: number | null;
-      relevance_score: number | null;
-      updated_at: Date;
-    }[]>`
-      SELECT
-        fb.article_id,
-        coalesce(p.title, a.title) AS title,
-        p.summary,
-        coalesce(p.url, a.url) AS url,
-        m.journal,
-        coalesce(s.name, fb.source_id, 'unknown') AS source_name,
-        coalesce(p.timeline_at, a.published_at, a.discovered_at) AS published_at,
-        fb.label,
-        fb.note,
-        fb.scientific_score,
-        fb.relevance_score,
-        fb.updated_at
-      FROM evobio_reading_feedback fb
-      JOIN articles a ON a.id = fb.article_id
-      LEFT JOIN publications p ON p.article_id = fb.article_id
-      LEFT JOIN sources s ON s.id = coalesce(p.source_id, a.source_id, fb.source_id)
-      LEFT JOIN evobio_paper_metadata m ON m.article_id = fb.article_id
-      WHERE fb.label IN ('neutral', 'noise')
-        ${filterLabel !== "all" ? sql`AND fb.label = ${filterLabel}` : sql``}
-        ${pattern ? sql`AND (
-          coalesce(p.title, a.title) ILIKE ${pattern}
-          OR coalesce(m.journal, '') ILIKE ${pattern}
-          OR coalesce(fb.note, '') ILIKE ${pattern}
-          OR coalesce(s.name, '') ILIKE ${pattern}
-        )` : sql``}
-      ORDER BY fb.updated_at DESC
-      LIMIT ${safeLimit}
-      OFFSET ${safeOffset}`,
-  ]);
-
-  const counts = countRows[0] ?? { neutral: 0, noise: 0 };
-  const total = totalRows[0]?.n ?? 0;
-  return {
-    filterLabel,
-    counts: { total: counts.neutral + counts.noise, neutral: counts.neutral, noise: counts.noise },
-    total,
-    limit: safeLimit,
-    offset: safeOffset,
-    hasMore: safeOffset + rows.length < total,
-    items: rows.map((r) => ({
-      articleId: r.article_id,
-      title: r.title,
-      summary: r.summary,
-      url: r.url,
-      journal: r.journal,
-      sourceName: r.source_name,
-      publishedAt: r.published_at ? r.published_at.toISOString() : null,
-      label: r.label,
-      note: r.note,
-      scientificScore: r.scientific_score,
-      relevanceScore: r.relevance_score,
-      updatedAt: r.updated_at.toISOString(),
-    })),
   };
 }
 

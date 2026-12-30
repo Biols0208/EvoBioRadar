@@ -1,9 +1,13 @@
 // Local PostgreSQL + atomic JSON mirror persistence for EvoBioRadar V9.0 research workspace.
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { config } from "@aihot/backend/config";
 import { sql } from "@aihot/backend/db";
+import { beijingDate } from "@aihot/contracts/time";
 import type {
+  CalendarOverviewResponse,
+  CalendarReminderCategory,
+  CalendarReminderPriority,
   ProjectItemRole,
   ProjectMembershipEntry,
   ProjectMembershipsResponse,
@@ -17,6 +21,14 @@ import type {
   SyncedAnnotationItem,
   WorkspaceOverviewResponse,
 } from "../shared/types.ts";
+import { atomicWriteText, createSerializedTask } from "./atomic-file.ts";
+import {
+  mergeCalendarEvents,
+  normalizeCalendarDate,
+  normalizeReminderCategory,
+  normalizeReminderPriority,
+  type CalendarReminderInput,
+} from "./calendar-math.ts";
 import { dedupeSyncedAnnotations } from "./topics-math.ts";
 import { updateBookmarkMeta } from "./bookmarks.ts";
 import { saveArticleQuickNote } from "./calibration.ts";
@@ -40,28 +52,66 @@ function isMissingProjectColError(err: unknown): boolean {
   return code === "42703" || /column .*(target_venue|current_version|stage_history|archived_at).* does not exist/i.test(msg);
 }
 
+function isMissingRemindersTableError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const code = (err as { code?: unknown }).code;
+  const msg = err instanceof Error ? err.message : String(err);
+  return code === "42P01" || /evobio_calendar_reminders.*does not exist/i.test(msg);
+}
+
 const DISPLAY_BACKUP_PATH = ".data/workspace/evobio-workspace.json";
 
 function backupFilePath(): string {
   return path.join(config.dataDir, "workspace", "evobio-workspace.json");
 }
 
-async function atomicWriteWorkspaceBackup(): Promise<void> {
+async function listAllRemindersRaw(): Promise<CalendarReminderInput[]> {
   try {
-    const overview = await queryWorkspaceOverview();
+    const rows = await sql<{
+      id: string;
+      title: string;
+      due_date: string;
+      category: string;
+      priority: string;
+      project_id: string | null;
+      note: string | null;
+      done: boolean;
+    }[]>`
+      SELECT id, title, due_date, category, priority, project_id, note, done
+      FROM evobio_calendar_reminders
+      ORDER BY done ASC, due_date ASC, created_at DESC
+      LIMIT 500`;
+    return rows.map((r) => ({
+      id: r.id,
+      title: r.title,
+      dueDate: r.due_date,
+      category: r.category,
+      priority: r.priority,
+      projectId: r.project_id,
+      note: r.note,
+      done: Boolean(r.done),
+    }));
+  } catch (err) {
+    if (isMissingRemindersTableError(err)) return [];
+    throw err;
+  }
+}
+
+const atomicWriteWorkspaceBackup = createSerializedTask(async (): Promise<void> => {
+  try {
+    const [overview, reminders] = await Promise.all([
+      queryWorkspaceOverview({ includeArchived: true }),
+      listAllRemindersRaw(),
+    ]);
     const target = backupFilePath();
-    await mkdir(path.dirname(target), { recursive: true });
-    const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
-    await writeFile(
-      tmp,
-      `${JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), projects: overview.projects, items: overview.items, notes: overview.notes }, null, 2)}\n`,
-      "utf8",
+    await atomicWriteText(
+      target,
+      `${JSON.stringify({ version: 2, updatedAt: new Date().toISOString(), projects: overview.projects, items: overview.items, notes: overview.notes, reminders }, null, 2)}\n`,
     );
-    await rename(tmp, target);
   } catch (err) {
     console.warn("[evobio.workspace] Backup write skipped:", err);
   }
-}
+});
 
 export async function hydrateWorkspaceFromDiskIfEmpty(): Promise<{ projects: number; items: number; notes: number }> {
   const [[projCount], [noteCount]] = await Promise.all([
@@ -75,6 +125,7 @@ export async function hydrateWorkspaceFromDiskIfEmpty(): Promise<{ projects: num
     projects?: Array<Record<string, unknown>>;
     items?: Array<Record<string, unknown>>;
     notes?: Array<Record<string, unknown>>;
+    reminders?: Array<Record<string, unknown>>;
   };
   try {
     const raw = await readFile(backupFilePath(), "utf8");
@@ -88,22 +139,50 @@ export async function hydrateWorkspaceFromDiskIfEmpty(): Promise<{ projects: num
   if (Array.isArray(parsed.projects)) {
     for (const p of parsed.projects) {
       if (typeof p.id !== "string" || typeof p.title !== "string") continue;
-      const res = await sql`
-        INSERT INTO evobio_research_projects (id, title, kind, status, scientific_goal, hypothesis, key_methods, deadline, notes)
-        VALUES (
-          ${p.id},
-          ${p.title.slice(0, 140)},
-          ${normalizeProjectKind(typeof p.kind === "string" ? p.kind : undefined)},
-          ${normalizeProjectStatus(typeof p.status === "string" ? p.status : undefined)},
-          ${typeof p.scientificGoal === "string" ? p.scientificGoal : null},
-          ${typeof p.hypothesis === "string" ? p.hypothesis : null},
-          ${typeof p.keyMethods === "string" ? p.keyMethods : null},
-          ${typeof p.deadline === "string" ? p.deadline : null},
-          ${typeof p.notes === "string" ? p.notes : null}
-        )
-        ON CONFLICT (id) DO NOTHING
-        RETURNING id`;
-      if (res.length > 0) projects++;
+      const stageHistoryJson = JSON.stringify(normalizeStageHistory(p.stageHistory));
+      try {
+        const res = await sql`
+          INSERT INTO evobio_research_projects (
+            id, title, kind, status, scientific_goal, hypothesis, key_methods, deadline, notes,
+            target_venue, current_version, stage_history, archived_at
+          )
+          VALUES (
+            ${p.id},
+            ${p.title.slice(0, 140)},
+            ${normalizeProjectKind(typeof p.kind === "string" ? p.kind : undefined)},
+            ${normalizeProjectStatus(typeof p.status === "string" ? p.status : undefined)},
+            ${typeof p.scientificGoal === "string" ? p.scientificGoal : null},
+            ${typeof p.hypothesis === "string" ? p.hypothesis : null},
+            ${typeof p.keyMethods === "string" ? p.keyMethods : null},
+            ${typeof p.deadline === "string" ? p.deadline : null},
+            ${typeof p.notes === "string" ? p.notes : null},
+            ${typeof p.targetVenue === "string" ? p.targetVenue : null},
+            ${typeof p.currentVersion === "string" ? p.currentVersion : null},
+            ${stageHistoryJson}::jsonb,
+            ${typeof p.archivedAt === "string" ? p.archivedAt : null}::timestamptz
+          )
+          ON CONFLICT (id) DO NOTHING
+          RETURNING id`;
+        if (res.length > 0) projects++;
+      } catch (err) {
+        if (!isMissingProjectColError(err)) throw err;
+        const res = await sql`
+          INSERT INTO evobio_research_projects (id, title, kind, status, scientific_goal, hypothesis, key_methods, deadline, notes)
+          VALUES (
+            ${p.id},
+            ${p.title.slice(0, 140)},
+            ${normalizeProjectKind(typeof p.kind === "string" ? p.kind : undefined)},
+            ${normalizeProjectStatus(typeof p.status === "string" ? p.status : undefined)},
+            ${typeof p.scientificGoal === "string" ? p.scientificGoal : null},
+            ${typeof p.hypothesis === "string" ? p.hypothesis : null},
+            ${typeof p.keyMethods === "string" ? p.keyMethods : null},
+            ${typeof p.deadline === "string" ? p.deadline : null},
+            ${typeof p.notes === "string" ? p.notes : null}
+          )
+          ON CONFLICT (id) DO NOTHING
+          RETURNING id`;
+        if (res.length > 0) projects++;
+      }
     }
   }
   if (Array.isArray(parsed.items)) {
@@ -148,6 +227,30 @@ export async function hydrateWorkspaceFromDiskIfEmpty(): Promise<{ projects: num
       if (res.length > 0) notes++;
     }
   }
+  if (Array.isArray(parsed.reminders)) {
+    for (const r of parsed.reminders) {
+      if (typeof r.id !== "string" || typeof r.title !== "string" || typeof r.dueDate !== "string") continue;
+      const normDate = normalizeCalendarDate(r.dueDate);
+      if (!normDate) continue;
+      try {
+        await sql`
+          INSERT INTO evobio_calendar_reminders (id, title, due_date, category, priority, project_id, note, done)
+          VALUES (
+            ${r.id},
+            ${r.title.slice(0, 180)},
+            ${normDate.dueDate},
+            ${normalizeReminderCategory(typeof r.category === "string" ? r.category : null)},
+            ${normalizeReminderPriority(typeof r.priority === "string" ? r.priority : null)},
+            ${typeof r.projectId === "string" ? r.projectId : null},
+            ${typeof r.note === "string" ? r.note.slice(0, 500) : null},
+            ${Boolean(r.done)}
+          )
+          ON CONFLICT (id) DO NOTHING`;
+      } catch (err) {
+        if (!isMissingRemindersTableError(err)) throw err;
+      }
+    }
+  }
   return { projects, items, notes };
 }
 
@@ -182,7 +285,8 @@ export async function listWorkspaceProjectChoices(): Promise<
   }));
 }
 
-export async function queryWorkspaceOverview(opts?: { projectId?: string }): Promise<WorkspaceOverviewResponse> {
+export async function queryWorkspaceOverview(opts?: { projectId?: string; includeArchived?: boolean }): Promise<WorkspaceOverviewResponse> {
+  const includeArchived = Boolean(opts?.includeArchived);
   const fetchProjectRows = async () => {
     try {
       return await sql<{
@@ -198,12 +302,13 @@ export async function queryWorkspaceOverview(opts?: { projectId?: string }): Pro
         target_venue: string | null;
         current_version: string | null;
         stage_history: unknown;
+        archived_at: Date | null;
         created_at: Date;
         updated_at: Date;
       }[]>`
-        SELECT id, title, kind, status, scientific_goal, hypothesis, key_methods, deadline, notes, target_venue, current_version, stage_history, created_at, updated_at
+        SELECT id, title, kind, status, scientific_goal, hypothesis, key_methods, deadline, notes, target_venue, current_version, stage_history, archived_at, created_at, updated_at
         FROM evobio_research_projects
-        WHERE archived_at IS NULL
+        ${includeArchived ? sql`` : sql`WHERE archived_at IS NULL`}
         ORDER BY
           CASE status
             WHEN 'major_revision' THEN 1
@@ -242,7 +347,7 @@ export async function queryWorkspaceOverview(opts?: { projectId?: string }): Pro
         SELECT id, title, kind, status, scientific_goal, hypothesis, key_methods, deadline, notes, created_at, updated_at
         FROM evobio_research_projects
         ORDER BY updated_at DESC`;
-      return legacy.map((r) => ({ ...r, target_venue: null, current_version: null, stage_history: [] }));
+      return legacy.map((r) => ({ ...r, target_venue: null, current_version: null, stage_history: [], archived_at: null }));
     }
   };
   const [projRows, itemRows, noteRows, bmNotes, fbNotes, hotNotes, clipNotes] = await Promise.all([
@@ -336,6 +441,7 @@ export async function queryWorkspaceOverview(opts?: { projectId?: string }): Pro
     targetVenue: r.target_venue ?? null,
     currentVersion: r.current_version ?? null,
     stageHistory: normalizeStageHistory(r.stage_history),
+    archivedAt: r.archived_at ? r.archived_at.toISOString() : null,
     itemCount: itemCountMap.get(r.id) ?? 0,
     noteCount: noteCountMap.get(r.id) ?? 0,
     roleCounts: roleCountMap.get(r.id) ?? { evidence: 0, method: 0, comparison: 0, controversy: 0, inspiration: 0 },
@@ -566,24 +672,28 @@ export async function appendProjectStageLog(
   const stage = normalizeProjectStatus(input.stage);
   const version = input.version?.trim().slice(0, 60) || null;
   const venue = input.venue?.trim().slice(0, 120) || null;
+  const entryJson = JSON.stringify([{ at: new Date().toISOString(), stage, version, venue, note: cleanNote }]);
   try {
-    const [row] = await sql<{ stage_history: unknown }[]>`
-      SELECT stage_history FROM evobio_research_projects WHERE id = ${id} LIMIT 1`;
-    if (!row) return { ok: false, error: "project_not_found" };
-    const nextHistory: ProjectStageEntry[] = [
-      ...normalizeStageHistory(row.stage_history),
-      { at: new Date().toISOString(), stage, version, venue, note: cleanNote },
-    ].slice(-100);
-    await sql`
+    const [updated] = await sql<{ stage_history: unknown }[]>`
       UPDATE evobio_research_projects SET
         status = ${stage},
         current_version = COALESCE(${version}, current_version),
         target_venue = COALESCE(${venue}, target_venue),
-        stage_history = ${JSON.stringify(nextHistory)}::jsonb,
+        stage_history = (
+          SELECT coalesce(jsonb_agg(elem ORDER BY ord ASC), '[]'::jsonb)
+          FROM (
+            SELECT elem, ord
+            FROM jsonb_array_elements(coalesce(evobio_research_projects.stage_history, '[]'::jsonb) || ${entryJson}::jsonb) WITH ORDINALITY AS t(elem, ord)
+            ORDER BY ord DESC
+            LIMIT 100
+          ) recent
+        ),
         updated_at = now()
-      WHERE id = ${id}`;
+      WHERE id = ${id}
+      RETURNING stage_history`;
+    if (!updated) return { ok: false, error: "project_not_found" };
     await atomicWriteWorkspaceBackup();
-    return { ok: true, stageHistory: nextHistory };
+    return { ok: true, stageHistory: normalizeStageHistory(updated.stage_history) };
   } catch (err) {
     if (isMissingProjectColError(err)) {
       return { ok: false, error: "数据库尚未执行 0366 迁移，请部署重启以启用版本/审稿日志。" };
@@ -634,7 +744,7 @@ export async function attachItemToProject(
 ): Promise<{ ok: boolean; id?: string; error?: string }> {
   const [proj] = await sql<{ id: string }[]>`SELECT id FROM evobio_research_projects WHERE id = ${projectId}`;
   if (!proj) return { ok: false, error: "project_not_found" };
-  const id = makeWorkspaceSlug("pi", input.itemKey);
+  const id = makeWorkspaceSlug("pi", `${projectId}-${input.itemKey}`);
   const itemKey = input.itemKey.trim().slice(0, 180);
   await sql`
     INSERT INTO evobio_project_items (id, project_id, item_key, item_kind, title, url, source_name, role, takeaway, added_at)
@@ -759,17 +869,35 @@ export async function deleteWorkspaceNote(id: string): Promise<boolean> {
 export async function queryProjectMemberships(): Promise<ProjectMembershipsResponse> {
   const [projects, rows] = await Promise.all([
     listWorkspaceProjectChoices(),
-    sql<{ item_id: string; project_id: string; project_title: string; item_key: string; role: string }[]>`
-      SELECT
-        pi.id AS item_id,
-        pi.project_id,
-        rp.title AS project_title,
-        pi.item_key,
-        pi.role
-      FROM evobio_project_items pi
-      JOIN evobio_research_projects rp ON rp.id = pi.project_id
-      ORDER BY pi.added_at DESC
-      LIMIT 2000`.catch(() => []),
+    (async () => {
+      try {
+        return await sql<{ item_id: string; project_id: string; project_title: string; item_key: string; role: string }[]>`
+          SELECT
+            pi.id AS item_id,
+            pi.project_id,
+            rp.title AS project_title,
+            pi.item_key,
+            pi.role
+          FROM evobio_project_items pi
+          JOIN evobio_research_projects rp ON rp.id = pi.project_id
+          WHERE rp.archived_at IS NULL
+          ORDER BY pi.added_at DESC
+          LIMIT 2000`;
+      } catch (err) {
+        if (!isMissingProjectColError(err)) return [];
+        return await sql<{ item_id: string; project_id: string; project_title: string; item_key: string; role: string }[]>`
+          SELECT
+            pi.id AS item_id,
+            pi.project_id,
+            rp.title AS project_title,
+            pi.item_key,
+            pi.role
+          FROM evobio_project_items pi
+          JOIN evobio_research_projects rp ON rp.id = pi.project_id
+          ORDER BY pi.added_at DESC
+          LIMIT 2000`.catch(() => []);
+      }
+    })(),
   ]);
   const memberships: Record<string, ProjectMembershipEntry[]> = {};
   for (const r of rows) {
@@ -819,10 +947,155 @@ export async function updateSyncedAnnotation(input: {
 }
 
 export async function exportProjectBrief(projectId: string): Promise<{ filename: string; markdown: string } | null> {
-  const overview = await queryWorkspaceOverview({ projectId });
+  const overview = await queryWorkspaceOverview({ projectId, includeArchived: true });
   const project = overview.projects.find((p) => p.id === projectId);
   if (!project) return null;
   const markdown = buildProjectBriefMarkdown(project, overview.items, overview.notes);
   const safeName = project.title.replace(/[^\w\u4e00-\u9fff-]+/g, "_").slice(0, 40) || project.id;
   return { filename: `${safeName}.md`, markdown };
+}
+
+export async function queryCalendarOverview(opts?: {
+  month?: string | null;
+  now?: Date;
+}): Promise<CalendarOverviewResponse> {
+  const now = opts?.now ?? new Date();
+  const today = beijingDate(now.toISOString());
+  const month = opts?.month && /^\d{4}-\d{2}$/.test(opts.month.trim())
+    ? opts.month.trim()
+    : today.slice(0, 7);
+
+  const [overview, reminders] = await Promise.all([
+    queryWorkspaceOverview({ includeArchived: false }),
+    listAllRemindersRaw(),
+  ]);
+
+  const events = mergeCalendarEvents({
+    today,
+    projects: overview.projects.map((p) => ({
+      id: p.id,
+      title: p.title,
+      kind: p.kind,
+      status: p.status,
+      deadline: p.deadline,
+      targetVenue: p.targetVenue ?? null,
+      currentVersion: p.currentVersion ?? null,
+      archivedAt: p.archivedAt ?? null,
+    })),
+    reminders,
+  });
+
+  const active = events.filter((e) => !e.done);
+  const urgentCount = active.filter((e) => e.daysLeft <= 7).length;
+  const upcomingCount = active.length;
+
+  return {
+    today,
+    month,
+    events,
+    urgentCount,
+    upcomingCount,
+  };
+}
+
+export async function createCalendarReminder(input: {
+  title: string;
+  dueDate: string;
+  category?: string | null;
+  priority?: string | null;
+  projectId?: string | null;
+  note?: string | null;
+}): Promise<{ ok: boolean; id?: string; error?: string }> {
+  const title = input.title.trim().slice(0, 180);
+  if (!title) return { ok: false, error: "请填写提醒事项标题。" };
+  const parsedDate = normalizeCalendarDate(input.dueDate);
+  if (!parsedDate) return { ok: false, error: "日期格式无效（支持 YYYY-MM-DD 或 YYYY-MM）。" };
+  const category: CalendarReminderCategory = normalizeReminderCategory(input.category);
+  const priority: CalendarReminderPriority = normalizeReminderPriority(input.priority);
+  const projectId = input.projectId?.trim() || null;
+  const note = input.note?.trim().slice(0, 500) || null;
+  const id = makeWorkspaceSlug("rem", title);
+
+  try {
+    await sql`
+      INSERT INTO evobio_calendar_reminders (id, title, due_date, category, priority, project_id, note, done, created_at, updated_at)
+      VALUES (${id}, ${title}, ${parsedDate.dueDate}, ${category}, ${priority}, ${projectId}, ${note}, false, now(), now())`;
+    void atomicWriteWorkspaceBackup();
+    return { ok: true, id };
+  } catch (err) {
+    if (isMissingRemindersTableError(err)) {
+      return { ok: false, error: "数据库尚未执行 0379 日历表迁移，请重新部署启动后使用。" };
+    }
+    throw err;
+  }
+}
+
+export async function updateCalendarReminder(
+  id: string,
+  patch: {
+    title?: string;
+    dueDate?: string;
+    category?: string;
+    priority?: string;
+    projectId?: string | null;
+    note?: string | null;
+    done?: boolean;
+  },
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const [existing] = await sql<{
+      id: string;
+      title: string;
+      due_date: string;
+      category: string;
+      priority: string;
+      project_id: string | null;
+      note: string | null;
+      done: boolean;
+    }[]>`SELECT id, title, due_date, category, priority, project_id, note, done FROM evobio_calendar_reminders WHERE id = ${id} LIMIT 1`;
+    if (!existing) return { ok: false, error: "reminder_not_found" };
+
+    const nextTitle = patch.title !== undefined ? patch.title.trim().slice(0, 180) || existing.title : existing.title;
+    let nextDue = existing.due_date;
+    if (patch.dueDate !== undefined) {
+      const parsed = normalizeCalendarDate(patch.dueDate);
+      if (!parsed) return { ok: false, error: "日期格式无效。" };
+      nextDue = parsed.dueDate;
+    }
+    const nextCat = patch.category !== undefined ? normalizeReminderCategory(patch.category) : existing.category;
+    const nextPri = patch.priority !== undefined ? normalizeReminderPriority(patch.priority) : existing.priority;
+    const nextProj = patch.projectId !== undefined ? (patch.projectId?.trim() || null) : existing.project_id;
+    const nextNote = patch.note !== undefined ? (patch.note?.trim().slice(0, 500) || null) : existing.note;
+    const nextDone = patch.done !== undefined ? Boolean(patch.done) : existing.done;
+
+    await sql`
+      UPDATE evobio_calendar_reminders SET
+        title = ${nextTitle},
+        due_date = ${nextDue},
+        category = ${nextCat},
+        priority = ${nextPri},
+        project_id = ${nextProj},
+        note = ${nextNote},
+        done = ${nextDone},
+        updated_at = now()
+      WHERE id = ${id}`;
+    void atomicWriteWorkspaceBackup();
+    return { ok: true };
+  } catch (err) {
+    if (isMissingRemindersTableError(err)) {
+      return { ok: false, error: "数据库尚未执行 0379 日历表迁移。" };
+    }
+    throw err;
+  }
+}
+
+export async function deleteCalendarReminder(id: string): Promise<{ ok: boolean }> {
+  try {
+    await sql`DELETE FROM evobio_calendar_reminders WHERE id = ${id}`;
+    void atomicWriteWorkspaceBackup();
+    return { ok: true };
+  } catch (err) {
+    if (isMissingRemindersTableError(err)) return { ok: false };
+    throw err;
+  }
 }

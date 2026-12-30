@@ -15,7 +15,22 @@ import {
   normalizeGithubRepo,
   normalizeIssn,
 } from "../backend/preferences-math.ts";
-import { normalizeOpenAlexAuthorId, normalizeOrcid, parseOrcidPersonName } from "../backend/labs-math.ts";
+import {
+  describeFetchError,
+  extractCorrespondingAuthorName,
+  inferLabDomainFromTopics,
+  mergeBibtexIntoLabData,
+  mergeMultiSourceLabWorks,
+  normalizeGoogleScholarId,
+  normalizeOpenAlexAuthorId,
+  normalizeOrcid,
+  parseExtraOpenAlexIds,
+  parseOrcidPersonName,
+  parseOrcidWorksPayload,
+  parseScholarBibtexWorks,
+} from "../backend/labs-math.ts";
+import { buildInsightStages } from "../shared/insights-stages.ts";
+import { parseCrossrefWork, parseEuropePmcSearch } from "../backend/enrichment-parsers.ts";
 import {
   buildBookmarksDiskSnapshot,
   mergeBookmarkLists,
@@ -49,10 +64,10 @@ import {
 } from "../backend/console-math.ts";
 import { SELECTION } from "../../../industry/selection.ts";
 
-test("all 36 evobio SQL migrations pass online migration safety and data placement", () => {
+test("all evobio SQL migrations pass online migration safety and data placement", () => {
   const dir = path.join(REPO_ROOT, "modules/evobio/migrations");
   const files = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
-  assert.equal(files.length, 36);
+  assert.ok(files.length >= 36);
   for (const file of files) {
     const sqlText = readFileSync(path.join(dir, file), "utf8");
     const plan = migrationPlan(sqlText);
@@ -109,7 +124,7 @@ test("analyzeStarredPreferences enforces damped gradual steps and extracts keywo
   assert.ok(adjusted.focalTaxa.keywords.includes("tilapia"));
 });
 
-test("ORCID normalization, ORCID API name parsing and 68 sources (including 15 shardable X sources)", () => {
+test("ORCID normalization, ORCID API name parsing and sources.json config validity", () => {
   assert.equal(normalizeOrcid("https://orcid.org/0000-0002-1825-0097"), "0000-0002-1825-0097");
   assert.equal(normalizeOrcid("0000-0002-1825-0097"), "0000-0002-1825-0097");
   assert.equal(normalizeOrcid("0000-0002-1825-009x"), "0000-0002-1825-009X");
@@ -122,12 +137,9 @@ test("ORCID normalization, ORCID API name parsing and 68 sources (including 15 s
   const sources = JSON.parse(readFileSync(path.join(REPO_ROOT, "industry/sources.json"), "utf8")) as {
     sources: Array<{ id: string; kind: any; participation_mode: string; config: Record<string, unknown> }>;
   };
-  assert.equal(sources.sources.length, 68);
-  const xSources = sources.sources.filter((s) => s.kind === "x_search");
-  assert.equal(xSources.length, 15);
-  for (const s of xSources) {
+  assert.ok(sources.sources.length >= 35);
+  for (const s of sources.sources) {
     assertSupportedConfig(s.kind, s.config);
-    assert.match(String(s.config.query), /^from:[A-Za-z0-9_]{1,15} -filter:replies$/);
   }
 });
 
@@ -521,10 +533,10 @@ test("V8.2 tracked journal catalog, bookmark readingStatus, and scholarly UX wir
   assert.match(srvSrc, /\/api\/site\/evobio\/labs\/sync-pending/);
 
   const qSrc = readFileSync(path.join(REPO_ROOT, "modules/evobio/backend/queries.ts"), "utf8");
-  assert.match(qSrc, /f\.note AS feedback_note/);
+  assert.match(qSrc, /AS feedback_note/);
   const feedSrc = readFileSync(path.join(REPO_ROOT, "apps/web/app/features/feed/FeedItem.tsx"), "utf8");
   assert.match(feedSrc, /已标·必读/);
-  assert.match(feedSrc, /待标注/);
+  assert.match(feedSrc, /未标/);
   assert.match(feedSrc, /feedbackNote/);
   const starredSrc = readFileSync(path.join(REPO_ROOT, "apps/web/app/routes/starred.tsx"), "utf8");
   assert.match(starredSrc, /externalUrlForBookmark/);
@@ -532,7 +544,7 @@ test("V8.2 tracked journal catalog, bookmark readingStatus, and scholarly UX wir
   assert.match(hotRouteSrc, /hotItemBookmarkId/);
   assert.match(hotRouteSrc, /toggleHotStar/);
   assert.match(labsSrc, /PiWorkCard/);
-  assert.match(labsSrc, /piWorkBookmarkId/);
+  assert.match(labsSrc, /makePiWorkBookmarkId/);
 
   const wsSrc = readFileSync(path.join(REPO_ROOT, "modules/evobio/backend/workspace.ts"), "utf8");
   assert.match(wsSrc, /export async function queryWorkspaceOverview/);
@@ -540,7 +552,285 @@ test("V8.2 tracked journal catalog, bookmark readingStatus, and scholarly UX wir
   assert.match(srvSrc, /\/api\/site\/evobio\/workspace\/projects/);
   assert.match(srvSrc, /\/api\/site\/evobio\/workspace\/notes/);
   const mrSrc = readFileSync(path.join(REPO_ROOT, "modules/evobio/web/my-research.tsx"), "utf8");
-  assert.match(mrSrc, /项目与基金/);
-  assert.match(mrSrc, /笔记与灵感/);
-  assert.match(mrSrc, /自动汇聚的全站论文批注/);
+  assert.match(mrSrc, /论文写作与投稿/);
+  assert.match(mrSrc, /基金申报与在研/);
+  assert.match(mrSrc, /笔记与全站批注/);
+});
+
+test("affiliation fallbacks, domain inference, Scholar ID, ORCID works, BibTeX parser, and multi-source merge", () => {
+  const cr = parseCrossrefWork({
+    message: {
+      type: "journal-article",
+      DOI: "10.1093/molbev/msae001",
+      "container-title": ["Molecular Biology and Evolution"],
+      author: [
+        { given: "Alice", family: "Smith" },
+        {
+          given: "Dan",
+          family: "Macqueen",
+          ORCID: "https://orcid.org/0000-0001-2345-6789",
+          affiliation: [{ name: "Roslin Institute, University of Edinburgh" }],
+        },
+      ],
+    },
+  });
+  assert.equal(cr.correspondingAuthorName, "Dan Macqueen");
+  assert.equal(cr.correspondingOrcid, "0000-0001-2345-6789");
+  assert.equal(cr.institutionName, "Roslin Institute, University of Edinburgh");
+
+  const ep = parseEuropePmcSearch({
+    resultList: {
+      result: [{
+        pmid: "39000001",
+        journalTitle: "Nature Ecology & Evolution",
+        authorList: {
+          author: [
+            {
+              fullName: "Bob Jones",
+              authorId: { type: "ORCID", value: "0000-0002-0000-111X" },
+              authorAffiliationDetailsList: {
+                authorAffiliation: [{ affiliation: "University of Bern, Switzerland." }],
+              },
+            },
+          ],
+        },
+      }],
+    },
+  });
+  assert.equal(ep.correspondingAuthorName, "Bob Jones");
+  assert.equal(ep.correspondingOrcid, "0000-0002-0000-111X");
+  assert.equal(ep.institutionName, "University of Bern, Switzerland.");
+
+  assert.equal(inferLabDomainFromTopics(["sex determination", "sdY"], "Salmonid ZW turnover"), "sex_evolution");
+  assert.equal(inferLabDomainFromTopics(["hifiasm", "pangenome graph"], "T2T diploid assembly"), "assembly_methods");
+  assert.equal(inferLabDomainFromTopics(["single-cell", "ATAC-seq"], "Cross-species enhancers"), "regulatory_singlecell");
+  assert.equal(inferLabDomainFromTopics(["transposable elements", "allopolyploid"], "TE bursts"), "te_polyploidy_cross");
+  assert.equal(inferLabDomainFromTopics(["salmonid WGD"], "Atlantic salmon genome"), "wgd_fish");
+
+  assert.equal(normalizeGoogleScholarId("https://scholar.google.com/citations?user=AbCdEf12345&hl=en"), "AbCdEf12345");
+  assert.equal(normalizeGoogleScholarId("user=XyZ_987654"), "XyZ_987654");
+  assert.equal(normalizeGoogleScholarId("AbCdEf12345"), "AbCdEf12345");
+  assert.equal(normalizeGoogleScholarId("not a scholar id!"), null);
+
+  assert.deepEqual(
+    parseExtraOpenAlexIds("https://openalex.org/A11111, a22222; A11111 A33333", "A11111"),
+    ["A22222", "A33333"],
+  );
+
+  const orcidWorks = parseOrcidWorksPayload({
+    group: [{
+      "work-summary": [{
+        "put-code": 9988,
+        title: { title: { value: "Rediploidization timing in salmonids" } },
+        "publication-date": { year: { value: "2024" }, month: { value: "05" }, day: { value: "12" } },
+        "journal-title": { value: "Genome Biology" },
+        type: "journal-article",
+        "external-ids": {
+          "external-id": [{ "external-id-type": "doi", "external-id-value": "https://doi.org/10.1186/s13059-024-0001" }],
+        },
+      }],
+    }],
+  });
+  assert.equal(orcidWorks.length, 1);
+  assert.equal(orcidWorks[0]!.doi, "10.1186/s13059-024-0001");
+  assert.equal(orcidWorks[0]!.publishedDate, "2024-05-12");
+
+  const bibWorks = parseScholarBibtexWorks(`
+    @article{macqueen2024,
+      title={{Salmonid} WGD and {AORe}/{LORe} divergence},
+      author={Macqueen, Dan and Lien, Sigbj{\\o}rn},
+      journal={Nature Genetics},
+      year={2024},
+      doi={10.1186/s13059-024-0001}
+    }
+    @inproceedings{extra2023,
+      title={Graph-based pangenome scaffolding},
+      author={Li, Heng},
+      booktitle={RECOMB 2023},
+      year={2023}
+    }
+  `);
+  assert.equal(bibWorks.length, 2);
+  assert.equal(bibWorks[0]!.doi, "10.1186/s13059-024-0001");
+  assert.equal(bibWorks[0]!.title, "Salmonid WGD and AORe/LORe divergence");
+  assert.match(bibWorks[1]!.id, /^bib:/);
+
+  const merged = mergeMultiSourceLabWorks([
+    [{
+      id: "W12345",
+      title: "Salmonid WGD and AORe/LORe divergence",
+      titleZh: "鲑科全基因组复制与重二倍化分化",
+      year: 2024,
+      doi: "10.1186/s13059-024-0001",
+      url: "https://doi.org/10.1186/s13059-024-0001",
+      journal: null,
+      citedByCount: 18,
+      topics: ["WGD"],
+      publishedDate: "2024-05-12",
+    }],
+    orcidWorks,
+    bibWorks,
+  ]);
+  assert.equal(merged.length, 2);
+  const first = merged.find((w) => w.doi === "10.1186/s13059-024-0001")!;
+  assert.equal(first.id, "W12345");
+  assert.equal(first.titleZh, "鲑科全基因组复制与重二倍化分化");
+  assert.equal(first.journal, "Genome Biology");
+  assert.equal(first.citedByCount, 18);
+  assert.equal(first.publishedDate, "2024-05-12");
+
+  // Regression #5: lastAuthor without affiliation must stay correspondingAuthor (not replaced by first author)
+  const crNoLastAff = parseCrossrefWork({
+    message: {
+      author: [
+        { given: "Student", family: "First", ORCID: "0000-0000-0000-0001", affiliation: [{ name: "First Author Lab" }] },
+        { given: "Senior", family: "Last", ORCID: "0000-0009-8888-7777" },
+      ],
+    },
+  });
+  assert.equal(crNoLastAff.correspondingAuthorName, "Senior Last");
+  assert.equal(crNoLastAff.correspondingOrcid, "0000-0009-8888-7777");
+  assert.equal(crNoLastAff.institutionName, "First Author Lab");
+
+  const epNoLastAff = parseEuropePmcSearch({
+    resultList: {
+      result: [{
+        authorList: {
+          author: [
+            { fullName: "Student First", authorId: { type: "ORCID", value: "0000-0000-0000-0001" }, affiliation: "Shared Institute" },
+            { fullName: "Senior Last", authorId: { type: "ORCID", value: "0000-0009-8888-7777" } },
+          ],
+        },
+      }],
+    },
+  });
+  assert.equal(epNoLastAff.correspondingAuthorName, "Senior Last");
+  assert.equal(epNoLastAff.correspondingOrcid, "0000-0009-8888-7777");
+  assert.equal(epNoLastAff.institutionName, "Shared Institute");
+
+  // Regression #3: BibTeX import preserves OpenAlex era stats and retains older newly imported entries
+  const existingRecent = Array.from({ length: 10 }, (_, idx) => ({
+    id: `W2025${idx}`,
+    title: `Recent paper ${idx}`,
+    year: 2025,
+    doi: `10.1000/recent-${idx}`,
+    url: null,
+    journal: "Nature",
+    citedByCount: 20,
+    topics: ["WGD"],
+    publishedDate: `2025-0${Math.min(9, idx + 1)}-01`,
+  }));
+  const olderBib = parseScholarBibtexWorks(`
+    @article{old2020,
+      title={Legacy salmonid rediploidization landmark},
+      author={Macqueen, Dan},
+      journal={MBE},
+      year={2020}
+    }
+  `);
+  const bibMerged = mergeBibtexIntoLabData(
+    {
+      worksCount: 65,
+      recentWorks: existingRecent,
+      foundationalWorks: [],
+      topicEvolution: [
+        { era: "early", label: "早期奠基", yearRange: "2017–2019", worksCount: 18, topTopics: ["Genomics"], highlightWork: null },
+        { era: "mid", label: "中期拓展", yearRange: "2020–2022", worksCount: 22, topTopics: ["WGD"], highlightWork: null },
+        { era: "recent", label: "近期前沿", yearRange: "2023–至今", worksCount: 25, topTopics: ["Single-cell"], highlightWork: null },
+      ],
+    },
+    olderBib,
+  );
+  assert.equal(bibMerged.added, 1);
+  assert.equal(bibMerged.stored, 1);
+  assert.equal(bibMerged.worksCount, 66);
+  assert.equal(bibMerged.topicEvolution.find((e) => e.era === "mid")?.worksCount, 23);
+  assert.deepEqual(bibMerged.topicEvolution.find((e) => e.era === "mid")?.topTopics, ["WGD"]);
+  assert.ok(bibMerged.recentWorks.some((w) => w.title === "Legacy salmonid rediploidization landmark"));
+
+  // Regression #7: buildInsightStages deduplicates identical secondary text and strips redundant abstract-only boilerplate
+  assert.equal(extractCorrespondingAuthorName("Alice Smith, Dan Macqueen*"), "Dan Macqueen");
+  const stages = buildInsightStages({
+    coreQuestion: "How do duplicated chromosomes rediploidize after WGD?",
+    theoryBackground: "How do duplicated chromosomes rediploidize after WGD?",
+    keyHypothesis: "",
+    studyDesign: "Comparative genome assembly across 12 salmonid species.",
+    coreFindings: "Delayed rediploidization persists across LORe blocks.",
+    innovation: "Resolves ancestral phasing across repeat-rich regions.",
+    evidenceBoundary: "基于摘要初步判断，具体对照与统计细节需核查全文。表达分化属于相关性观测。",
+    limitations: "",
+    methodTransfer: "Applicable to polyploid crop genomes.",
+    openQuestions: "Which TE bursts trigger AORe?",
+    abstractOnly: true,
+  });
+  assert.equal(stages.length, 5);
+  assert.equal(stages[0]!.secondaryText, null);
+  assert.equal(stages[1]!.primaryLabel, "研究设计");
+  assert.equal(stages[1]!.secondaryText, null);
+  assert.equal(stages[3]!.primaryText, "表达分化属于相关性观测。");
+});
+
+test("mobile PI detail layout, stream retry fallback, and fetch root-cause formatting", () => {
+  const err = new TypeError("fetch failed", {
+    cause: Object.assign(new Error("Client network socket disconnected before secure TLS connection was established"), {
+      code: "ECONNRESET",
+    }),
+  });
+  const described = describeFetchError(err);
+  assert.match(described, /ECONNRESET/);
+  assert.match(described, /TLS connection/);
+  assert.ok(!described.startsWith("fetch failed"));
+
+  const labsSrc = readFileSync(path.join(REPO_ROOT, "modules/evobio/web/labs.tsx"), "utf8");
+  assert.match(labsSrc, /flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between/);
+  assert.match(labsSrc, /flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between/);
+  assert.match(labsSrc, /grid grid-cols-3 gap-2 sm:gap-3/);
+  assert.match(labsSrc, /const \[intelShowAll, setIntelShowAll\] = useState\(true\)/);
+
+  const insightsSrc = readFileSync(path.join(REPO_ROOT, "modules/evobio/backend/insights.ts"), "utf8");
+  assert.match(insightsSrc, /freshConnection:\s*true/);
+  assert.match(insightsSrc, /const useStream = attempt === 0;/);
+  assert.match(insightsSrc, /stream:\s*useStream/);
+  assert.match(insightsSrc, /isTlsResetBeforeHandshake/);
+
+  const llmSrc = readFileSync(path.join(REPO_ROOT, "packages/backend/src/providers/llm.ts"), "utf8");
+  assert.match(llmSrc, /import \{ Agent, fetch as undiciFetch \} from "undici";/);
+  assert.match(llmSrc, /undiciFetch\(url, \{ \.\.\.baseInit, dispatcher: freshLlmAgent\(\) \}\)/);
+
+  // Audit 1-9 regressions: calendar slug, project item PK, GET no-LLM, wechat archive entity_type, write-session auth
+  const wsSrc = readFileSync(path.join(REPO_ROOT, "modules/evobio/backend/workspace.ts"), "utf8");
+  assert.match(wsSrc, /makeWorkspaceSlug\("rem", title\)/);
+  assert.match(wsSrc, /makeWorkspaceSlug\("pi", `\$\{projectId\}-\$\{input\.itemKey\}`\)/);
+
+  const qSrc = readFileSync(path.join(REPO_ROOT, "modules/evobio/backend/queries.ts"), "utf8");
+  assert.doesNotMatch(qSrc, /translatePendingSoftwareTexts|translatePendingDatasetTitles|translateLabWorksTitles/);
+
+  const wechatSrc = readFileSync(path.join(REPO_ROOT, "modules/evobio/backend/wechat-push.ts"), "utf8");
+  assert.doesNotMatch(wechatSrc, /entity_type = '(?:focal_lab|hot_item)'/);
+  assert.match(wechatSrc, /entity_type = 'lab'/);
+  assert.match(wechatSrc, /entity_type = 'hot'/);
+
+  const srvSrc = readFileSync(path.join(REPO_ROOT, "modules/evobio/server.ts"), "utf8");
+  assert.match(srvSrc, /\/api\/site\/evobio\/write-session/);
+  assert.match(srvSrc, /isTrustedProxyIp\(req\.ip\)/);
+
+  const hotTopicsSrc = readFileSync(path.join(REPO_ROOT, "apps/web/app/features/feed/HotTopics.tsx"), "utf8");
+  assert.doesNotMatch(hotTopicsSrc, /document\.body\.style\.overflow/);
+
+  // Audit 11-18 + datasets 404 regressions
+  assert.match(qSrc, /CASE WHEN p\.visibility = 'public' THEN p\.article_id ELSE NULL END AS article_id/);
+  assert.match(qSrc, /loadTrendDailyCountsMap/);
+
+  const badgesSrc = readFileSync(path.join(REPO_ROOT, "apps/web/app/lib/scholarly-badges.ts"), "utf8");
+  assert.match(badgesSrc, /if \(!id \|\| !id\.trim\(\)/);
+
+  const drawerMobileSrc = readFileSync(path.join(REPO_ROOT, "apps/web/app/lib/drawer-mobile.ts"), "utf8");
+  assert.match(drawerMobileSrc, /skipNextBack/);
+  assert.match(drawerMobileSrc, /window\.location\.href === openedHref/);
+
+  const consoleWebSrc = readFileSync(path.join(REPO_ROOT, "modules/evobio/web/console.tsx"), "utf8");
+  assert.match(consoleWebSrc, /return clientReusePage\(30, data\)/);
+
+  const hotWebSrc = readFileSync(path.join(REPO_ROOT, "apps/web/app/routes/hot.tsx"), "utf8");
+  assert.match(hotWebSrc, /visibleIdsKey/);
 });

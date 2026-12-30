@@ -442,7 +442,8 @@ function buildHorizonMetric(
  * with OpenAlex 10-year historical yearly & 48-month monthly baselines (bucket max).
  */
 export function computeMultiHorizonMetrics(input: {
-  localDates: readonly Date[];
+  localDates?: readonly Date[];
+  localDailyCounts?: ReadonlyArray<{ day: string; count: number }>;
   baselineMonthlyCounts?: Record<string, number> | null;
   baselineYearlyCounts?: Record<string, number> | null;
   now?: Date;
@@ -458,12 +459,30 @@ export function computeMultiHorizonMetrics(input: {
 
   const localMonthly: Record<string, number> = {};
   const localYearly: Record<string, number> = {};
-  for (const d of input.localDates) {
-    if (!Number.isFinite(d.getTime())) continue;
-    const y = d.getUTCFullYear();
-    const mk = monthKey(y, d.getUTCMonth());
-    localMonthly[mk] = (localMonthly[mk] ?? 0) + 1;
-    localYearly[String(y)] = (localYearly[String(y)] ?? 0) + 1;
+  const dailyBuckets: Array<{ ms: number; count: number }> = [];
+
+  if (input.localDailyCounts && input.localDailyCounts.length > 0) {
+    for (const row of input.localDailyCounts) {
+      const cnt = Number(row.count) || 0;
+      if (cnt <= 0 || !/^\d{4}-\d{2}-\d{2}/.test(row.day)) continue;
+      const ms = Date.parse(`${row.day.slice(0, 10)}T12:00:00Z`);
+      if (!Number.isFinite(ms)) continue;
+      const yStr = row.day.slice(0, 4);
+      const mk = row.day.slice(0, 7);
+      localMonthly[mk] = (localMonthly[mk] ?? 0) + cnt;
+      localYearly[yStr] = (localYearly[yStr] ?? 0) + cnt;
+      dailyBuckets.push({ ms, count: cnt });
+    }
+  } else {
+    for (const d of input.localDates ?? []) {
+      const ms = d.getTime();
+      if (!Number.isFinite(ms)) continue;
+      const y = d.getUTCFullYear();
+      const mk = monthKey(y, d.getUTCMonth());
+      localMonthly[mk] = (localMonthly[mk] ?? 0) + 1;
+      localYearly[String(y)] = (localYearly[String(y)] ?? 0) + 1;
+      dailyBuckets.push({ ms, count: 1 });
+    }
   }
 
   const curYear = now.getUTCFullYear();
@@ -493,9 +512,8 @@ export function computeMultiHorizonMetrics(input: {
     const startMs = nowMs - startDaysAgo * DAY_MS;
     const endMs = nowMs - endDaysAgo * DAY_MS;
     let n = 0;
-    for (const d of input.localDates) {
-      const t = d.getTime();
-      if (t >= startMs && t < endMs) n++;
+    for (const b of dailyBuckets) {
+      if (b.ms >= startMs && b.ms < endMs) n += b.count;
     }
     return n;
   };

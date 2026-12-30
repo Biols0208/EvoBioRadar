@@ -38,16 +38,41 @@ export async function pruneEvobioRetention(now = new Date()): Promise<Record<str
     DELETE FROM evobio_topic_cooccurrence
     WHERE weight_30d <= 0 AND weight_90d <= 0`;
 
-  const prunedUnusedSoftware = await sql`
-    DELETE FROM evobio_software_packages
-    WHERE watched = false
-      AND mention_count = 0
-      AND latest_release_at IS NULL
-      AND updated_at < ${cutoff180d}`;
+  let prunedUnusedSoftware: { count: number };
+  try {
+    prunedUnusedSoftware = await sql`
+      DELETE FROM evobio_software_packages
+      WHERE watched = false
+        AND mention_count = 0
+        AND latest_release_at IS NULL
+        AND coalesce(discovery_source, '') <> 'github_curated'
+        AND coalesce(github_stars, 0) < 80
+        AND updated_at < ${cutoff180d}`;
+  } catch (err) {
+    const code = err && typeof err === "object" ? (err as { code?: unknown }).code : undefined;
+    if (code !== "42703") throw err;
+    prunedUnusedSoftware = await sql`
+      DELETE FROM evobio_software_packages
+      WHERE watched = false
+        AND mention_count = 0
+        AND latest_release_at IS NULL
+        AND updated_at < ${cutoff180d}`;
+  }
 
-  const prunedHotItems = await sql`
-    DELETE FROM evobio_hot_items
-    WHERE published_at < ${new Date(now.getTime() - 30 * DAY_MS)}`;
+  let prunedHotItems: { count: number };
+  try {
+    prunedHotItems = await sql`
+      DELETE FROM evobio_hot_items
+      WHERE published_at < ${new Date(now.getTime() - 30 * DAY_MS)}
+        AND feedback_label IS NULL
+        AND (feedback_note IS NULL OR btrim(feedback_note) = '')`;
+  } catch (err) {
+    const code = err && typeof err === "object" ? (err as { code?: unknown }).code : undefined;
+    if (code !== "42703") throw err;
+    prunedHotItems = await sql`
+      DELETE FROM evobio_hot_items
+      WHERE published_at < ${new Date(now.getTime() - 30 * DAY_MS)}`;
+  }
 
   return {
     evobioPrunedPreferenceHistory: prunedHistory.count,

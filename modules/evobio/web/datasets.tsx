@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useLoaderData, useNavigate, useRevalidator } from "react-router";
 import type { FeedItemSummary } from "@aihot/contracts/site";
-import { apiGet, cachedPage } from "@aihot/web/lib/api.server";
+import { apiGet, clientReusePage } from "@aihot/web/lib/api.server";
 import { invalidatePageReuse, pageReuse } from "@aihot/web/lib/page-reuse";
 import { copyText } from "@aihot/web/lib/clipboard";
 import { Link } from "@aihot/web/lib/link";
@@ -13,6 +13,7 @@ import { ProjectAttachButton } from "@aihot/web/components/ui/ProjectAttachButto
 import type { Screen } from "@aihot/web/components/shell/screens";
 import type { DataResourceItem, DataResourcesResponse } from "../shared/types";
 import { UrlPaginationBar } from "./PaginationBar";
+import { readJsonSafe } from "./client-utils";
 
 export const handle: Screen = { tab: "me", name: L("数据资源", "Datasets") };
 export { pageHeaders as headers } from "@aihot/web/lib/api.server";
@@ -64,7 +65,7 @@ export async function loader({ request }: { request: Request }) {
   if (q.trim()) qs.set("q", q.trim());
   if (focusOnly) qs.set("focusOnly", "1");
   const data = await apiGet<DataResourcesResponse>(`/api/site/evobio/datasets?${qs.toString()}`, { signal: request.signal });
-  return cachedPage(60, { ...data, page, q, focusOnly, sort });
+  return clientReusePage(60, { ...data, page, q, focusOnly, sort });
 }
 
 export function meta() {
@@ -115,14 +116,14 @@ export default function DatasetsPage() {
     setSyncMsg(null);
     try {
       const res = await fetch("/api/site/evobio/datasets/sync-figshare", { method: "POST" });
-      const json = (await res.json()) as {
+      const json = await readJsonSafe<{
         ok?: boolean;
         fromLocal?: number;
         fromApi?: number;
         translated?: number;
         apiError?: string | null;
-      };
-      if (!res.ok || !json.ok) {
+      }>(res);
+      if (!res.ok || !json?.ok) {
         setSyncMsg(`同步失败（HTTP ${res.status}）`);
         return;
       }
@@ -404,7 +405,7 @@ export default function DatasetsPage() {
                     </button>
                   )}
                   {item.articleId && (
-                    <Link to={`/items/${item.articleId}`} className="text-ink-3 hover:text-ink hover:underline">
+                    <Link to={`/items/${encodeURIComponent(item.articleId)}`} className="text-ink-3 hover:text-ink hover:underline">
                       论文详情
                     </Link>
                   )}

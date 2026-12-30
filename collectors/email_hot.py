@@ -38,6 +38,7 @@ from typing import Any
 USER_AGENT = "EvoBioRadarEmailHot/1.0"
 MAX_ITEMS_PER_EMAIL = 25
 MAX_ITEMS_PER_BATCH = 80
+_IMAP_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 # Register RFC 2971 ID command for NetEase 163/126/yeah.net IMAP servers.
 if "ID" not in imaplib.Commands:
@@ -688,11 +689,12 @@ def push_scholar_items_to_papers(
         payload = json.dumps(
             {
                 "sourceId": "external-google-scholar",
+                "sourceName": "Google Scholar 邮件提醒",
                 "items": [
                     {
                         "url": it["url"],
                         "title": it["title"],
-                        "excerpt": it.get("summary"),
+                        "summary": it.get("summary"),
                         "publishedAt": it.get("publishedAt"),
                         "tags": ["Google Scholar", "学术提醒"],
                     }
@@ -723,7 +725,8 @@ def collect_mailbox(
     allowed_senders: list[str],
     proxy_url: str = "",
 ) -> tuple[dict[str, tuple[dict[str, str], list[dict[str, str | None]]]], int, int]:
-    since_str = (dt.date.today() - dt.timedelta(days=max(1, days))).strftime("%d-%b-%Y")
+    since_dt = dt.date.today() - dt.timedelta(days=max(1, days))
+    since_str = f"{since_dt.day:02d}-{_IMAP_MONTHS[since_dt.month - 1]}-{since_dt.year}"
     proxy_note = f" via proxy" if proxy_url else ""
     print(f"[{label}] Connecting {host}:{port} folder={folder} since={since_str}{proxy_note} (read-only)...")
     conn = open_imap_connection(host, port, proxy_url)

@@ -331,14 +331,14 @@ export const FeedItem = memo(function FeedItem({ item, group, developments, filt
       </div>
 
       {/* Tier 3: fixed bottom action footer */}
-      <footer className="relative z-10 mt-auto flex flex-wrap items-center gap-1 border-t border-line-soft pt-2 text-[11px]">
-        <span className="inline-flex items-center gap-0.5">
+      <footer className="relative z-10 mt-auto flex flex-wrap items-center gap-1 border-t border-line-soft pt-2 text-[11px] touch:gap-1.5">
+        <span className="inline-flex items-center gap-0.5 touch:gap-1">
           {QUICK_FEEDBACK_OPTIONS.map((opt) => (
             <button
               key={opt.key}
               type="button"
               onClick={(e) => sendQuickFb(opt.key, e)}
-              className={`rounded px-1.5 py-0.5 transition-colors ${activeFb === opt.key ? opt.activeCls : "text-ink-4 hover:bg-bg-sunk hover:text-ink-2"}`}
+              className={`rounded px-1.5 py-0.5 transition-colors touch:min-h-8 touch:rounded-md touch:px-2.5 touch:text-ui-caption ${activeFb === opt.key ? opt.activeCls : "text-ink-4 hover:bg-bg-sunk hover:text-ink-2"}`}
               title={opt.title}
             >
               {opt.label}
@@ -404,7 +404,7 @@ export const FeedItem = memo(function FeedItem({ item, group, developments, filt
                 e.stopPropagation();
                 onPreview(item);
               }}
-              className="rounded px-1.5 py-0.5 font-medium text-ink-3 transition-colors hover:bg-bg-sunk hover:text-accent"
+              className="rounded px-1.5 py-0.5 font-medium text-ink-3 transition-colors hover:bg-bg-sunk hover:text-accent touch:min-h-8 touch:rounded-md touch:px-2.5 touch:text-ui-caption"
               title="快速预览摘要、完整推荐理由与 10 字段拆解"
             >
               预览

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLoaderData } from "react-router";
 import { apiGet, clientReusePage } from "../lib/api.server";
 import { copyText } from "../lib/clipboard";
+import { useDrawerMobileErgonomics } from "../lib/drawer-mobile";
 import { invalidatePageReuse, pageReuse } from "../lib/page-reuse";
 import { PhoneBar } from "../components/shell/PhoneBar";
 import { navUp } from "../components/shell/nav";
@@ -168,6 +169,7 @@ export default function HotPage() {
 
   // In-app formatted reader drawer states
   const [readerHotId, setReaderHotId] = useState<string | null>(null);
+  const [feedsMobileExpanded, setFeedsMobileExpanded] = useState(false);
   const [readerData, setReaderData] = useState<HotItemContentResponse | null>(null);
   const [readerLoading, setReaderLoading] = useState(false);
   const [readerError, setReaderError] = useState<string | null>(null);
@@ -582,6 +584,11 @@ export default function HotPage() {
     return () => window.removeEventListener("scroll", onScroll);
   }, []);
 
+  const visibleIdsKey = useMemo(
+    () => visibleItems.map((it) => it.id).join(","),
+    [visibleItems],
+  );
+
   useEffect(() => {
     if (!autoReadOnScroll || showArchivedHot || readerHotId) return;
     const root = listRef.current;
@@ -601,7 +608,7 @@ export default function HotPage() {
       observer.observe(el);
     }
     return () => observer.disconnect();
-  }, [autoReadOnScroll, showArchivedHot, readerHotId, visibleItems, addReadIds]);
+  }, [autoReadOnScroll, showArchivedHot, readerHotId, visibleIdsKey, addReadIds]);
 
   const openHotReader = useCallback(async (it: HotNewsEntry, idx?: number, forceRefresh = false) => {
     if (typeof idx === "number") {
@@ -648,19 +655,14 @@ export default function HotPage() {
     ? visibleItems[readerIndex]!
     : (readerHotId ? items.find((x) => x.id === readerHotId) ?? null : null);
 
+  const closeHotReader = useCallback(() => setReaderHotId(null), []);
+  const hotDrawerTouch = useDrawerMobileErgonomics(Boolean(readerHotId), closeHotReader);
+
   useEffect(() => {
-    if (!readerHotId) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setReaderHotId(null);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => {
-      document.body.style.overflow = prevOverflow;
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [readerHotId]);
+    if (!lastArchivedHot) return;
+    const timer = setTimeout(() => setLastArchivedHot(null), 6500);
+    return () => clearTimeout(timer);
+  }, [lastArchivedHot]);
 
   return (
     <div className="space-y-4 pb-12">
@@ -714,13 +716,48 @@ export default function HotPage() {
 
       {feeds.length > 0 && (
         <section aria-label="已订阅热点源" className="space-y-2.5 rounded-xl border border-line bg-surface p-3.5 text-ui-caption">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-semibold text-ink">
               已订阅热点源（开启 <span className="num text-accent">{enabledCount}</span> / 共 <span className="num">{feeds.length}</span>）
             </h2>
-            <span className="text-ink-4">点击源名筛选，点击开关即可开启/关闭该源接收与展示（同步生效于精选首页热点区）</span>
+            <button
+              type="button"
+              onClick={() => setFeedsMobileExpanded((v) => !v)}
+              className="rounded-full border border-line bg-bg px-2.5 py-0.5 text-[11px] font-medium text-ink-2 sm:hidden"
+            >
+              {feedsMobileExpanded ? "收起开关面板 ▴" : "管理信源开关 ▾"}
+            </button>
+            <span className="hidden text-ink-4 sm:inline">点击源名筛选，点击开关即可开启/关闭该源接收与展示（同步生效于精选首页热点区）</span>
           </div>
-          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          {!feedsMobileExpanded && (
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:hidden">
+              <button
+                type="button"
+                onClick={() => setFeedFilter("all")}
+                className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
+                  feedFilter === "all" ? "border-accent bg-accent text-white" : "border-line bg-bg text-ink-3"
+                }`}
+              >
+                全部源
+              </button>
+              {feeds.filter((f) => f.enabled).map((f) => {
+                const active = feedFilter === f.id;
+                return (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setFeedFilter(active ? "all" : f.id)}
+                    className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
+                      active ? "border-accent bg-accent/15 text-accent" : "border-line-soft bg-bg-sunk/60 text-ink-2"
+                    }`}
+                  >
+                    {f.name} <span className="num opacity-70">{f.itemCount}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          <div className={`${feedsMobileExpanded ? "grid" : "hidden sm:grid"} gap-2 sm:grid-cols-2 lg:grid-cols-3`}>
             {feeds.map((f) => {
               const active = feedFilter === f.id;
               return (
@@ -1083,9 +1120,12 @@ export default function HotPage() {
       )}
 
       {lastArchivedHot && (
-        <div role="status" className="flex flex-wrap items-center gap-2 rounded-tile border border-line bg-surface px-3.5 py-2 text-ui-caption text-ink-2">
+        <div
+          role="status"
+          className="fixed inset-x-3 bottom-[calc(62px+env(safe-area-inset-bottom))] z-40 mx-auto flex max-w-lg items-center gap-2.5 rounded-full border border-line-strong bg-ink px-4 py-2.5 text-ui-caption text-bg shadow-xl lg:bottom-6"
+        >
           <span className="min-w-0 flex-1 truncate">
-            已将热点《{lastArchivedHot.item.titleZh || lastArchivedHot.item.title}》移入「一般/噪声」。
+            已移入归档：{lastArchivedHot.item.titleZh || lastArchivedHot.item.title}
           </span>
           <button
             type="button"
@@ -1094,11 +1134,18 @@ export default function HotPage() {
               setLastArchivedHot(null);
               void saveHotFeedback(target.item, target.prevLabel);
             }}
-            className="shrink-0 font-medium text-accent hover:underline"
+            className="shrink-0 rounded-full bg-accent px-3 py-1 font-semibold text-white hover:opacity-90"
           >
             撤销
           </button>
-          <button type="button" onClick={() => setLastArchivedHot(null)} className="shrink-0 text-ink-4 hover:text-ink">×</button>
+          <button
+            type="button"
+            onClick={() => setLastArchivedHot(null)}
+            className="shrink-0 px-1 opacity-75 hover:opacity-100"
+            aria-label="关闭提示"
+          >
+            ×
+          </button>
         </div>
       )}
 
@@ -1388,27 +1435,39 @@ export default function HotPage() {
               if (e.target === e.currentTarget) setReaderHotId(null);
             }}
           >
-            <div className="flex h-full w-full max-w-[820px] flex-col border-l border-line bg-surface shadow-2xl">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-soft bg-bg-sunk/60 px-4 py-2.5 text-ui-caption">
-                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                  <span className={`rounded-full border px-2 py-0 text-[11px] font-medium ${rkMeta.cls}`}>
+            <div
+              onTouchStart={hotDrawerTouch.onTouchStart}
+              onTouchEnd={hotDrawerTouch.onTouchEnd}
+              className="flex h-full w-full max-w-[820px] flex-col border-l border-line bg-surface shadow-2xl"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-soft bg-bg-sunk/60 px-4 pb-2.5 pt-[max(10px,env(safe-area-inset-top))] text-ui-caption">
+                <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setReaderHotId(null)}
+                    className="inline-flex min-h-9 shrink-0 items-center rounded-lg border border-line bg-surface px-2.5 py-1 font-medium text-ink sm:hidden"
+                    aria-label="返回热点列表"
+                  >
+                    ← 返回
+                  </button>
+                  <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-medium ${rkMeta.cls}`}>
                     {rkMeta.label}
                   </span>
-                  <span className="truncate rounded-full border border-line-soft bg-surface px-2 py-0 text-[11px] font-medium text-ink-2">
+                  <span className="truncate rounded-full border border-line-soft bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-2">
                     {readerHot.feedName}
                   </span>
                   {readerData?.cached && (
-                    <span className="rounded bg-emerald-500/10 px-1.5 py-0 text-[11px] text-emerald-700 dark:text-emerald-300">
+                    <span className="hidden rounded bg-emerald-500/10 px-1.5 py-0 text-[11px] text-emerald-700 sm:inline-flex dark:text-emerald-300">
                       本地缓存
                     </span>
                   )}
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                   {hasPrev && (
                     <button
                       type="button"
                       onClick={() => void openHotReader(visibleItems[readerIndex - 1]!, readerIndex - 1)}
-                      className="rounded border border-line bg-surface px-2 py-0.5 text-ink-2 hover:border-accent hover:text-accent"
+                      className="hidden rounded-md border border-line bg-surface px-2.5 py-1 text-ink-2 hover:border-accent hover:text-accent sm:inline-flex"
                     >
                       ← 上一篇
                     </button>
@@ -1417,7 +1476,7 @@ export default function HotPage() {
                     <button
                       type="button"
                       onClick={() => void openHotReader(visibleItems[readerIndex + 1]!, readerIndex + 1)}
-                      className="rounded border border-line bg-surface px-2 py-0.5 text-ink-2 hover:border-accent hover:text-accent"
+                      className="hidden rounded-md border border-line bg-surface px-2.5 py-1 text-ink-2 hover:border-accent hover:text-accent sm:inline-flex"
                     >
                       下一篇 →
                     </button>
@@ -1426,7 +1485,7 @@ export default function HotPage() {
                     type="button"
                     disabled={readerLoading}
                     onClick={() => void openHotReader(readerHot, readerIndex >= 0 ? readerIndex : undefined, true)}
-                    className="rounded border border-line bg-surface px-2 py-0.5 font-medium text-ink-2 hover:border-accent hover:text-accent disabled:opacity-50"
+                    className="rounded-md border border-line bg-surface px-2.5 py-1 font-medium text-ink-2 hover:border-accent hover:text-accent disabled:opacity-50"
                   >
                     重新抓取
                   </button>
@@ -1437,7 +1496,7 @@ export default function HotPage() {
                       if (!readerData?.contentMd) return;
                       void copyText(readerData.contentMd).then(() => setMsg("已复制热点 Markdown 正文。"));
                     }}
-                    className="rounded border border-line bg-surface px-2 py-0.5 text-ink-2 hover:border-accent hover:text-accent disabled:opacity-50"
+                    className="rounded-md border border-line bg-surface px-2.5 py-1 text-ink-2 hover:border-accent hover:text-accent disabled:opacity-50"
                   >
                     复制 MD
                   </button>
@@ -1445,14 +1504,14 @@ export default function HotPage() {
                     href={targetUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="rounded border border-line bg-surface px-2 py-0.5 font-medium text-accent hover:border-accent"
+                    className="hidden rounded-md border border-line bg-surface px-2.5 py-1 font-medium text-accent hover:border-accent sm:inline-flex"
                   >
                     原文 ↗
                   </a>
                   <button
                     type="button"
                     onClick={() => setReaderHotId(null)}
-                    className="ml-1 rounded border border-line bg-surface px-2.5 py-0.5 font-medium text-ink hover:border-hot hover:text-hot"
+                    className="ml-0.5 hidden min-h-8 items-center rounded-md border border-line bg-surface px-3 py-1 font-medium text-ink hover:border-hot hover:text-hot sm:inline-flex"
                   >
                     关闭 ×
                   </button>
@@ -1535,55 +1594,84 @@ export default function HotPage() {
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5 border-t border-line-soft bg-bg-sunk/60 px-4 py-2.5 text-ui-caption">
-                {HOT_FB_OPTIONS.map((opt) => (
+              <div className="space-y-2 border-t border-line-soft bg-bg-sunk/65 px-4 pb-[max(12px,env(safe-area-inset-bottom))] pt-2.5 text-ui-caption">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {HOT_FB_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() => void saveHotFeedback(readerHot, opt.key)}
+                      className={`min-h-8 rounded-md px-2.5 py-1 transition-colors ${
+                        readerHot.feedbackLabel === opt.key ? opt.activeCls : "border border-line bg-surface text-ink-3 hover:text-ink"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                  <span className="ml-auto flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => toggleHotStar(readerHot)}
+                      className={`inline-flex min-h-8 shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                        starredIds.has(hotItemBookmarkId(readerHot))
+                          ? "border-accent/40 bg-accent/15 text-accent"
+                          : "border-line bg-surface text-ink-3 hover:border-accent hover:text-accent"
+                      }`}
+                    >
+                      <IconBookmark size={12} filled={starredIds.has(hotItemBookmarkId(readerHot))} />
+                      {starredIds.has(hotItemBookmarkId(readerHot)) ? "已收藏" : "收藏"}
+                    </button>
+                    <QuickNotePopover
+                      note={readerHot.feedbackNote ?? null}
+                      onSave={async (nextNote) => {
+                        return saveHotFeedback(readerHot, readerHot.feedbackLabel ?? null, nextNote);
+                      }}
+                    />
+                    <ProjectAttachButton
+                      itemKey={hotItemBookmarkId(readerHot)}
+                      itemKind={isPaperHot ? "paper" : "hot"}
+                      defaultRole={isPaperHot ? "evidence" : "inspiration"}
+                      title={readerHot.titleZh || readerHot.title}
+                      url={targetUrl}
+                      sourceName={readerHot.feedName}
+                    />
+                    <a
+                      href={targetUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex min-h-8 items-center rounded-full border border-line bg-surface px-3 py-1 text-[11px] font-medium text-accent hover:border-accent"
+                    >
+                      原文 ↗
+                    </a>
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 border-t border-line-soft pt-2">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={!hasPrev}
+                      onClick={() => hasPrev && void openHotReader(visibleItems[readerIndex - 1]!, readerIndex - 1)}
+                      className="inline-flex min-h-10 items-center rounded-lg border border-line bg-surface px-3 py-1.5 font-medium text-ink-2 hover:border-accent hover:text-accent active:bg-bg-sunk disabled:opacity-40"
+                    >
+                      ← 上一篇
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!hasNext}
+                      onClick={() => hasNext && void openHotReader(visibleItems[readerIndex + 1]!, readerIndex + 1)}
+                      className="inline-flex min-h-10 items-center rounded-lg border border-line bg-surface px-3 py-1.5 font-medium text-ink-2 hover:border-accent hover:text-accent active:bg-bg-sunk disabled:opacity-40"
+                    >
+                      下一篇 →
+                    </button>
+                  </div>
                   <button
-                    key={opt.key}
                     type="button"
-                    onClick={() => void saveHotFeedback(readerHot, opt.key)}
-                    className={`rounded-md px-2.5 py-1 transition-colors ${
-                      readerHot.feedbackLabel === opt.key ? opt.activeCls : "border border-line bg-surface text-ink-3 hover:text-ink"
-                    }`}
+                    onClick={() => setReaderHotId(null)}
+                    className="inline-flex min-h-10 items-center rounded-lg bg-ink px-4 py-1.5 font-semibold text-bg hover:opacity-90 active:opacity-85"
                   >
-                    {opt.label}
+                    ✕ 关闭返回
                   </button>
-                ))}
-                <span className="ml-auto flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => toggleHotStar(readerHot)}
-                    className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                      starredIds.has(hotItemBookmarkId(readerHot))
-                        ? "border-accent/40 bg-accent/15 text-accent"
-                        : "border-line bg-surface text-ink-3 hover:border-accent hover:text-accent"
-                    }`}
-                  >
-                    <IconBookmark size={12} filled={starredIds.has(hotItemBookmarkId(readerHot))} />
-                    {starredIds.has(hotItemBookmarkId(readerHot)) ? "已收藏" : "收藏"}
-                  </button>
-                  <QuickNotePopover
-                    note={readerHot.feedbackNote ?? null}
-                    onSave={async (nextNote) => {
-                      return saveHotFeedback(readerHot, readerHot.feedbackLabel ?? null, nextNote);
-                    }}
-                  />
-                  <ProjectAttachButton
-                    itemKey={hotItemBookmarkId(readerHot)}
-                    itemKind={isPaperHot ? "paper" : "hot"}
-                    defaultRole={isPaperHot ? "evidence" : "inspiration"}
-                    title={readerHot.titleZh || readerHot.title}
-                    url={targetUrl}
-                    sourceName={readerHot.feedName}
-                  />
-                  <a
-                    href={targetUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="rounded-full bg-ink px-3 py-1 text-[11px] font-medium text-bg hover:opacity-90"
-                  >
-                    原文 ↗
-                  </a>
-                </span>
+                </div>
               </div>
             </div>
           </div>

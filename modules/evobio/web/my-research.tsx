@@ -23,6 +23,7 @@ import {
 } from "@aihot/web/components/ui/ProjectAttachButton";
 import { QuickNotePopover } from "@aihot/web/components/ui/QuickNotePopover";
 import type { Screen } from "@aihot/web/components/shell/screens";
+import { downloadTextFile, readJsonSafe } from "./client-utils";
 import type {
   ClipItem,
   ClipsListResponse,
@@ -116,12 +117,7 @@ export const { clientLoader, shouldRevalidate } = pageReuse<typeof loader>();
 
 function downloadTextMarkdown(title: string, body: string) {
   const safe = title.replace(/[^\w\u4e00-\u9fff-]+/g, "_").slice(0, 48) || "research-note";
-  const blob = new Blob([body], { type: "text/markdown;charset=utf-8" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = `${safe}.md`;
-  a.click();
-  URL.revokeObjectURL(a.href);
+  downloadTextFile(`${safe}.md`, body);
 }
 
 function toFeedItemSummary(it: MyResearchItem): FeedItemSummary {
@@ -149,14 +145,7 @@ export async function loader({ request }: { request: Request }) {
   const page = Math.max(1, Number(url.searchParams.get("page") || "1") || 1);
   const offset = (page - 1) * RECOMMEND_PAGE_SIZE;
   const rawTab = url.searchParams.get("tab");
-  const initialTab: "papers" | "grants" | "notes" | "recommend" =
-    rawTab === "notes" || rawTab === "recommend" || rawTab === "papers" || rawTab === "grants"
-      ? rawTab
-      : rawTab === "projects"
-        ? "grants"
-        : url.searchParams.has("strategy")
-          ? "recommend"
-          : "papers";
+  const initialProjectId = url.searchParams.get("project")?.trim() || null;
 
   const [data, crossRes, workspace, thinkStatus] = await Promise.all([
     apiGet<MyResearchResponse>(`/api/site/evobio/my-research?strategy=${encodeURIComponent(strategy)}&limit=${RECOMMEND_PAGE_SIZE}&offset=${offset}`, {
@@ -166,7 +155,22 @@ export async function loader({ request }: { request: Request }) {
     apiGet<WorkspaceOverviewResponse>("/api/site/evobio/workspace", { signal: request.signal }).catch(() => EMPTY_WORKSPACE),
     apiGet<WorkspaceThinkStatusResponse>("/api/site/evobio/workspace/think/status", { signal: request.signal }).catch(() => DEFAULT_THINK_STATUS),
   ]);
-  return clientReusePage(30, { ...data, crossLinks: crossRes.items ?? [], workspace, thinkStatus, initialTab, page });
+
+  const requestedProj = initialProjectId
+    ? workspace.projects.find((p) => p.id === initialProjectId) ?? null
+    : null;
+  const initialTab: "papers" | "grants" | "notes" | "recommend" =
+    rawTab === "notes" || rawTab === "recommend" || rawTab === "papers" || rawTab === "grants"
+      ? rawTab
+      : rawTab === "projects"
+        ? "grants"
+        : requestedProj
+          ? (isPaperProjectKind(requestedProj.kind) ? "papers" : "grants")
+          : url.searchParams.has("strategy")
+            ? "recommend"
+            : "papers";
+
+  return clientReusePage(30, { ...data, crossLinks: crossRes.items ?? [], workspace, thinkStatus, initialTab, initialProjectId, page });
 }
 
 export function meta() {
@@ -180,6 +184,9 @@ export default function MyResearchPage() {
   const [tab, setTab] = useState<"papers" | "grants" | "notes" | "recommend">(data.initialTab);
   const [ws, setWs] = useState<WorkspaceOverviewResponse>(data.workspace);
   const [activeProjId, setActiveProjId] = useState<string | null>(() => {
+    if (data.initialProjectId && data.workspace.projects.some((p) => p.id === data.initialProjectId)) {
+      return data.initialProjectId;
+    }
     const initial = data.initialTab === "papers"
       ? data.workspace.projects.find((p) => isPaperProjectKind(p.kind))
       : data.initialTab === "grants"
@@ -278,8 +285,19 @@ export default function MyResearchPage() {
   const totalRecommend = data.counts.focus + data.counts.method + data.counts.cross_disciplinary + data.counts.frontier + data.counts.data_resource;
   const thinkStatus = data.thinkStatus ?? DEFAULT_THINK_STATUS;
 
+  useEffect(() => {
+    if (!data.initialProjectId) return;
+    const target = ws.projects.find((p) => p.id === data.initialProjectId);
+    if (!target) return;
+    setTab(isPaperProjectKind(target.kind) ? "papers" : "grants");
+    setActiveProjId(target.id);
+  }, [data.initialProjectId, ws.projects]);
+
   const reloadWorkspace = async (selectId?: string | null) => {
-    invalidatePageReuse("/my-research");
+    invalidatePageReuse(["/my-research", "/"]);
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("evobio:calendar-changed"));
+    }
     const res = await fetch("/api/site/evobio/workspace", { headers: { Accept: "application/json" } });
     if (!res.ok) return;
     const json = (await res.json()) as WorkspaceOverviewResponse;
@@ -649,9 +667,9 @@ export default function MyResearchPage() {
           forceRefresh,
         }),
       });
-      const json = (await res.json()) as ProjectThinkResponse;
-      if (!res.ok || !json.ok) {
-        setThinkError(json.error ?? `深度推演失败（HTTP ${res.status}）`);
+      const json = await readJsonSafe<ProjectThinkResponse>(res);
+      if (!res.ok || !json?.ok) {
+        setThinkError(json?.error ?? `深度推演失败（HTTP ${res.status}）`);
         return;
       }
       setThinkResult(json);
@@ -1342,7 +1360,7 @@ export default function MyResearchPage() {
                         {showStageLogForm ? "收起记录框" : activeIsPaper ? "+ 记录版本 / 审稿意见" : "+ 记录节点 / 评议反馈"}
                       </button>
                     </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0">
                       {activePipeline.map((st, idx) => {
                         const curIdx = activePipeline.indexOf(activeProject.status);
                         const isCurrent = activeProject.status === st;
@@ -1353,7 +1371,7 @@ export default function MyResearchPage() {
                             type="button"
                             disabled={busy}
                             onClick={() => void advanceProjectStage(st)}
-                            className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors disabled:opacity-50 ${
+                            className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors disabled:opacity-50 sm:py-0.5 ${
                               isCurrent
                                 ? "border-accent bg-accent text-white shadow-xs"
                                 : isPassed

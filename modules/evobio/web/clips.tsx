@@ -1,10 +1,11 @@
 // EvoBioRadar V9.9 /clips: local inbox for WeChat OA articles (single quick-save + chat-log batch import),
 // ChatGPT/AI chat links & Markdown transcripts, local .md uploads, and web clips.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLoaderData } from "react-router";
 import { apiGet, clientReusePage } from "@aihot/web/lib/api.server";
 import { invalidatePageReuse, pageReuse } from "@aihot/web/lib/page-reuse";
 import { copyText } from "@aihot/web/lib/clipboard";
+import { useDrawerMobileErgonomics } from "@aihot/web/lib/drawer-mobile";
 import { Link } from "@aihot/web/lib/link";
 import { L } from "@aihot/web/lib/i18n";
 import { PhoneBar } from "@aihot/web/components/shell/PhoneBar";
@@ -15,6 +16,7 @@ import type { Screen } from "@aihot/web/components/shell/screens";
 import type { ClipCategory, ClipItem, ClipKind, ClipsListResponse } from "../shared/types";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { LoadMoreBar } from "./PaginationBar";
+import { downloadTextFile } from "./client-utils";
 
 const CLIPS_PAGE_SIZE = 24;
 
@@ -100,13 +102,8 @@ function downloadMarkdown(clip: ClipItem) {
     "",
   ].join("\n");
   const content = `${fm}${clip.note ? `> 批注：${clip.note}\n\n` : ""}${clip.contentMd || clip.summary || ""}\n`;
-  const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
   const safeName = clip.title.replace(/[\\/:*?"<>|]+/g, "_").slice(0, 48) || clip.id;
-  a.download = `${safeName}.md`;
-  a.click();
-  URL.revokeObjectURL(a.href);
+  downloadTextFile(`${safeName}.md`, content);
 }
 
 export default function ClipsPage() {
@@ -330,19 +327,8 @@ export default function ClipsPage() {
     ? visibleItems[readerIndex]!
     : (readerClipId ? items.find((x) => x.id === readerClipId) ?? null : null);
 
-  useEffect(() => {
-    if (!readerClipId) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setReaderClipId(null);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => {
-      document.body.style.overflow = prevOverflow;
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [readerClipId]);
+  const closeClipReader = useCallback(() => setReaderClipId(null), []);
+  const clipDrawerTouch = useDrawerMobileErgonomics(Boolean(readerClipId), closeClipReader);
 
   const submitSingleUrl = async () => {
     if (!singleUrl.trim()) {
@@ -1326,18 +1312,30 @@ export default function ClipsPage() {
               if (e.target === e.currentTarget) setReaderClipId(null);
             }}
           >
-            <div className="flex h-full w-full max-w-[820px] flex-col border-l border-line bg-surface shadow-2xl">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-soft bg-bg-sunk/60 px-4 py-2.5 text-ui-caption">
-                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                  {rCats.map((ck) => (
+            <div
+              onTouchStart={clipDrawerTouch.onTouchStart}
+              onTouchEnd={clipDrawerTouch.onTouchEnd}
+              className="flex h-full w-full max-w-[820px] flex-col border-l border-line bg-surface shadow-2xl"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-soft bg-bg-sunk/60 px-4 pb-2.5 pt-[max(10px,env(safe-area-inset-top))] text-ui-caption">
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setReaderClipId(null)}
+                    className="inline-flex min-h-9 shrink-0 items-center rounded-lg border border-line bg-surface px-2.5 py-1 font-medium text-ink sm:hidden"
+                    aria-label="返回"
+                  >
+                    ← 返回
+                  </button>
+                  {rCats.slice(0, 2).map((ck) => (
                     <span key={ck} className={`rounded-full border px-2 py-0 text-[11px] font-medium ${CATEGORY_META[ck].cls}`}>
                       {CATEGORY_META[ck].label}
                     </span>
                   ))}
-                  <span className={`rounded-full border px-2 py-0 text-[11px] font-medium ${rkMeta.cls}`}>
+                  <span className={`truncate rounded-full border px-2 py-0 text-[11px] font-medium ${rkMeta.cls}`}>
                     {readerClip.sourceName || rkMeta.label}
                   </span>
-                  <span className="text-ink-4">
+                  <span className="hidden text-ink-4 sm:inline">
                     {isRaw
                       ? "原始 Markdown 源码"
                       : readerClip.kind === "wechat" || readerClip.kind === "web"
@@ -1352,7 +1350,7 @@ export default function ClipsPage() {
                     <button
                       type="button"
                       onClick={() => void openClipReader(visibleItems[readerIndex - 1]!)}
-                      className="rounded border border-line bg-surface px-2 py-0.5 text-ink-2 hover:border-accent hover:text-accent"
+                      className="hidden rounded-md border border-line bg-surface px-2.5 py-1 text-ink-2 hover:border-accent hover:text-accent sm:inline-flex"
                     >
                       ← 上一篇
                     </button>
@@ -1361,7 +1359,7 @@ export default function ClipsPage() {
                     <button
                       type="button"
                       onClick={() => void openClipReader(visibleItems[readerIndex + 1]!)}
-                      className="rounded border border-line bg-surface px-2 py-0.5 text-ink-2 hover:border-accent hover:text-accent"
+                      className="hidden rounded-md border border-line bg-surface px-2.5 py-1 text-ink-2 hover:border-accent hover:text-accent sm:inline-flex"
                     >
                       下一篇 →
                     </button>
@@ -1371,16 +1369,16 @@ export default function ClipsPage() {
                       type="button"
                       disabled={busy}
                       onClick={() => void refetchOne(readerClip.id)}
-                      className="rounded border border-line bg-surface px-2 py-0.5 font-medium text-ink-2 hover:border-accent hover:text-accent disabled:opacity-50"
+                      className="rounded-md border border-line bg-surface px-2 py-1 font-medium text-ink-2 hover:border-accent hover:text-accent disabled:opacity-50"
                     >
-                      重新抓取排版
+                      重新抓取
                     </button>
                   )}
                   <button
                     type="button"
                     disabled={!readerContentMd}
                     onClick={() => setRawModeIds((prev) => ({ ...prev, [readerClip.id]: !prev[readerClip.id] }))}
-                    className="rounded border border-line bg-surface px-2 py-0.5 font-medium text-ink-2 hover:border-accent hover:text-accent disabled:opacity-50"
+                    className="rounded-md border border-line bg-surface px-2 py-1 font-medium text-ink-2 hover:border-accent hover:text-accent disabled:opacity-50"
                   >
                     {isRaw ? "阅读视图" : "源码"}
                   </button>
@@ -1391,7 +1389,7 @@ export default function ClipsPage() {
                       if (!readerContentMd) return;
                       void copyText(readerContentMd).then(() => setMsg("已复制 Markdown 正文。"));
                     }}
-                    className="rounded border border-line bg-surface px-2 py-0.5 text-ink-2 hover:border-accent hover:text-accent disabled:opacity-50"
+                    className="rounded-md border border-line bg-surface px-2 py-1 text-ink-2 hover:border-accent hover:text-accent disabled:opacity-50"
                   >
                     复制 MD
                   </button>
@@ -1399,14 +1397,14 @@ export default function ClipsPage() {
                     type="button"
                     disabled={readerLoading && !readerContentMd}
                     onClick={() => void handleDownloadMarkdown({ ...readerClip, contentMd: readerContentMd })}
-                    className="rounded border border-line bg-surface px-2 py-0.5 text-ink-2 hover:border-accent hover:text-accent disabled:opacity-50"
+                    className="hidden rounded-md border border-line bg-surface px-2 py-1 text-ink-2 hover:border-accent hover:text-accent disabled:opacity-50 sm:inline-flex"
                   >
                     下载 .md
                   </button>
                   <button
                     type="button"
                     onClick={() => setReaderClipId(null)}
-                    className="ml-1 rounded border border-line bg-surface px-2.5 py-0.5 font-medium text-ink hover:border-hot hover:text-hot"
+                    className="ml-0.5 hidden min-h-8 items-center rounded-md border border-line bg-surface px-3 py-1 font-medium text-ink hover:border-hot hover:text-hot sm:inline-flex"
                   >
                     关闭 ×
                   </button>
@@ -1473,38 +1471,67 @@ export default function ClipsPage() {
                   )}
                 </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2 border-t border-line-soft bg-bg-sunk/60 px-4 py-2.5 text-ui-caption">
-                <QuickNotePopover
-                  note={readerClip.note}
-                  align="left"
-                  onSave={(nextNote) => saveClipNoteOnly(readerClip.id, nextNote)}
-                />
-                <ProjectAttachButton
-                  itemKey={`clip:${readerClip.id}`}
-                  itemKind={readerClip.kind}
-                  defaultRole="inspiration"
-                  title={readerClip.title}
-                  url={readerClip.url ?? "/clips"}
-                  sourceName={readerClip.sourceName}
-                />
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void promoteClipToNote(readerClip)}
-                  className="rounded-full border border-line bg-surface px-2.5 py-0.5 text-[11px] font-medium text-ink-2 hover:border-accent hover:text-accent disabled:opacity-50"
-                >
-                  + 转为精读笔记
-                </button>
-                {readerClip.url && (
-                  <a
-                    href={readerClip.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="ml-auto rounded-full bg-ink px-3 py-1 text-[11px] font-medium text-bg hover:opacity-90"
+              <div className="space-y-2 border-t border-line-soft bg-bg-sunk/65 px-4 pb-[max(12px,env(safe-area-inset-bottom))] pt-2.5 text-ui-caption">
+                <div className="flex flex-wrap items-center gap-2">
+                  <QuickNotePopover
+                    note={readerClip.note}
+                    align="left"
+                    onSave={(nextNote) => saveClipNoteOnly(readerClip.id, nextNote)}
+                  />
+                  <ProjectAttachButton
+                    itemKey={`clip:${readerClip.id}`}
+                    itemKind={readerClip.kind}
+                    defaultRole="inspiration"
+                    title={readerClip.title}
+                    url={readerClip.url ?? "/clips"}
+                    sourceName={readerClip.sourceName}
+                  />
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void promoteClipToNote(readerClip)}
+                    className="rounded-full border border-line bg-surface px-2.5 py-1 text-[11px] font-medium text-ink-2 hover:border-accent hover:text-accent disabled:opacity-50"
                   >
-                    原文 ↗
-                  </a>
-                )}
+                    + 转为精读笔记
+                  </button>
+                  {readerClip.url && (
+                    <a
+                      href={readerClip.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="ml-auto rounded-full border border-line bg-surface px-3 py-1 text-[11px] font-medium text-accent hover:border-accent"
+                    >
+                      原文 ↗
+                    </a>
+                  )}
+                </div>
+                <div className="flex items-center justify-between gap-2 border-t border-line-soft pt-2">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={!hasPrev}
+                      onClick={() => hasPrev && void openClipReader(visibleItems[readerIndex - 1]!)}
+                      className="inline-flex min-h-10 items-center rounded-lg border border-line bg-surface px-3 py-1.5 font-medium text-ink-2 hover:border-accent hover:text-accent active:bg-bg-sunk disabled:opacity-40"
+                    >
+                      ← 上一篇
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!hasNext}
+                      onClick={() => hasNext && void openClipReader(visibleItems[readerIndex + 1]!)}
+                      className="inline-flex min-h-10 items-center rounded-lg border border-line bg-surface px-3 py-1.5 font-medium text-ink-2 hover:border-accent hover:text-accent active:bg-bg-sunk disabled:opacity-40"
+                    >
+                      下一篇 →
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setReaderClipId(null)}
+                    className="inline-flex min-h-10 items-center rounded-lg bg-ink px-4 py-1.5 font-semibold text-bg hover:opacity-90 active:opacity-85"
+                  >
+                    ✕ 关闭返回
+                  </button>
+                </div>
               </div>
             </div>
           </div>

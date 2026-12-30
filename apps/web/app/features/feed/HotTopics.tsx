@@ -3,6 +3,7 @@ import type { HotStripEntry } from "@aihot/contracts/site";
 import { IconArrowRight, IconMinus, IconTrendDown, IconTrendUp } from "../../components/icons";
 import { Faces } from "../hot/Faces";
 import { copyText } from "../../lib/clipboard";
+import { useDrawerMobileErgonomics } from "../../lib/drawer-mobile";
 import { formatCount } from "../../lib/format";
 import { Link } from "../../lib/link";
 import { useLocale, useT } from "../../lib/i18n";
@@ -55,6 +56,8 @@ export function HotTopics({ entries, hotNews }: { entries: HotStripEntry[]; hotN
   const [readerError, setReaderError] = useState<string | null>(null);
   const [copiedMsg, setCopiedMsg] = useState<string | null>(null);
   const readerCacheRef = useRef<Map<string, HotItemContentResponse>>(new Map());
+  const closeReader = useCallback(() => setReaderIdx(null), []);
+  const drawerTouch = useDrawerMobileErgonomics(readerIdx !== null, closeReader);
 
   useEffect(() => {
     try {
@@ -79,22 +82,6 @@ export function HotTopics({ entries, hotNews }: { entries: HotStripEntry[]; hotN
 
   useEffect(() => {
     if (hotNews !== undefined) setLiveHot(hotNews);
-  }, [hotNews]);
-
-  useEffect(() => {
-    if (hotNews === undefined || hotNews === null) return;
-    if (!canSyncLocalServer()) return;
-    let cancelled = false;
-    void fetch("/api/site/evobio/hot-news?limit=8", { headers: { Accept: "application/json" } })
-      .then(async (res) => {
-        if (!res.ok) return;
-        const json = (await res.json()) as HotNewsResponse;
-        if (!cancelled) setLiveHot(json);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
   }, [hotNews]);
 
   const reloadLiveHot = async () => {
@@ -134,9 +121,9 @@ export function HotTopics({ entries, hotNews }: { entries: HotStripEntry[]; hotN
       const res = await fetch(`/api/site/evobio/hot-news/items/${encodeURIComponent(it.id)}/content${qs}`, {
         headers: { Accept: "application/json" },
       });
-      const json = (await res.json()) as HotItemContentResponse;
-      if (!res.ok || !json.ok) {
-        setReaderError(json.error ?? `正文读取失败（HTTP ${res.status}）`);
+      const json = (await res.json().catch(() => null)) as HotItemContentResponse | null;
+      if (!res.ok || !json?.ok) {
+        setReaderError(json?.error ?? `正文读取失败（HTTP ${res.status}）`);
         return;
       }
       readerCacheRef.current.set(it.id, json);
@@ -147,20 +134,6 @@ export function HotTopics({ entries, hotNews }: { entries: HotStripEntry[]; hotN
       setReaderLoading(false);
     }
   }, []);
-
-  useEffect(() => {
-    if (readerIdx === null) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setReaderIdx(null);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => {
-      document.body.style.overflow = prevOverflow;
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [readerIdx]);
 
   if (hotNews !== null && hotNews !== undefined && liveHot) {
     const enabledCount = liveHot.feeds.filter((f) => f.enabled).length;
@@ -336,14 +309,26 @@ export function HotTopics({ entries, hotNews }: { entries: HotStripEntry[]; hotN
               if (e.target === e.currentTarget) setReaderIdx(null);
             }}
           >
-            <div className="flex h-full w-full max-w-[820px] flex-col border-l border-line bg-surface shadow-2xl">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-soft bg-bg-sunk/60 px-4 py-2.5 text-ui-caption">
-                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                  <span className="truncate rounded-full border border-line-soft bg-surface px-2 py-0 text-[11px] font-medium text-ink-2">
+            <div
+              onTouchStart={drawerTouch.onTouchStart}
+              onTouchEnd={drawerTouch.onTouchEnd}
+              className="flex h-full w-full max-w-[820px] flex-col border-l border-line bg-surface shadow-2xl"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-soft bg-bg-sunk/60 px-4 pb-2.5 pt-[max(10px,env(safe-area-inset-top))] text-ui-caption">
+                <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setReaderIdx(null)}
+                    className="inline-flex min-h-9 shrink-0 items-center rounded-lg border border-line bg-surface px-2.5 py-1 font-medium text-ink sm:hidden"
+                    aria-label="返回"
+                  >
+                    ← 返回
+                  </button>
+                  <span className="truncate rounded-full border border-line-soft bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-2">
                     {readerItem.feedName}
                   </span>
                   {readerData?.cached && (
-                    <span className="rounded bg-emerald-500/10 px-1.5 py-0 text-[11px] text-emerald-700 dark:text-emerald-300">
+                    <span className="hidden rounded bg-emerald-500/10 px-1.5 py-0 text-[11px] text-emerald-700 sm:inline-flex dark:text-emerald-300">
                       本地缓存
                     </span>
                   )}
@@ -351,12 +336,12 @@ export function HotTopics({ entries, hotNews }: { entries: HotStripEntry[]; hotN
                     <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">{copiedMsg}</span>
                   )}
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                   {readerIdx !== null && readerIdx > 0 && (
                     <button
                       type="button"
                       onClick={() => void openReader(shownItems[readerIdx - 1]!, readerIdx - 1)}
-                      className="rounded border border-line bg-surface px-2 py-0.5 text-ink-2 hover:border-accent hover:text-accent"
+                      className="hidden rounded border border-line bg-surface px-2.5 py-1 text-ink-2 hover:border-accent hover:text-accent sm:inline-flex"
                     >
                       ← 上一篇
                     </button>
@@ -365,7 +350,7 @@ export function HotTopics({ entries, hotNews }: { entries: HotStripEntry[]; hotN
                     <button
                       type="button"
                       onClick={() => void openReader(shownItems[readerIdx + 1]!, readerIdx + 1)}
-                      className="rounded border border-line bg-surface px-2 py-0.5 text-ink-2 hover:border-accent hover:text-accent"
+                      className="hidden rounded border border-line bg-surface px-2.5 py-1 text-ink-2 hover:border-accent hover:text-accent sm:inline-flex"
                     >
                       下一篇 →
                     </button>
@@ -374,7 +359,7 @@ export function HotTopics({ entries, hotNews }: { entries: HotStripEntry[]; hotN
                     type="button"
                     disabled={readerLoading}
                     onClick={() => readerIdx !== null && void openReader(readerItem, readerIdx, true)}
-                    className="rounded border border-line bg-surface px-2 py-0.5 font-medium text-ink-2 hover:border-accent hover:text-accent disabled:opacity-50"
+                    className="rounded-md border border-line bg-surface px-2.5 py-1 font-medium text-ink-2 hover:border-accent hover:text-accent disabled:opacity-50"
                   >
                     重新抓取
                   </button>
@@ -385,7 +370,7 @@ export function HotTopics({ entries, hotNews }: { entries: HotStripEntry[]; hotN
                       if (!readerData?.contentMd) return;
                       void copyText(readerData.contentMd).then(() => setCopiedMsg("已复制 MD"));
                     }}
-                    className="rounded border border-line bg-surface px-2 py-0.5 text-ink-2 hover:border-accent hover:text-accent disabled:opacity-50"
+                    className="rounded-md border border-line bg-surface px-2.5 py-1 text-ink-2 hover:border-accent hover:text-accent disabled:opacity-50"
                   >
                     复制 MD
                   </button>
@@ -393,14 +378,14 @@ export function HotTopics({ entries, hotNews }: { entries: HotStripEntry[]; hotN
                     href={readerTargetUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="rounded border border-line bg-surface px-2 py-0.5 font-medium text-accent hover:border-accent"
+                    className="hidden rounded-md border border-line bg-surface px-2.5 py-1 font-medium text-accent hover:border-accent sm:inline-flex"
                   >
                     原文 ↗
                   </a>
                   <button
                     type="button"
                     onClick={() => setReaderIdx(null)}
-                    className="ml-1 rounded border border-line bg-surface px-2.5 py-0.5 font-medium text-ink hover:border-hot hover:text-hot"
+                    className="ml-0.5 hidden min-h-8 items-center rounded-md border border-line bg-surface px-3 py-1 font-medium text-ink hover:border-hot hover:text-hot sm:inline-flex"
                   >
                     关闭 ×
                   </button>
@@ -463,6 +448,44 @@ export function HotTopics({ entries, hotNews }: { entries: HotStripEntry[]; hotN
                   ) : (
                     <MarkdownPreview content={readerData?.contentMd ?? readerItem.summary ?? ""} variant="article" />
                   )}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 border-t border-line-soft bg-bg-sunk/70 px-4 pb-[max(12px,env(safe-area-inset-bottom))] pt-2.5 text-ui-caption">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={readerIdx === null || readerIdx <= 0}
+                    onClick={() => readerIdx !== null && readerIdx > 0 && void openReader(shownItems[readerIdx - 1]!, readerIdx - 1)}
+                    className="inline-flex min-h-10 items-center rounded-lg border border-line bg-surface px-3 py-1.5 font-medium text-ink-2 hover:border-accent hover:text-accent active:bg-bg-sunk disabled:opacity-40"
+                  >
+                    ← 上一篇
+                  </button>
+                  <button
+                    type="button"
+                    disabled={readerIdx === null || readerIdx >= shownItems.length - 1}
+                    onClick={() => readerIdx !== null && readerIdx < shownItems.length - 1 && void openReader(shownItems[readerIdx + 1]!, readerIdx + 1)}
+                    className="inline-flex min-h-10 items-center rounded-lg border border-line bg-surface px-3 py-1.5 font-medium text-ink-2 hover:border-accent hover:text-accent active:bg-bg-sunk disabled:opacity-40"
+                  >
+                    下一篇 →
+                  </button>
+                </div>
+                <div className="flex items-center gap-2">
+                  <a
+                    href={readerTargetUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-10 items-center rounded-lg border border-line bg-surface px-3 py-1.5 font-medium text-accent hover:border-accent"
+                  >
+                    原文 ↗
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setReaderIdx(null)}
+                    className="inline-flex min-h-10 items-center rounded-lg bg-ink px-4 py-1.5 font-semibold text-bg hover:opacity-90 active:opacity-85"
+                  >
+                    ✕ 关闭返回
+                  </button>
                 </div>
               </div>
             </div>

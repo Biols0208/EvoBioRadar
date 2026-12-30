@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useLoaderData, useNavigate, useRevalidator } from "react-router";
-import { apiGet, cachedPage } from "@aihot/web/lib/api.server";
+import { apiGet, clientReusePage } from "@aihot/web/lib/api.server";
 import { invalidatePageReuse, pageReuse } from "@aihot/web/lib/page-reuse";
 import { Link } from "@aihot/web/lib/link";
 import { L } from "@aihot/web/lib/i18n";
@@ -51,7 +51,7 @@ export async function loader({ request }: { request: Request }) {
     apiGet<SoftwareListResponse>(`/api/site/evobio/software?${qs.toString()}`, { signal: request.signal }),
     apiGet<TopicsEnrichmentResponse>("/api/site/evobio/topics/enrichment", { signal: request.signal }).catch(() => null),
   ]);
-  return cachedPage(60, { ...data, page, q, sort, coreOnly, softwareToTopic: enrichment?.softwareToTopic ?? {} });
+  return clientReusePage(60, { ...data, page, q, sort, coreOnly, softwareToTopic: enrichment?.softwareToTopic ?? {} });
 }
 
 export function meta() {

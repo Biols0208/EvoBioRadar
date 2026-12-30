@@ -4,6 +4,7 @@ import { shortAddresses } from "@aihot/contracts/addresses";
 import type { FeedItemSummary } from "@aihot/contracts/site";
 import type { FeedbackLabel, ItemIntelligenceResponse, ResearchInsights } from "../../../../../modules/evobio/shared/types";
 import { Link } from "../../lib/link";
+import { useDrawerMobileErgonomics } from "../../lib/drawer-mobile";
 import { getStarred, markRead, toggleStar } from "../../lib/local-state";
 import { invalidatePageReuse } from "../../lib/page-reuse";
 import { patchCachedFeedbackLabel, patchCachedFeedbackNote, useScholarlyBadge } from "../../lib/scholarly-badges";
@@ -11,22 +12,6 @@ import { InsightLogicChain } from "../../../../../modules/evobio/web/ItemIntelli
 import { ScoreLabel } from "../../components/ui/Score";
 import { ProjectAttachButton } from "../../components/ui/ProjectAttachButton";
 import { StarButton } from "./parts";
-
-const CORE_INSIGHT_FIELDS: Array<{ key: keyof ResearchInsights; label: string }> = [
-  { key: "coreQuestion", label: "核心科学问题" },
-  { key: "innovation", label: "创新之处" },
-  { key: "evidenceBoundary", label: "证据边界" },
-  { key: "methodTransfer", label: "方法迁移" },
-];
-
-const EXTRA_INSIGHT_FIELDS: Array<{ key: keyof ResearchInsights; label: string }> = [
-  { key: "theoryBackground", label: "理论背景" },
-  { key: "keyHypothesis", label: "关键假设" },
-  { key: "studyDesign", label: "研究设计" },
-  { key: "coreFindings", label: "核心发现" },
-  { key: "limitations", label: "潜在局限" },
-  { key: "openQuestions", label: "后续问题" },
-];
 
 export function QuickPeekDrawer({
   item,
@@ -49,7 +34,7 @@ export function QuickPeekDrawer({
   const [detail, setDetail] = useState<ItemIntelligenceResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [insights, setInsights] = useState<ResearchInsights | null>(null);
-  const [showAllFields, setShowAllFields] = useState(false);
+  const [showAllFields, setShowAllFields] = useState(true);
   const [genBusy, setGenBusy] = useState(false);
   const [genMsg, setGenMsg] = useState<string | null>(null);
   const [fb, setFb] = useState<FeedbackLabel | null>(null);
@@ -67,7 +52,7 @@ export function QuickPeekDrawer({
     setLoading(true);
     setDetail(null);
     setInsights(null);
-    setShowAllFields(false);
+    setShowAllFields(true);
     setGenMsg(null);
     setNoteMsg(null);
     setNoteDraft(initialNote);
@@ -100,14 +85,7 @@ export function QuickPeekDrawer({
     return () => ctrl.abort();
   }, [item?.id]);
 
-  useEffect(() => {
-    if (!item) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.body.style.overflow = prevOverflow;
-    };
-  }, [item]);
+  const drawerTouch = useDrawerMobileErgonomics(Boolean(item), onClose);
 
   if (!item) return null;
 
@@ -143,9 +121,9 @@ export function QuickPeekDrawer({
     setGenMsg(null);
     try {
       const res = await fetch(`/api/site/evobio/items/${encodeURIComponent(item.id)}/insights`, { method: "POST" });
-      const json = (await res.json()) as { ok: boolean; insights?: ResearchInsights; error?: string };
-      if (!res.ok || !json.ok || !json.insights) {
-        setGenMsg(json.error ?? `生成失败（HTTP ${res.status}）`);
+      const json = (await res.json().catch(() => null)) as { ok: boolean; insights?: ResearchInsights; error?: string } | null;
+      if (!res.ok || !json?.ok || !json.insights) {
+        setGenMsg(json?.error ?? `生成失败（HTTP ${res.status}）`);
         return;
       }
       setInsights(json.insights);
@@ -200,14 +178,26 @@ export function QuickPeekDrawer({
   return (
     <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label="论文快速预览">
       <div className="fixed inset-0 bg-black/35 backdrop-blur-[1px]" onClick={onClose} />
-      <aside className="relative z-10 flex h-full w-full max-w-[540px] flex-col border-l border-line bg-surface shadow-2xl">
-        <header className="flex items-center justify-between gap-2 border-b border-line-soft px-4 py-2.5 text-ui-caption">
+      <aside
+        onTouchStart={drawerTouch.onTouchStart}
+        onTouchEnd={drawerTouch.onTouchEnd}
+        className="relative z-10 flex h-full w-full max-w-[540px] flex-col border-l border-line bg-surface shadow-2xl"
+      >
+        <header className="flex items-center justify-between gap-2 border-b border-line-soft px-4 pb-2.5 pt-[max(10px,env(safe-area-inset-top))] text-ui-caption">
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onClose}
+              className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-line bg-bg px-2.5 py-1 font-medium text-ink-2 hover:border-accent hover:text-accent sm:hidden"
+              aria-label="返回列表"
+            >
+              ← 返回
+            </button>
             <button
               type="button"
               disabled={!hasPrev}
               onClick={onPrev}
-              className="rounded-md border border-line px-2 py-1 text-ink-2 hover:border-accent hover:text-accent disabled:opacity-40"
+              className="hidden rounded-md border border-line px-2 py-1 text-ink-2 hover:border-accent hover:text-accent disabled:opacity-40 sm:inline-flex"
               title="上一篇 (k)"
             >
               ↑ k
@@ -216,7 +206,7 @@ export function QuickPeekDrawer({
               type="button"
               disabled={!hasNext}
               onClick={onNext}
-              className="rounded-md border border-line px-2 py-1 text-ink-2 hover:border-accent hover:text-accent disabled:opacity-40"
+              className="hidden rounded-md border border-line px-2 py-1 text-ink-2 hover:border-accent hover:text-accent disabled:opacity-40 sm:inline-flex"
               title="下一篇 (j)"
             >
               ↓ j
@@ -226,16 +216,19 @@ export function QuickPeekDrawer({
           <div className="flex items-center gap-2">
             <Link
               to={`/items/${item.id}`}
-              onClick={onClose}
-              className="rounded-md border border-line bg-bg px-2.5 py-1 font-medium text-ink-2 hover:border-accent hover:text-accent"
+              onClick={() => {
+                drawerTouch.skipNextBack();
+                onClose();
+              }}
+              className="inline-flex min-h-9 items-center rounded-lg border border-line bg-bg px-3 py-1 font-medium text-ink-2 hover:border-accent hover:text-accent"
             >
               完整详情 →
             </Link>
-            <StarButton item={item} className="size-8" />
+            <StarButton item={item} className="size-9" />
             <button
               type="button"
               onClick={onClose}
-              className="rounded-md px-2 py-1 text-ui-body text-ink-3 hover:bg-bg-sunk hover:text-ink"
+              className="inline-flex size-9 items-center justify-center rounded-lg border border-line-soft text-ui-heading-sm text-ink-3 hover:bg-bg-sunk hover:text-ink"
               aria-label="关闭预览"
             >
               ×
@@ -312,14 +305,14 @@ export function QuickPeekDrawer({
 
           <section className="space-y-2.5 rounded-xl border border-line p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-ui-caption-lg font-semibold text-ink">10 字段创新思路拆解</h3>
+              <h3 className="text-ui-caption-lg font-semibold text-ink">研究逻辑 5 阶段拆解</h3>
               {insights && (
                 <button
                   type="button"
                   onClick={() => setShowAllFields((v) => !v)}
                   className="text-ui-caption text-accent hover:underline"
                 >
-                  {showAllFields ? "收起其余 6 项" : "展开全部 10 项"}
+                  {showAllFields ? "精简为 5 步核心" : "展开完整 5 阶段"}
                 </button>
               )}
             </div>
@@ -333,28 +326,12 @@ export function QuickPeekDrawer({
                     基于摘要/短文生成，实验细节与局限需结合原文核对。
                   </p>
                 )}
-                <InsightLogicChain insights={insights} compact onSelectStep={() => setShowAllFields(true)} />
-                {CORE_INSIGHT_FIELDS.map(({ key, label }) => {
-                  const val = insights[key];
-                  if (typeof val !== "string" || !val.trim()) return null;
-                  return (
-                    <div key={key} className="rounded-lg bg-bg-sunk/60 p-2.5">
-                      <div className="text-ui-caption font-semibold text-ink-3">{label}</div>
-                      <p className="mt-0.5 leading-relaxed text-ink-2">{val}</p>
-                    </div>
-                  );
-                })}
-                {showAllFields &&
-                  EXTRA_INSIGHT_FIELDS.map(({ key, label }) => {
-                    const val = insights[key];
-                    if (typeof val !== "string" || !val.trim()) return null;
-                    return (
-                      <div key={key} className="rounded-lg border border-line-soft p-2.5">
-                        <div className="text-ui-caption font-semibold text-ink-3">{label}</div>
-                        <p className="mt-0.5 leading-relaxed text-ink-2">{val}</p>
-                      </div>
-                    );
-                  })}
+                <InsightLogicChain
+                  insights={insights}
+                  compact
+                  expanded={showAllFields}
+                  onSelectStep={() => setShowAllFields(true)}
+                />
               </div>
             ) : (
               <div className="space-y-2 text-ui-caption">
@@ -373,7 +350,7 @@ export function QuickPeekDrawer({
           </section>
         </div>
 
-        <footer className="space-y-2 border-t border-line-soft bg-bg px-4 py-3 text-ui-caption">
+        <footer className="space-y-2 border-t border-line-soft bg-bg px-4 pb-[max(12px,env(safe-area-inset-bottom))] pt-3 text-ui-caption">
           <div className="flex flex-wrap items-center gap-1.5">
             {([
               { key: "must_read", label: "必读", activeCls: "bg-rose-500/20 text-rose-700 dark:text-rose-300", hoverCls: "hover:border-rose-400" },
@@ -435,6 +412,33 @@ export function QuickPeekDrawer({
                 {noteBusy ? "保存中..." : "保存"}
               </button>
             </div>
+          </div>
+          <div className="flex items-center justify-between gap-2 border-t border-line-soft pt-2 sm:hidden">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={!hasPrev}
+                onClick={onPrev}
+                className="inline-flex min-h-10 items-center rounded-lg border border-line bg-surface px-3 py-1.5 font-medium text-ink-2 active:bg-bg-sunk disabled:opacity-40"
+              >
+                ← 上一篇
+              </button>
+              <button
+                type="button"
+                disabled={!hasNext}
+                onClick={onNext}
+                className="inline-flex min-h-10 items-center rounded-lg border border-line bg-surface px-3 py-1.5 font-medium text-ink-2 active:bg-bg-sunk disabled:opacity-40"
+              >
+                下一篇 →
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="inline-flex min-h-10 items-center rounded-lg border border-line-strong bg-ink px-4 py-1.5 font-semibold text-bg active:opacity-85"
+            >
+              ✕ 关闭返回
+            </button>
           </div>
         </footer>
       </aside>

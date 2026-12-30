@@ -14,6 +14,7 @@ import {
   hydrateStarredFromLocalServer,
   importBundle,
   ImportError,
+  removeLocalStarOnly,
   removeStar,
   restoreStar,
   toggleStar,
@@ -1836,6 +1837,7 @@ export default function StarredPage() {
                           className="ml-auto text-ink-4 hover:text-accent disabled:opacity-50"
                           onError={(err) => setNotice({ kind: "error", text: err })}
                           onArchived={() => {
+                            removeLocalStarOnly(s.id);
                             setArchivedLocalIds((prev) => new Set(prev).add(s.id));
                             setNotice({ kind: "ok", text: `已将《${title.slice(0, 32)}》封存至归档中心（/archive），保留全部批注与记录，随时可放回。` });
                           }}

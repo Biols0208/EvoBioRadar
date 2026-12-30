@@ -24,6 +24,7 @@ DRY_RUN=0
 SYNC_ONLY=0
 NO_BUILD=0
 SHOW_LOGS=0
+SERVICES=""
 
 print_guide() {
   cat <<'EOF'
@@ -47,11 +48,13 @@ print_guide() {
   bash scripts/deploy-macmini.sh --dry-run    # 仅预览将会同步/删除的文件，不动服务器
   bash scripts/deploy-macmini.sh --sync-only  # 只同步文件，不重启 Docker
   bash scripts/deploy-macmini.sh --no-build   # 同步并重启，但不重新 --build 镜像
+  bash scripts/deploy-macmini.sh --services "setup api worker"  # 仅按需重建/重启指定服务
   bash scripts/deploy-macmini.sh --logs       # 部署后顺带查看 api/worker/collector 最近日志
 
 三、可选参数
   --host <user@host>   临时指定或配合 --save 保存远程 SSH 地址
   --dir <remote_dir>   临时指定或配合 --save 保存远程目录（默认 ~/EvoBioRadar）
+  --services "<list>"  仅重建/重启指定 compose 服务（空格分隔，如 "setup api worker"）
   --save               将 --host 和 --dir 保存到 .deploy.macmini.local（已加入忽略列表）
   -h, --help           显示本指南
 
@@ -94,6 +97,15 @@ while [[ $# -gt 0 ]]; do
     --logs)
       SHOW_LOGS=1
       shift
+      ;;
+    --services)
+      [[ $# -ge 2 ]] || { echo "错误：--services 需要提供服务列表（如 \"setup api worker\"）" >&2; exit 1; }
+      SERVICES="$2"
+      if [[ ! "$SERVICES" =~ ^[A-Za-z0-9\ _-]+$ ]]; then
+        echo "错误：--services 仅允许字母、数字、空格、下划线与连字符" >&2
+        exit 1
+      fi
+      shift 2
       ;;
     -h|--help)
       print_guide
@@ -167,6 +179,9 @@ elif [[ "$NO_BUILD" -eq 1 ]]; then
 else
   echo "    运行模式：同步 + 远程重建重启 + 健康检查"
 fi
+if [[ -n "$SERVICES" ]]; then
+  echo "    指定服务：${SERVICES}"
+fi
 
 echo ""
 echo "==> [2/4] 使用 rsync 同步文件..."
@@ -184,24 +199,92 @@ if [[ "$SYNC_ONLY" -eq 1 ]]; then
   exit 0
 fi
 
-UP_ARGS="up -d --remove-orphans"
+SERVICES_CSV="${SERVICES// /,}"
+
+echo ""
+echo "==> [3/4] 远程环境预检、重建启动与健康检查（单次 SSH 会话）..."
+ssh "$MACMINI_HOST" "bash -s -- '${MACMINI_DIR}' '${NO_BUILD}' '${SHOW_LOGS}' '${SERVICES_CSV}'" <<'REMOTE_EOF'
+set -euo pipefail
+
+# 非交互 SSH 默认不含 /usr/local/bin 或 Homebrew / Docker Desktop / OrbStack 路径
+export PATH="/usr/local/bin:/opt/homebrew/bin:/Applications/Docker.app/Contents/Resources/bin:${HOME}/.orbstack/bin:${PATH}"
+
+REMOTE_DIR="$1"
+NO_BUILD="$2"
+SHOW_LOGS="$3"
+SERVICES_CSV="${4:-}"
+
+# 正确展开开头的 ~
+if [[ "$REMOTE_DIR" == "~" ]]; then
+  REMOTE_DIR="$HOME"
+elif [[ "$REMOTE_DIR" == "~/"* ]]; then
+  REMOTE_DIR="${HOME}/${REMOTE_DIR#~/}"
+fi
+
+if ! command -v docker >/dev/null 2>&1; then
+  echo "错误：远程未找到 docker 命令（已检查 /usr/local/bin、/opt/homebrew/bin 及 Docker Desktop/OrbStack 路径）。" >&2
+  exit 1
+fi
+
+cd "$REMOTE_DIR"
+
+# 构建前检测 Docker 应用级本地代理是否指向了未监听的死端口
 if [[ "$NO_BUILD" -eq 0 ]]; then
-  UP_ARGS="up -d --build --remove-orphans"
+  PROXY_RAW="$(docker info --format '{{.HTTPProxy}} {{.HTTPSProxy}}' 2>/dev/null || true)"
+  NO_PROXY_VAL="$(docker info --format '{{.NoProxy}}' 2>/dev/null || true)"
+  for p in $PROXY_RAW; do
+    if [[ "$p" =~ ^https?://(127\.0\.0\.1|localhost):([0-9]+) ]]; then
+      PORT="${BASH_REMATCH[2]}"
+      if command -v nc >/dev/null 2>&1 && ! nc -z -w 1 127.0.0.1 "$PORT" >/dev/null 2>&1; then
+        cat >&2 <<EOF
+错误：远程 Docker 配置了本机代理 ${p}，但端口 ${PORT} 当前未在监听（connection refused）。
+请任选其一后重试部署：
+  1) 推荐（直连国内镜像站）：在 Mac mini 的 Docker Desktop「Settings → Resources → Proxies」关闭手动代理
+     （或 OrbStack「Settings → Network」关闭代理），点击 Apply & restart；
+     同时检查 ~/.docker/config.json 是否残留失效的 proxies 段。
+  2) 保持代理开启：先启动 Mac mini 上的代理客户端确保端口 ${PORT} 正在监听，
+     并将镜像站域名加入 NoProxy/Bypass 绕过列表（当前 NoProxy=${NO_PROXY_VAL:-<空>}）。
+EOF
+        exit 1
+      fi
+    fi
+  done
+fi
+
+UP_ARR=(up -d --remove-orphans)
+if [[ "$NO_BUILD" -eq 0 ]]; then
+  UP_ARR=(up -d --build --remove-orphans)
+fi
+if [[ -n "$SERVICES_CSV" ]]; then
+  IFS=',' read -r -a SVC_ARR <<< "$SERVICES_CSV"
+  docker compose -f docker-compose.yml -f docker-compose.macmini.yml "${UP_ARR[@]}" "${SVC_ARR[@]}"
+else
+  docker compose -f docker-compose.yml -f docker-compose.macmini.yml "${UP_ARR[@]}"
 fi
 
 echo ""
-echo "==> [3/4] 远程重建并启动 Docker 服务..."
-ssh "$MACMINI_HOST" "cd ${MACMINI_DIR} && docker compose -f docker-compose.yml -f docker-compose.macmini.yml ${UP_ARGS}"
-
-echo ""
 echo "==> [4/4] 检查容器状态与接口健康..."
-ssh "$MACMINI_HOST" "cd ${MACMINI_DIR} && docker compose -f docker-compose.yml -f docker-compose.macmini.yml ps && for i in 1 2 3 4 5; do if curl -sf http://127.0.0.1:3000/api/site/meta >/dev/null; then echo 'HEALTH CHECK: OK (http://127.0.0.1:3000)'; exit 0; fi; sleep 3; done; echo 'HEALTH CHECK: 等待超时，请用 --logs 查看启动日志' >&2; exit 1"
+docker compose -f docker-compose.yml -f docker-compose.macmini.yml ps
+HEALTH_OK=0
+for i in 1 2 3 4 5; do
+  if curl -sf http://127.0.0.1:3000/api/site/meta >/dev/null; then
+    echo "HEALTH CHECK: OK (http://127.0.0.1:3000)"
+    HEALTH_OK=1
+    break
+  fi
+  sleep 3
+done
+if [[ "$HEALTH_OK" -ne 1 ]]; then
+  echo "HEALTH CHECK: 等待超时，请用 --logs 查看启动日志" >&2
+  exit 1
+fi
 
 if [[ "$SHOW_LOGS" -eq 1 ]]; then
   echo ""
   echo "==> 最近服务日志（api / worker / collector）"
-  ssh "$MACMINI_HOST" "cd ${MACMINI_DIR} && docker compose -f docker-compose.yml -f docker-compose.macmini.yml logs --tail=40 api worker collector"
+  docker compose -f docker-compose.yml -f docker-compose.macmini.yml logs --tail=40 api worker collector
 fi
+REMOTE_EOF
 
 echo ""
 echo "部署完成！若验证无误，可随时在 MacBook 执行：bash scripts/publish-github.sh"

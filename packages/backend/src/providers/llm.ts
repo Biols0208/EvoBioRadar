@@ -3,6 +3,7 @@
 // site, an environment variable or the admin's model page picks one of the site's named presets
 // (site/models.ts).
 import type { z } from "zod";
+import { Agent, fetch as undiciFetch } from "undici";
 import type { ModelPreset } from "@aihot/contracts/site-config";
 import { PRESETS } from "@aihot/site/models";
 import { credential, modelCallsEnabled } from "../config.ts";
@@ -12,6 +13,9 @@ import {
   type ReceiptRequest,
 } from "./receipts.ts";
 import { enterModelCircuit, recordModelHealth, type CircuitPermit } from "./circuit.ts";
+import { parseSseChatCompletion } from "./llm-sse.ts";
+
+export { parseSseChatCompletion };
 
 export interface ModelSpec extends ModelPreset {
   key: string;
@@ -65,6 +69,10 @@ export interface ChatJsonOptions<S extends z.ZodType> {
   /** false: the model answers in its own text format (no JSON mode); `parse` turns it into the schema's input. */
   json?: boolean;
   parse?: (content: string) => unknown;
+  /** true: request SSE streaming so long generations keep receiving keep-alive/delta bytes. */
+  stream?: boolean;
+  /** true: send Connection: close to avoid reusing stale/half-closed keep-alive sockets. */
+  freshConnection?: boolean;
 }
 
 export interface ChatJsonResult<T> {
@@ -153,6 +161,18 @@ function requestFor<S extends z.ZodType>(opts: ChatJsonOptions<S>, spec: ModelSp
   return { spec, request, temperature, maxTokens, prompt };
 }
 
+let _freshLlmAgent: Agent | null = null;
+function freshLlmAgent(): Agent {
+  _freshLlmAgent ??= new Agent({
+    allowH2: false,
+    pipelining: 0,
+    keepAliveTimeout: 1_000,
+    keepAliveMaxTimeout: 1_000,
+    connectTimeout: 15_000,
+  });
+  return _freshLlmAgent;
+}
+
 /** A call without a backup waits this long for its answer. */
 const TIMEOUT_MS = 120_000;
 /**
@@ -210,6 +230,7 @@ async function chatOnce<S extends z.ZodType>(opts: ChatJsonOptions<S>, plan?: Re
     temperature,
     max_tokens: maxTokens,
     ...(spec.jsonMode && opts.json !== false ? { response_format: { type: "json_object" } } : {}),
+    ...(opts.stream ? { stream: true } : {}),
     ...(spec.extra ?? {}),
   };
 
@@ -218,19 +239,46 @@ async function chatOnce<S extends z.ZodType>(opts: ChatJsonOptions<S>, plan?: Re
     paid,
     async () => {
       const started = performance.now();
-      let res: Response;
-      let text: string;
+      let res: Response | Awaited<ReturnType<typeof undiciFetch>>;
+      let text = "";
+      let isSseStream = false;
       try {
         // Start the clock at dispatch, after receipt admission. Only feedback has a shared
         // forwarding deadline. In particular a backup must not cut a paid primary attempt short.
         if (spec.service === "dashscope" && opts.purpose === "judge_feedback") paid.deadline ??= AbortSignal.timeout(timeoutMs);
-        res = await fetch(`${baseUrl.replace(/\/$/, "")}/chat/completions`, {
+        const url = `${baseUrl.replace(/\/$/, "")}/chat/completions`;
+        const baseInit = {
           method: "POST",
-          headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${apiKey}`,
+            ...(opts.freshConnection ? { connection: "close" } : {}),
+            ...(opts.stream ? { accept: "text/event-stream, application/json" } : {}),
+          },
           body: JSON.stringify(body),
           signal: paid.deadline ?? AbortSignal.timeout(timeoutMs),
-        });
-        text = await res.text();
+        };
+        res = opts.freshConnection
+          ? await undiciFetch(url, { ...baseInit, dispatcher: freshLlmAgent() })
+          : await fetch(url, baseInit);
+        const contentType = (res.headers.get("content-type") ?? "").toLowerCase();
+        if (res.ok && opts.stream && res.body && contentType.includes("text/event-stream")) {
+          isSseStream = true;
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              text += decoder.decode(value, { stream: true });
+            }
+            text += decoder.decode();
+          } finally {
+            reader.releaseLock();
+          }
+        } else {
+          text = await res.text();
+        }
         assertAccepted(spec.service, res.status, text);
       } catch (error) {
         const failure = isConnectFailure(error) ? new ProviderRejectedError(`connect failed: ${String(error)}`, null, true) : error;
@@ -240,11 +288,15 @@ async function chatOnce<S extends z.ZodType>(opts: ChatJsonOptions<S>, plan?: Re
       }
       if (circuit) await recordModelHealth(spec.service, permit!, false);
       let json: Record<string, unknown>;
-      try {
-        json = JSON.parse(text);
-        if (!json || typeof json !== "object" || Array.isArray(json)) throw new Error("Expected a response object");
-      } catch {
-        json = { unparsable: text.slice(0, 20000) };
+      if (isSseStream || (opts.stream && /^(?:data:|:\s)/m.test(text.trimStart()))) {
+        json = parseSseChatCompletion(text);
+      } else {
+        try {
+          json = JSON.parse(text);
+          if (!json || typeof json !== "object" || Array.isArray(json)) throw new Error("Expected a response object");
+        } catch {
+          json = { unparsable: text.slice(0, 20000) };
+        }
       }
       const finishReason = (json.choices as Array<{ finish_reason?: string }> | undefined)?.[0]?.finish_reason;
       if (finishReason === "content_filter" || finishReason === "sensitive") {

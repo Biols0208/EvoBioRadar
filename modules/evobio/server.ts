@@ -1,5 +1,5 @@
 // Server integration for EvoBioRadar V5.0: HTTP API, cron schedules, baselines, focal labs, enrichment, calibration, MCP.
-import { timingSafeEqual } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { credential } from "@aihot/backend/config";
 import { defineServerModule } from "@aihot/backend/modules";
@@ -39,7 +39,6 @@ import {
   applyOrResetCalibration,
   deleteReadingFeedback,
   exportSelectBenchGoldJsonl,
-  queryArchivedFeedback,
   queryCalibrationReport,
   queryPositiveFeedback,
   saveArticleQuickNote,
@@ -63,11 +62,12 @@ import {
   saveHotItemFeedback,
   seedDefaultHotFeeds,
   syncHotNewsFeeds,
-  toggleHotFeed,
   updateHotFeedConfig,
 } from "./backend/hot-news.ts";
 import {
   addCustomFocalLab,
+  importLabBibtex,
+  resolveArticlePi,
   addCustomJournal,
   addCustomSoftware,
   deleteCustomJournal,
@@ -130,16 +130,20 @@ import { pruneEvobioRetention } from "./backend/retention.ts";
 import {
   appendProjectStageLog,
   attachItemToProject,
+  createCalendarReminder,
   createWorkspaceNote,
   createWorkspaceProject,
+  deleteCalendarReminder,
   deleteProjectItem,
   deleteWorkspaceNote,
   deleteWorkspaceProject,
   exportProjectBrief,
   hydrateWorkspaceFromDiskIfEmpty,
   listWorkspaceProjectChoices,
+  queryCalendarOverview,
   queryProjectMemberships,
   queryWorkspaceOverview,
+  updateCalendarReminder,
   updateProjectItem,
   updateSyncedAnnotation,
   updateWorkspaceNote,
@@ -161,10 +165,11 @@ import { promotePiWorkToLibrary } from "./backend/labs-promote.ts";
 import {
   getWechatPushStatus,
   isWechatPushConfigured,
+  previewWechatDailyDigest,
   sendWechatDailyDigest,
 } from "./backend/wechat-push.ts";
 
-const CACHE_CONTROL = "public, max-age=60, s-maxage=60, must-revalidate";
+const CACHE_CONTROL = "public, max-age=60, s-maxage=120, stale-while-revalidate=300";
 const writeRateWindows = new Map<string, number[]>();
 
 const FeedbackBodySchema = z.object({
@@ -198,6 +203,8 @@ const AddLabSchema = z.object({
   domain: z.enum(["wgd_fish", "sex_evolution", "assembly_methods", "regulatory_singlecell", "te_polyploidy_cross"]).default("wgd_fish"),
   orcid: z.string().max(60).nullable().optional(),
   openalexAuthorId: z.string().max(40).nullable().optional(),
+  extraOpenalexIds: z.array(z.string().max(40)).max(6).optional(),
+  googleScholarId: z.string().max(120).nullable().optional(),
   institutionRor: z.string().max(40).nullable().optional(),
   focusAreas: z.array(z.string().max(80)).max(8).optional(),
   relevanceToMe: z.string().max(500).nullable().optional(),
@@ -212,9 +219,15 @@ const PatchLabSchema = z.object({
   domain: z.enum(["wgd_fish", "sex_evolution", "assembly_methods", "regulatory_singlecell", "te_polyploidy_cross"]).optional(),
   orcid: z.string().max(60).nullable().optional(),
   openalexAuthorId: z.string().max(40).nullable().optional(),
+  extraOpenalexIds: z.array(z.string().max(40)).max(6).optional(),
+  googleScholarId: z.string().max(120).nullable().optional(),
   focusAreas: z.array(z.string().max(80)).max(12).optional(),
   relevanceToMe: z.string().max(500).nullable().optional(),
   keyTools: z.array(z.string().max(80)).max(12).optional(),
+});
+
+const ImportLabBibtexSchema = z.object({
+  bibtex: z.string().min(10).max(400_000),
 });
 
 const AddJournalSchema = z.object({
@@ -297,18 +310,60 @@ const SynthesisRequestSchema = z.object({
   { message: "sourceValue or articleIds is required" },
 );
 
+const WRITE_SESSION_COOKIE = "evobio_write_session";
+
+function safeTokenEquals(given: string, expected: string): boolean {
+  if (!given || !expected) return false;
+  const a = Buffer.from(given);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function makeWriteSessionValue(secret: string): string {
+  return createHmac("sha256", secret).update("evobio:write-session:v1").digest("hex");
+}
+
+function parseCookieValue(cookieHeader: unknown, name: string): string {
+  if (typeof cookieHeader !== "string" || !cookieHeader) return "";
+  for (const part of cookieHeader.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    if (part.slice(0, idx).trim() === name) {
+      return decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return "";
+}
+
+function isTrustedProxyIp(ip: string | undefined): boolean {
+  if (!ip) return false;
+  const clean = ip.replace(/^::ffff:/, "");
+  return clean === "127.0.0.1"
+    || clean === "::1"
+    || clean.startsWith("10.")
+    || clean.startsWith("192.168.")
+    || /^172\.(1[6-9]|2\d|3[01])\./.test(clean);
+}
+
+function isWriteAuthorized(req: { headers: Record<string, unknown> }, expected: string): boolean {
+  const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+  const givenBearer = /^Bearer\s+(.+)$/i.exec(authHeader)?.[1]?.trim() ?? "";
+  if (safeTokenEquals(givenBearer, expected)) return true;
+  const cookieSig = parseCookieValue(req.headers.cookie, WRITE_SESSION_COOKIE);
+  if (cookieSig && safeTokenEquals(cookieSig, makeWriteSessionValue(expected))) return true;
+  return false;
+}
+
 function checkWriteAllowed(req: { headers: Record<string, unknown>; ip?: string }): { ok: true } | { ok: false; status: number; code: string } {
-  // Optional Bearer token guard for publicly exposed deployments.
+  // Optional Bearer token or signed HttpOnly session cookie guard for publicly exposed deployments.
   if (process.env.EVOBIO_WRITE_PROTECT === "true") {
     const expected = credential("auth", "INGEST_TOKEN") ?? "";
-    const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization : "";
-    const given = /^Bearer\s+(.+)$/i.exec(authHeader)?.[1]?.trim() ?? "";
     if (expected.length < 16) return { ok: false, status: 403, code: "write_token_unconfigured" };
-    const a = Buffer.from(given);
-    const b = Buffer.from(expected);
-    if (a.length !== b.length || !timingSafeEqual(a, b)) return { ok: false, status: 401, code: "unauthorized" };
+    if (!isWriteAuthorized(req, expected)) return { ok: false, status: 401, code: "unauthorized" };
   }
-  const rawFwd = typeof req.headers["x-real-ip"] === "string" ? req.headers["x-real-ip"] : req.ip ?? "local";
+  const rawFwd = isTrustedProxyIp(req.ip) && typeof req.headers["x-real-ip"] === "string"
+    ? req.headers["x-real-ip"]
+    : req.ip ?? "local";
   const now = Date.now();
   if (writeRateWindows.size > 2000) {
     for (const [k, list] of writeRateWindows) if (!list.some((t) => now - t < 60_000)) writeRateWindows.delete(k);
@@ -359,6 +414,7 @@ export const evobioServerModule = defineServerModule({
     evobio_clips: "core",
     evobio_github_star_accounts: "core",
     evobio_archive_entries: "core",
+    evobio_calendar_reminders: "core",
   },
   models: {
     research_insights: {
@@ -455,7 +511,11 @@ export const evobioServerModule = defineServerModule({
       cron: "45 3 * * *",
       missed: "skip",
       when: () => process.env.EVOBIO_ENRICHMENT_ENABLED !== "false",
-      run: async () => syncFocalLabs(16),
+      run: async () => {
+        const res = await syncFocalLabs(16);
+        invalidatePiMatcherCache();
+        return res;
+      },
       hasWork: (r) => Boolean(r && typeof r === "object" && "synced" in r && Number((r as { synced: number }).synced) > 0),
     },
     {
@@ -593,6 +653,16 @@ export const evobioServerModule = defineServerModule({
     app.get("/api/v1/items/:id/intelligence", handleItemIntelligence);
     app.get("/api/site/evobio/items/:id", handleItemIntelligence);
     app.get("/api/site/evobio/items/:id/intelligence", handleItemIntelligence);
+
+    const handleResolveItemPi = async (req: { params: unknown; headers: Record<string, unknown>; ip?: string }, reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
+      reply.header("Cache-Control", "no-store");
+      const guard = checkWriteAllowed(req);
+      if (!guard.ok) return reply.code(guard.status).send({ code: guard.code });
+      const { id } = req.params as { id: string };
+      return reply.send(await resolveArticlePi(id));
+    };
+    app.get("/api/v1/items/:id/resolve-pi", handleResolveItemPi);
+    app.get("/api/site/evobio/items/:id/resolve-pi", handleResolveItemPi);
 
     const handleCalibration = async (req: { query: unknown }, reply: { header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
       const q = (req.query ?? {}) as Record<string, string | undefined>;
@@ -1374,6 +1444,15 @@ export const evobioServerModule = defineServerModule({
       const { slug } = req.params as { slug: string };
       return reply.send(await updateFocalLab(slug, parsed.data));
     };
+    const handleImportLabBibtex = async (req: { params: unknown; body: unknown; headers: Record<string, unknown>; ip?: string }, reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
+      reply.header("Cache-Control", "no-store");
+      const guard = checkWriteAllowed(req);
+      if (!guard.ok) return reply.code(guard.status).send({ code: guard.code });
+      const parsed = ImportLabBibtexSchema.safeParse(req.body ?? {});
+      if (!parsed.success) return reply.code(400).send({ code: "invalid_bibtex", detail: parsed.error.issues });
+      const { slug } = req.params as { slug: string };
+      return reply.send(await importLabBibtex(slug, parsed.data.bibtex));
+    };
     const handleRestoreLab = async (req: { params: unknown; headers: Record<string, unknown>; ip?: string }, reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
       reply.header("Cache-Control", "no-store");
       const guard = checkWriteAllowed(req);
@@ -1486,9 +1565,10 @@ export const evobioServerModule = defineServerModule({
     const checkClipQuickAuth = (req: { headers: Record<string, unknown>; ip?: string }): { ok: true } | { ok: false; status: number; code: string } => {
       const clipToken = process.env.EVOBIO_CLIP_TOKEN?.trim();
       if (clipToken) {
-        const auth = String(req.headers.authorization ?? "");
-        const headerToken = String(req.headers["x-clip-token"] ?? "");
-        if (auth === `Bearer ${clipToken}` || headerToken === clipToken) return { ok: true };
+        const auth = typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+        const bearer = /^Bearer\s+(.+)$/i.exec(auth)?.[1]?.trim() ?? "";
+        const headerToken = typeof req.headers["x-clip-token"] === "string" ? req.headers["x-clip-token"].trim() : "";
+        if (safeTokenEquals(bearer, clipToken) || safeTokenEquals(headerToken, clipToken)) return { ok: true };
       }
       return checkWriteAllowed(req);
     };
@@ -1787,11 +1867,15 @@ export const evobioServerModule = defineServerModule({
       const guard = checkWriteAllowed(req);
       if (!guard.ok) return reply.code(guard.status).send({ code: guard.code });
       const { slug } = req.params as { slug: string };
-      return reply.send({ ok: true, ...(await translateLabWorksTitles(slug, 1)) });
+      const out = await translateLabWorksTitles(slug, 1);
+      if (out.labsUpdated > 0) invalidatePiMatcherCache();
+      return reply.send({ ok: true, ...out });
     };
 
     app.post("/api/v1/labs/:slug/sync", handleSyncLab);
     app.post("/api/site/evobio/labs/:slug/sync", handleSyncLab);
+    app.post("/api/v1/labs/:slug/import-bibtex", handleImportLabBibtex);
+    app.post("/api/site/evobio/labs/:slug/import-bibtex", handleImportLabBibtex);
     app.post("/api/v1/labs/:slug/translate", handleTranslateLab);
     app.post("/api/site/evobio/labs/:slug/translate", handleTranslateLab);
     app.post("/api/v1/labs/sync-pending", handleSyncPendingLabs);
@@ -2000,6 +2084,71 @@ export const evobioServerModule = defineServerModule({
 
     app.get("/api/site/evobio/notify/wechat/status", handleWechatStatus);
     app.post("/api/site/evobio/notify/wechat/test", handleWechatTest);
+    app.get("/api/site/evobio/notify/wechat/preview", async (req: { query: unknown }, reply: { header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
+      reply.header("Cache-Control", "no-store");
+      const q = (req.query ?? {}) as Record<string, string | undefined>;
+      const includeWeekly = q.weekly === "1" || q.weekly === "true";
+      return reply.send(await previewWechatDailyDigest({ includeWeekly }));
+    });
+
+    const CreateReminderSchema = z.object({
+      title: z.string().min(1).max(180),
+      dueDate: z.string().min(6).max(32),
+      category: z.enum(["paper", "grant", "meeting", "experiment", "reminder"]).optional(),
+      priority: z.enum(["high", "normal"]).optional(),
+      projectId: z.string().max(120).nullable().optional(),
+      note: z.string().max(500).nullable().optional(),
+    });
+    const PatchReminderSchema = z.object({
+      title: z.string().min(1).max(180).optional(),
+      dueDate: z.string().min(6).max(32).optional(),
+      category: z.enum(["paper", "grant", "meeting", "experiment", "reminder"]).optional(),
+      priority: z.enum(["high", "normal"]).optional(),
+      projectId: z.string().max(120).nullable().optional(),
+      note: z.string().max(500).nullable().optional(),
+      done: z.boolean().optional(),
+    });
+
+    app.get("/api/site/evobio/calendar", async (req: { query: unknown }, reply: { header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
+      reply.header("Cache-Control", "no-store");
+      const q = (req.query ?? {}) as Record<string, string | undefined>;
+      return reply.send(await queryCalendarOverview({ month: q.month ?? null }));
+    });
+    app.post("/api/site/evobio/calendar/reminders", async (
+      req: { body: unknown; headers: Record<string, unknown>; ip?: string },
+      reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown },
+    ) => {
+      reply.header("Cache-Control", "no-store");
+      const guard = checkWriteAllowed(req);
+      if (!guard.ok) return reply.code(guard.status).send({ code: guard.code });
+      const parsed = CreateReminderSchema.safeParse(req.body ?? {});
+      if (!parsed.success) return reply.code(400).send({ ok: false, error: "参数不合法", detail: parsed.error.issues });
+      const res = await createCalendarReminder(parsed.data);
+      return reply.code(res.ok ? 200 : 400).send(res);
+    });
+    app.patch("/api/site/evobio/calendar/reminders/:id", async (
+      req: { params: unknown; body: unknown; headers: Record<string, unknown>; ip?: string },
+      reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown },
+    ) => {
+      reply.header("Cache-Control", "no-store");
+      const guard = checkWriteAllowed(req);
+      if (!guard.ok) return reply.code(guard.status).send({ code: guard.code });
+      const { id } = req.params as { id: string };
+      const parsed = PatchReminderSchema.safeParse(req.body ?? {});
+      if (!parsed.success) return reply.code(400).send({ ok: false, error: "参数不合法" });
+      const res = await updateCalendarReminder(id, parsed.data);
+      return reply.code(res.ok ? 200 : 400).send(res);
+    });
+    app.delete("/api/site/evobio/calendar/reminders/:id", async (
+      req: { params: unknown; headers: Record<string, unknown>; ip?: string },
+      reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown },
+    ) => {
+      reply.header("Cache-Control", "no-store");
+      const guard = checkWriteAllowed(req);
+      if (!guard.ok) return reply.code(guard.status).send({ code: guard.code });
+      const { id } = req.params as { id: string };
+      return reply.send(await deleteCalendarReminder(id));
+    });
 
     // ── V8.0 Console, Token Governance, Cross-Species Links & Grant Synthesis ─────────────
     const handleBriefing = async (_req: unknown, reply: { header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
@@ -2131,6 +2280,33 @@ export const evobioServerModule = defineServerModule({
       if (!guard.ok) return reply.code(guard.status).send({ code: guard.code });
       return reply.send(await releaseAllUnknownReceipts());
     };
+
+    app.get("/api/site/evobio/write-session", async (req, reply) => {
+      reply.header("Cache-Control", "no-store");
+      const isProtected = process.env.EVOBIO_WRITE_PROTECT === "true";
+      const expected = credential("auth", "INGEST_TOKEN") ?? "";
+      const authorized = !isProtected || (expected.length >= 16 && isWriteAuthorized(req as { headers: Record<string, unknown> }, expected));
+      return reply.send({ protected: isProtected, authorized });
+    });
+    app.post("/api/site/evobio/write-session", async (req, reply) => {
+      reply.header("Cache-Control", "no-store");
+      const expected = credential("auth", "INGEST_TOKEN") ?? "";
+      if (expected.length < 16) return reply.code(403).send({ ok: false, code: "write_token_unconfigured" });
+      const b = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+      const token = typeof b.token === "string" ? b.token.trim() : "";
+      if (!safeTokenEquals(token, expected)) return reply.code(401).send({ ok: false, code: "unauthorized" });
+      const secure = req.headers["x-forwarded-proto"] === "https" ? "; Secure" : "";
+      reply.header(
+        "Set-Cookie",
+        `${WRITE_SESSION_COOKIE}=${makeWriteSessionValue(expected)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000${secure}`,
+      );
+      return reply.send({ ok: true });
+    });
+    app.delete("/api/site/evobio/write-session", async (_req, reply) => {
+      reply.header("Cache-Control", "no-store");
+      reply.header("Set-Cookie", `${WRITE_SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`);
+      return reply.send({ ok: true });
+    });
 
     app.get("/api/v1/briefing", handleBriefing);
     app.get("/api/site/evobio/briefing", handleBriefing);

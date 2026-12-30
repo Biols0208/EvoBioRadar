@@ -6,17 +6,19 @@ import { sql } from "@aihot/backend/db";
 import { guardedFetch } from "@aihot/backend/lib/http-fetch";
 import { collectSource } from "@aihot/backend/sources/collect";
 import {
-  buildLabTrajectory,
-  computeLabMetricsFromWorks,
+  extractCorrespondingAuthorName,
+  inferLabDomainFromTopics,
   loadFocalLabsConfig,
-  mergePreservedTitleZh,
+  mergeBibtexIntoLabData,
+  normalizeGoogleScholarId,
   normalizeOpenAlexAuthorId,
   normalizeOrcid,
-  parseEuropePmcLabWork,
-  parseOpenAlexLabWork,
+  parseExtraOpenAlexIds,
   parseOrcidPersonName,
+  parseScholarBibtexWorks,
 } from "./labs-math.ts";
-import { translateLabWorksTitles } from "./labs-sync.ts";
+import { parseCrossrefWork, parseEuropePmcSearch, parseOpenAlexWork } from "./enrichment-parsers.ts";
+import { syncLabRecord, translateLabWorksTitles } from "./labs-sync.ts";
 import { invalidatePiMatcherCache } from "./queries.ts";
 import {
   buildCustomJournalSourceConfig,
@@ -34,6 +36,8 @@ import type {
   LabEraItem,
   LabWorkItem,
   OpenAlexAuthorSearchHit,
+  ResolveArticlePiResponse,
+  ResolvedPiCandidate,
 } from "../shared/types.ts";
 
 function scholarlyHeaders(): Record<string, string> {
@@ -105,12 +109,18 @@ export async function addCustomSoftware(input: {
         updated_at = now()`;
   }
 
+  const [existingByRepo] = repo
+    ? await sql<{ slug: string }[]>`
+        SELECT slug FROM evobio_software_packages WHERE lower(repo) = lower(${repo}) LIMIT 1`
+    : [];
+  const finalSlug = existingByRepo?.slug ?? slug;
+
   await sql`
     INSERT INTO evobio_software_packages (
       slug, name, category, repo, homepage, ecosystem, description, watched, source_id, first_seen_at, updated_at
     )
     VALUES (
-      ${slug}, ${name}, ${category}, ${repo}, ${homepage}, ${ecosystem}, ${description},
+      ${finalSlug}, ${name}, ${category}, ${repo}, ${homepage}, ${ecosystem}, ${description},
       true, ${sourceId}, now(), now()
     )
     ON CONFLICT (slug) DO UPDATE SET
@@ -124,7 +134,7 @@ export async function addCustomSoftware(input: {
       source_id = COALESCE(EXCLUDED.source_id, evobio_software_packages.source_id),
       updated_at = now()`;
 
-  return { slug, sourceId, repo };
+  return { slug: finalSlug, sourceId, repo };
 }
 
 export async function setSoftwareWatched(slug: string, watched: boolean): Promise<{ ok: boolean; sourceId: string | null }> {
@@ -329,169 +339,302 @@ export async function syncSingleFocalLab(slug: string): Promise<{ ok: boolean; w
     institution: string;
     orcid: string | null;
     openalex_author_id: string | null;
+    extra_openalex_ids: string[] | null;
     recent_works: LabWorkItem[] | null;
     foundational_works: LabWorkItem[] | null;
     topic_evolution: LabEraItem[] | null;
   }[]>`
-    SELECT slug, pi_name, institution, orcid, openalex_author_id, recent_works, foundational_works, topic_evolution
+    SELECT slug, pi_name, institution, orcid, openalex_author_id, extra_openalex_ids, recent_works, foundational_works, topic_evolution
     FROM evobio_focal_labs WHERE slug = ${slug}`;
   if (!lab) return { ok: false, worksCount: 0, citedByCount: 0 };
 
-  const cfgHint = loadFocalLabsConfig(REPO_ROOT).labs.find((l) => l.slug === slug)?.institutionHint ?? lab.institution;
+  const cfgHint = loadFocalLabsConfig(REPO_ROOT).labs.find((l) => l.slug === slug);
+  const res = await syncLabRecord({
+    slug: lab.slug,
+    piName: lab.pi_name,
+    institution: lab.institution,
+    orcid: lab.orcid,
+    openalexAuthorId: lab.openalex_author_id,
+    extraOpenalexIds: lab.extra_openalex_ids ?? [],
+    searchQuery: cfgHint?.searchQuery ?? lab.pi_name,
+    institutionHint: cfgHint?.institutionHint ?? lab.institution,
+    prevRecent: lab.recent_works,
+    prevFoundational: lab.foundational_works,
+    prevEvolution: lab.topic_evolution,
+  });
+  invalidatePiMatcherCache();
+  return { ok: res.ok, worksCount: res.worksCount, citedByCount: res.citedByCount };
+}
 
+/** Resolve corresponding PI affiliation, ORCID, OpenAlex Author ID, and inferred domain for an article on demand. */
+export async function resolveArticlePi(articleId: string): Promise<ResolveArticlePiResponse> {
+  const [row] = await sql<{
+    title: string | null;
+    author: string | null;
+    doi: string | null;
+    pmid: string | null;
+    matched_topics: string[] | null;
+    institution_name: string | null;
+    institution_country: string | null;
+    institution_ror: string | null;
+    corresponding_orcid: string | null;
+  }[]>`
+    SELECT
+      a.title,
+      a.author,
+      COALESCE(m.doi, m.published_doi, m.preprint_doi) AS doi,
+      m.pmid,
+      r.matched_topics,
+      e.institution_name,
+      e.institution_country,
+      e.institution_ror,
+      e.corresponding_orcid
+    FROM articles a
+    LEFT JOIN evobio_paper_metadata m ON m.article_id = a.id
+    LEFT JOIN evobio_research_relevance r ON r.article_id = a.id
+    LEFT JOIN evobio_paper_enrichment e ON e.article_id = a.id
+    WHERE a.id = ${articleId}
+    LIMIT 1`;
+
+  if (!row) {
+    return { articleId, inferredDomain: "wgd_fish", primary: null, candidates: [] };
+  }
+
+  const inferredDomain = inferLabDomainFromTopics(row.matched_topics ?? [], row.title);
+  let piName = extractCorrespondingAuthorName(row.author);
+  let institution = row.institution_name?.trim() || null;
+  let country = row.institution_country?.trim() || null;
+  let ror = row.institution_ror?.trim() || null;
+  let orcid = normalizeOrcid(row.corresponding_orcid);
+  let openalexAuthorId: string | null = null;
+  let primarySource: ResolvedPiCandidate["source"] = institution ? "enrichment" : "article_author";
+
+  const headers = scholarlyHeaders();
   const mailto = process.env.SCHOLARLY_MAILTO?.trim();
   const openalexKey = process.env.OPENALEX_API_KEY?.trim();
-  const headers = scholarlyHeaders();
-  let authorId = lab.openalex_author_id && !lab.openalex_author_id.startsWith("orcid-") ? lab.openalex_author_id : null;
-  let worksCount = 0;
-  let citedByCount = 0;
-  let hIndex: number | null = null;
-  let orcid: string | null = lab.orcid;
-  let institutionRor: string | null = null;
-  let yearlyWorks: Record<string, number> = {};
 
-  if (authorId) {
-    const aQs = new URLSearchParams();
-    if (mailto) aQs.set("mailto", mailto);
-    if (openalexKey) aQs.set("api_key", openalexKey);
+  // Opportunistic DOI lookup to fill missing affiliation / ORCID / OpenAlex author ID
+  const cleanDoi = row.doi?.trim().replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, "").replace(/^doi:\s*/i, "") || null;
+  let fetchedNewEnrich = false;
+  if (cleanDoi && (!institution || !openalexAuthorId || !orcid)) {
     try {
-      const aRes = await guardedFetch(
-        `https://api.openalex.org/authors/${encodeURIComponent(authorId)}${aQs.toString() ? `?${aQs.toString()}` : ""}`,
-        { headers, route: "direct-first", timeoutMs: 15_000, maxBytes: 2 * 1024 * 1024 },
+      const qs = new URLSearchParams();
+      if (mailto) qs.set("mailto", mailto);
+      if (openalexKey) qs.set("api_key", openalexKey);
+      const oaRes = await guardedFetch(
+        `https://api.openalex.org/works/https://doi.org/${encodeURIComponent(cleanDoi)}${qs.toString() ? `?${qs.toString()}` : ""}`,
+        { headers, route: "direct-first", timeoutMs: 10_000, maxBytes: 2 * 1024 * 1024 },
       );
-      if (aRes.status >= 200 && aRes.status < 300) {
-        const r = JSON.parse(aRes.text()) as Record<string, unknown>;
-        worksCount = typeof r.works_count === "number" ? Math.max(0, Math.floor(r.works_count)) : 0;
-        citedByCount = typeof r.cited_by_count === "number" ? Math.max(0, Math.floor(r.cited_by_count)) : 0;
-        hIndex = typeof (r.summary_stats as { h_index?: unknown } | undefined)?.h_index === "number"
-          ? Math.floor((r.summary_stats as { h_index: number }).h_index)
-          : null;
-        orcid = stripPrefix(r.orcid, /^https?:\/\/orcid\.org\//i);
-        const affs = Array.isArray(r.last_known_institutions) ? r.last_known_institutions : [];
-        institutionRor = stripPrefix((affs[0] as { ror?: unknown } | undefined)?.ror, /^https?:\/\/ror\.org\//i);
-        if (Array.isArray(r.counts_by_year)) {
-          for (const c of r.counts_by_year) {
-            if (!c || typeof c !== "object") continue;
-            const y = Number((c as { year?: unknown }).year);
-            const wc = Number((c as { works_count?: unknown }).works_count ?? 0);
-            if (Number.isInteger(y) && y >= 2000 && y <= 2100 && Number.isFinite(wc)) {
-              yearlyWorks[String(y)] = Math.max(0, Math.floor(wc));
-            }
+      if (oaRes.status >= 200 && oaRes.status < 300) {
+        const oaRaw = JSON.parse(oaRes.text()) as Record<string, unknown>;
+        const oa = parseOpenAlexWork(oaRaw);
+        const authorships = Array.isArray(oaRaw.authorships) ? oaRaw.authorships : [];
+        const picked =
+          authorships.find((a) => a && typeof a === "object" && (a as { is_corresponding?: unknown }).is_corresponding === true) ??
+          authorships.find((a) => a && typeof a === "object" && (a as { author_position?: unknown }).author_position === "last") ??
+          authorships[authorships.length - 1];
+        if (picked && typeof picked === "object") {
+          const p = picked as { author?: { id?: unknown; display_name?: unknown; orcid?: unknown } };
+          const dName = typeof p.author?.display_name === "string" ? p.author.display_name.trim() : "";
+          if (dName) piName = dName;
+          const aId = normalizeOpenAlexAuthorId(typeof p.author?.id === "string" ? p.author.id : null);
+          if (aId) openalexAuthorId = aId;
+          const aOrcid = normalizeOrcid(typeof p.author?.orcid === "string" ? p.author.orcid : null);
+          if (aOrcid && !orcid) {
+            orcid = aOrcid;
+            fetchedNewEnrich = true;
           }
         }
-      }
-    } catch {
-      authorId = null;
-    }
-  } else {
-    try {
-      const byOrcid = lab.orcid ? await searchOpenAlexAuthors(lab.orcid) : [];
-      const resolvedOrcid = byOrcid.find((h) => !h.openalexAuthorId.startsWith("orcid-"));
-      const hits = resolvedOrcid ? [resolvedOrcid] : await searchOpenAlexAuthors(lab.pi_name);
-      const cleanHits = hits.filter((h) => !h.openalexAuthorId.startsWith("orcid-"));
-      const hintLower = (cfgHint ?? "").trim().toLowerCase();
-      const chosen = (hintLower
-        ? cleanHits.find((h) => (h.institutionName ?? "").toLowerCase().includes(hintLower))
-        : undefined) ?? cleanHits[0];
-      if (chosen) {
-        authorId = chosen.openalexAuthorId;
-        worksCount = chosen.worksCount;
-        citedByCount = chosen.citedByCount;
-        hIndex = chosen.hIndex;
-        orcid = chosen.orcid ?? orcid;
-        institutionRor = chosen.institutionRor;
-      }
-    } catch {
-      authorId = null;
-    }
-  }
-
-  let works = [] as ReturnType<typeof parseOpenAlexLabWork>[];
-  if (authorId) {
-    const recentQs = new URLSearchParams({ filter: `author.id:${authorId}`, sort: "publication_date:desc", per_page: "50" });
-    const citedQs = new URLSearchParams({ filter: `author.id:${authorId}`, sort: "cited_by_count:desc", per_page: "15" });
-    if (mailto) {
-      recentQs.set("mailto", mailto);
-      citedQs.set("mailto", mailto);
-    }
-    if (openalexKey) {
-      recentQs.set("api_key", openalexKey);
-      citedQs.set("api_key", openalexKey);
-    }
-    try {
-      const [recentRes, citedRes] = await Promise.all([
-        guardedFetch(`https://api.openalex.org/works?${recentQs.toString()}`, { headers, route: "direct-first", timeoutMs: 20_000, maxBytes: 4 * 1024 * 1024, truncate: true }),
-        guardedFetch(`https://api.openalex.org/works?${citedQs.toString()}`, { headers, route: "direct-first", timeoutMs: 20_000, maxBytes: 4 * 1024 * 1024, truncate: true }),
-      ]);
-      const rawWorks: unknown[] = [];
-      if (recentRes.status >= 200 && recentRes.status < 300) rawWorks.push(...((JSON.parse(recentRes.text()) as { results?: unknown[] }).results ?? []));
-      if (citedRes.status >= 200 && citedRes.status < 300) rawWorks.push(...((JSON.parse(citedRes.text()) as { results?: unknown[] }).results ?? []));
-      works = rawWorks.map(parseOpenAlexLabWork).filter((w): w is NonNullable<typeof w> => Boolean(w));
-    } catch {
-      works = [];
-    }
-  }
-
-  if (works.length === 0) {
-    const cleanName = lab.pi_name.replace(/\([^)]*\)/g, "").trim();
-    const q = encodeURIComponent(`AUTH:"${cleanName}"`);
-    try {
-      const [recentRes, citedRes] = await Promise.all([
-        guardedFetch(`https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${q}&resultType=core&pageSize=35&sort=P_PDATE_D%20desc&format=json`, { headers, route: "direct-first", timeoutMs: 20_000, maxBytes: 3 * 1024 * 1024, truncate: true }),
-        guardedFetch(`https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${q}&resultType=core&pageSize=15&sort=CITED%20desc&format=json`, { headers, route: "direct-first", timeoutMs: 20_000, maxBytes: 3 * 1024 * 1024, truncate: true }),
-      ]);
-      if (recentRes.status >= 200 && recentRes.status < 300) {
-        const rJson = JSON.parse(recentRes.text()) as { hitCount?: number; resultList?: { result?: unknown[] } };
-        const cJson = citedRes.status >= 200 && citedRes.status < 300
-          ? (JSON.parse(citedRes.text()) as { resultList?: { result?: unknown[] } })
-          : null;
-        const parsed = [...(rJson.resultList?.result ?? []), ...(cJson?.resultList?.result ?? [])]
-          .map(parseEuropePmcLabWork)
-          .filter((w): w is NonNullable<typeof w> => Boolean(w));
-        if (parsed.length > 0) {
-          works = parsed;
-          const m = computeLabMetricsFromWorks(parsed, Number(rJson.hitCount ?? 0) || 0);
-          worksCount = worksCount || m.worksCount;
-          citedByCount = citedByCount || m.citedByCount;
-          hIndex = hIndex ?? m.hIndex;
-          if (Object.keys(yearlyWorks).length === 0) yearlyWorks = m.yearlyWorks;
+        if (oa.institutionName && !institution) {
+          institution = oa.institutionName;
+          primarySource = "openalex_work";
+          fetchedNewEnrich = true;
+        }
+        if (oa.institutionCountry && !country) {
+          country = oa.institutionCountry;
+          fetchedNewEnrich = true;
+        }
+        if (oa.institutionRor && !ror) {
+          ror = oa.institutionRor;
+          fetchedNewEnrich = true;
         }
       }
     } catch {
-      // Leave empty if both providers fail.
+      // Non-fatal fallback below.
+    }
+
+    if (!institution) {
+      try {
+        const crRes = await guardedFetch(
+          `https://api.crossref.org/works/${encodeURIComponent(cleanDoi)}${mailto ? `?mailto=${encodeURIComponent(mailto)}` : ""}`,
+          { headers, route: "direct-first", timeoutMs: 8_000, maxBytes: 2 * 1024 * 1024 },
+        );
+        if (crRes.status >= 200 && crRes.status < 300) {
+          const cr = parseCrossrefWork(JSON.parse(crRes.text()), cleanDoi);
+          if (cr.correspondingAuthorName && !piName) piName = cr.correspondingAuthorName;
+          if (cr.institutionName) {
+            institution = cr.institutionName;
+            primarySource = "crossref";
+            fetchedNewEnrich = true;
+          }
+          if (cr.correspondingOrcid && !orcid) {
+            orcid = normalizeOrcid(cr.correspondingOrcid);
+            fetchedNewEnrich = true;
+          }
+        }
+      } catch {
+        // Non-fatal fallback below.
+      }
+    }
+
+    if (!institution) {
+      try {
+        const epmcUrl = `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${encodeURIComponent(`DOI:"${cleanDoi}"`)}&format=json&resultType=core&pageSize=1`;
+        const epRes = await guardedFetch(epmcUrl, { headers, route: "direct-first", timeoutMs: 8_000, maxBytes: 2 * 1024 * 1024 });
+        if (epRes.status >= 200 && epRes.status < 300) {
+          const ep = parseEuropePmcSearch(JSON.parse(epRes.text()));
+          if (ep.correspondingAuthorName && !piName) piName = ep.correspondingAuthorName;
+          if (ep.institutionName) {
+            institution = ep.institutionName;
+            primarySource = "europepmc";
+            fetchedNewEnrich = true;
+          }
+          if (ep.correspondingOrcid && !orcid) {
+            orcid = normalizeOrcid(ep.correspondingOrcid);
+            fetchedNewEnrich = true;
+          }
+        }
+      } catch {
+        // Ignore network errors.
+      }
     }
   }
 
-  const validWorks = works.filter((w): w is NonNullable<typeof w> => Boolean(w));
-  if (validWorks.length === 0) {
-    return { ok: false, worksCount: 0, citedByCount: 0 };
+  // Persist newly discovered affiliation/ORCID back into enrichment so subsequent opens cost 0 network.
+  if (fetchedNewEnrich && (institution || orcid || ror || country)) {
+    await sql`
+      INSERT INTO evobio_paper_enrichment (
+        article_id, enrichment_status, institution_name, institution_ror, institution_country, corresponding_orcid, enriched_at, attempts, updated_at
+      )
+      VALUES (
+        ${articleId}, 'enriched', ${institution}, ${ror}, ${country}, ${orcid}, now(), 1, now()
+      )
+      ON CONFLICT (article_id) DO UPDATE SET
+        institution_name = COALESCE(evobio_paper_enrichment.institution_name, EXCLUDED.institution_name),
+        institution_ror = COALESCE(evobio_paper_enrichment.institution_ror, EXCLUDED.institution_ror),
+        institution_country = COALESCE(evobio_paper_enrichment.institution_country, EXCLUDED.institution_country),
+        corresponding_orcid = COALESCE(evobio_paper_enrichment.corresponding_orcid, EXCLUDED.corresponding_orcid),
+        updated_at = now()`.catch(() => {});
   }
-  const merged = mergePreservedTitleZh(buildLabTrajectory(validWorks), {
-    recentWorks: lab.recent_works,
-    foundationalWorks: lab.foundational_works,
-    topicEvolution: lab.topic_evolution,
-  });
+
+  const candidates: ResolvedPiCandidate[] = [];
+  const seenKeys = new Set<string>();
+  const pushCand = (c: ResolvedPiCandidate) => {
+    const key = (c.openalexAuthorId ? `oa:${c.openalexAuthorId}` : c.orcid ? `orcid:${c.orcid}` : `name:${c.piName.toLowerCase()}|${(c.institution ?? "").toLowerCase()}`);
+    if (seenKeys.has(key) || candidates.length >= 6) return;
+    seenKeys.add(key);
+    candidates.push(c);
+  };
+
+  if (piName && (institution || orcid || openalexAuthorId)) {
+    pushCand({
+      piName,
+      institution,
+      country,
+      orcid,
+      openalexAuthorId,
+      institutionRor: ror,
+      source: primarySource,
+    });
+  }
+
+  // Query OpenAlex author search to surface disambiguation candidates / fill missing institution
+  const searchQuery = orcid || piName || "";
+  if (searchQuery) {
+    try {
+      const hits = await searchOpenAlexAuthors(searchQuery);
+      for (const h of hits.slice(0, 5)) {
+        pushCand({
+          piName: h.displayName || piName || "",
+          institution: h.institutionName,
+          country: h.country,
+          orcid: h.orcid,
+          openalexAuthorId: h.openalexAuthorId.startsWith("orcid-") ? null : h.openalexAuthorId,
+          institutionRor: h.institutionRor,
+          worksCount: h.worksCount,
+          citedByCount: h.citedByCount,
+          source: "openalex_search",
+        });
+      }
+    } catch {
+      // Keep local/work-level candidates.
+    }
+  }
+
+  if (candidates.length === 0 && piName) {
+    pushCand({
+      piName,
+      institution,
+      country,
+      orcid,
+      openalexAuthorId,
+      institutionRor: ror,
+      source: "article_author",
+    });
+  }
+
+  return {
+    articleId,
+    inferredDomain,
+    primary: candidates[0] ?? null,
+    candidates,
+  };
+}
+
+/** Import Google Scholar (or general) BibTeX entries and merge/deduplicate into a focal lab's works. */
+export async function importLabBibtex(
+  slug: string,
+  bibtex: string,
+): Promise<{ ok: boolean; parsed: number; added: number; updated: number; stored: number; totalWorks: number }> {
+  const [lab] = await sql<{
+    slug: string;
+    works_count: number;
+    recent_works: LabWorkItem[] | null;
+    foundational_works: LabWorkItem[] | null;
+    topic_evolution: LabEraItem[] | null;
+  }[]>`
+    SELECT slug, works_count, recent_works, foundational_works, topic_evolution
+    FROM evobio_focal_labs WHERE slug = ${slug}`;
+  if (!lab) return { ok: false, parsed: 0, added: 0, updated: 0, stored: 0, totalWorks: 0 };
+
+  const incoming = parseScholarBibtexWorks(bibtex);
+  if (incoming.length === 0) {
+    return { ok: false, parsed: 0, added: 0, updated: 0, stored: 0, totalWorks: lab.works_count };
+  }
+
+  const merged = mergeBibtexIntoLabData(
+    {
+      worksCount: lab.works_count,
+      recentWorks: lab.recent_works ?? [],
+      foundationalWorks: lab.foundational_works ?? [],
+      topicEvolution: lab.topic_evolution ?? [],
+    },
+    incoming,
+  );
 
   await sql`
     UPDATE evobio_focal_labs SET
-      openalex_author_id = COALESCE(${authorId}, openalex_author_id),
-      orcid = COALESCE(${orcid}, orcid),
-      institution_ror = COALESCE(${institutionRor}, institution_ror),
-      works_count = CASE WHEN ${worksCount} > 0 THEN ${worksCount} ELSE works_count END,
-      cited_by_count = CASE WHEN ${citedByCount} > 0 THEN ${citedByCount} ELSE cited_by_count END,
-      h_index = COALESCE(${hIndex}, h_index),
-      yearly_works = CASE WHEN ${Object.keys(yearlyWorks).length} > 0 THEN ${sql.json(yearlyWorks as never)} ELSE yearly_works END,
+      works_count = ${merged.worksCount},
       topic_evolution = ${sql.json(merged.topicEvolution as never)},
       foundational_works = ${sql.json(merged.foundationalWorks as never)},
       recent_works = ${sql.json(merged.recentWorks as never)},
-      sync_status = 'synced',
-      synced_at = now(),
+      sync_status = CASE WHEN sync_status = 'pending' THEN 'synced' ELSE sync_status END,
       updated_at = now()
     WHERE slug = ${slug}`;
 
   invalidatePiMatcherCache();
   void translateLabWorksTitles(slug, 1).catch(() => {});
-  return { ok: true, worksCount, citedByCount };
+  return { ok: true, parsed: incoming.length, added: merged.added, updated: merged.updated, stored: merged.stored, totalWorks: merged.worksCount };
 }
 
 export async function addCustomFocalLab(input: {
@@ -502,6 +645,8 @@ export async function addCustomFocalLab(input: {
   domain: FocalLabDomain;
   orcid?: string | null;
   openalexAuthorId?: string | null;
+  extraOpenalexIds?: string[];
+  googleScholarId?: string | null;
   institutionRor?: string | null;
   focusAreas?: string[];
   relevanceToMe?: string | null;
@@ -512,19 +657,21 @@ export async function addCustomFocalLab(input: {
   const labName = input.labName?.trim() || `${piName} Lab`;
   const institution = input.institution.trim() || "Unknown Institution";
   const cleanOaId = input.openalexAuthorId?.trim() && !input.openalexAuthorId.trim().startsWith("orcid-")
-    ? input.openalexAuthorId.trim()
+    ? normalizeOpenAlexAuthorId(input.openalexAuthorId.trim()) ?? input.openalexAuthorId.trim()
     : null;
+  const cleanExtraOa = parseExtraOpenAlexIds(input.extraOpenalexIds ?? [], cleanOaId);
+  const cleanScholarId = normalizeGoogleScholarId(input.googleScholarId);
   const cleanOrcid = normalizeOrcid(input.orcid) ?? (input.orcid?.trim() || null);
 
   await sql`
     INSERT INTO evobio_focal_labs (
       slug, pi_name, lab_name, institution, country, domain,
-      orcid, openalex_author_id, institution_ror,
+      orcid, openalex_author_id, extra_openalex_ids, google_scholar_id, institution_ror,
       focus_areas, relevance_to_me, key_tools, sync_status, updated_at
     )
     VALUES (
       ${slug}, ${piName}, ${labName}, ${institution}, ${input.country?.trim() || null}, ${input.domain},
-      ${cleanOrcid}, ${cleanOaId}, ${input.institutionRor?.trim() || null},
+      ${cleanOrcid}, ${cleanOaId}, ${cleanExtraOa}, ${cleanScholarId}, ${input.institutionRor?.trim() || null},
       ${input.focusAreas ?? []}, ${input.relevanceToMe?.trim() || null}, ${input.keyTools ?? []}, 'pending', now()
     )
     ON CONFLICT (slug) DO UPDATE SET
@@ -534,6 +681,8 @@ export async function addCustomFocalLab(input: {
       domain = EXCLUDED.domain,
       orcid = COALESCE(EXCLUDED.orcid, evobio_focal_labs.orcid),
       openalex_author_id = COALESCE(EXCLUDED.openalex_author_id, evobio_focal_labs.openalex_author_id),
+      extra_openalex_ids = CASE WHEN cardinality(EXCLUDED.extra_openalex_ids) > 0 THEN EXCLUDED.extra_openalex_ids ELSE evobio_focal_labs.extra_openalex_ids END,
+      google_scholar_id = COALESCE(EXCLUDED.google_scholar_id, evobio_focal_labs.google_scholar_id),
       institution_ror = COALESCE(EXCLUDED.institution_ror, evobio_focal_labs.institution_ror),
       focus_areas = CASE WHEN cardinality(EXCLUDED.focus_areas) > 0 THEN EXCLUDED.focus_areas ELSE evobio_focal_labs.focus_areas END,
       relevance_to_me = COALESCE(EXCLUDED.relevance_to_me, evobio_focal_labs.relevance_to_me),
@@ -561,6 +710,8 @@ export async function updateFocalLab(
     domain?: FocalLabDomain;
     orcid?: string | null;
     openalexAuthorId?: string | null;
+    extraOpenalexIds?: string[];
+    googleScholarId?: string | null;
     focusAreas?: string[];
     relevanceToMe?: string | null;
     keyTools?: string[];
@@ -568,6 +719,8 @@ export async function updateFocalLab(
 ): Promise<{ ok: boolean }> {
   const cleanOrcid = patch.orcid !== undefined ? (normalizeOrcid(patch.orcid) ?? (patch.orcid?.trim() || null)) : undefined;
   const cleanOa = patch.openalexAuthorId !== undefined ? (normalizeOpenAlexAuthorId(patch.openalexAuthorId) ?? (patch.openalexAuthorId?.trim() || null)) : undefined;
+  const cleanExtraOa = patch.extraOpenalexIds !== undefined ? parseExtraOpenAlexIds(patch.extraOpenalexIds, cleanOa) : undefined;
+  const cleanScholarId = patch.googleScholarId !== undefined ? (normalizeGoogleScholarId(patch.googleScholarId) ?? null) : undefined;
   const res = await sql<{ slug: string }[]>`
     UPDATE evobio_focal_labs SET
       pi_name = COALESCE(${patch.piName?.trim() || null}, pi_name),
@@ -577,6 +730,8 @@ export async function updateFocalLab(
       domain = COALESCE(${patch.domain ?? null}, domain),
       orcid = CASE WHEN ${patch.orcid !== undefined} THEN ${cleanOrcid ?? null} ELSE orcid END,
       openalex_author_id = CASE WHEN ${patch.openalexAuthorId !== undefined} THEN ${cleanOa ?? null} ELSE openalex_author_id END,
+      extra_openalex_ids = CASE WHEN ${patch.extraOpenalexIds !== undefined} THEN ${cleanExtraOa ?? []} ELSE extra_openalex_ids END,
+      google_scholar_id = CASE WHEN ${patch.googleScholarId !== undefined} THEN ${cleanScholarId ?? null} ELSE google_scholar_id END,
       focus_areas = CASE WHEN ${patch.focusAreas !== undefined} THEN ${patch.focusAreas ?? []} ELSE focus_areas END,
       relevance_to_me = CASE WHEN ${patch.relevanceToMe !== undefined} THEN ${patch.relevanceToMe?.trim() || null} ELSE relevance_to_me END,
       key_tools = CASE WHEN ${patch.keyTools !== undefined} THEN ${patch.keyTools ?? []} ELSE key_tools END,

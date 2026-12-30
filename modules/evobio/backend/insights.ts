@@ -4,16 +4,19 @@ import { z } from "zod";
 import { sql } from "@aihot/backend/db";
 import { modelRoute } from "@aihot/backend/editorial/models";
 import { promptText, promptVersion } from "@aihot/backend/editorial/prompts";
-import { chatJson } from "@aihot/backend/providers/llm";
+import { extractDoiFromRaw, extractDoiFromUrl, extractVenueFromRaw, isPreprintMaterial } from "@aihot/backend/lib/scholarly";
+import { chatJson, MODELS } from "@aihot/backend/providers/llm";
 import {
   BudgetExceededError,
   completeReceipt,
+  ProviderRejectedError,
   ReceiptBusyError,
   ReceiptUnknownError,
   releaseUnknownReceipt,
 } from "@aihot/backend/providers/receipts";
 import { shutdownSignal } from "@aihot/backend/lib/shutdown";
-import type { ResearchInsights } from "../shared/types.ts";
+import type { ResearchInsights, VersionStatus } from "../shared/types.ts";
+import { titleFingerprint } from "./extractors.ts";
 
 export const INSIGHTS_VERSION = promptVersion("research-insights");
 
@@ -77,6 +80,7 @@ async function generateInsightsForRow(
   row: PendingRow,
   route: Awaited<ReturnType<typeof modelRoute>>,
   system: string,
+  callOpts?: { timeoutMs?: number; maxTokens?: number; stream?: boolean; freshConnection?: boolean },
 ): Promise<ResearchInsights> {
   const hasOaFulltext = Boolean(row.oa_fulltext_excerpt && row.oa_fulltext_excerpt.trim().length >= 300);
   const hasFulltext = row.evidence_scope === "fulltext" || hasOaFulltext;
@@ -104,8 +108,10 @@ async function generateInsightsForRow(
     user,
     schema: InsightsSchema,
     temperature: 0.2,
-    maxTokens: 1600,
-    timeoutMs: 120_000,
+    maxTokens: callOpts?.maxTokens ?? 1600,
+    timeoutMs: callOpts?.timeoutMs ?? 120_000,
+    stream: callOpts?.stream,
+    freshConnection: callOpts?.freshConnection,
   });
 
   const insights: ResearchInsights = {
@@ -134,14 +140,87 @@ function extractUnknownReceiptId(err: unknown): number | null {
   return null;
 }
 
-function formatManualInsightError(err: unknown): string {
+function extractTransportFailureCode(err: unknown): string | null {
+  let cur: unknown = err;
+  for (let depth = 0; depth < 5 && cur; depth++) {
+    const code = typeof (cur as { code?: unknown }).code === "string" ? (cur as { code: string }).code : "";
+    const name = typeof (cur as { name?: unknown }).name === "string" ? (cur as { name: string }).name : "";
+    const msg = cur instanceof Error ? cur.message : String(cur);
+    if (code && /^(?:UND_ERR_|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|EPIPE|ERR_SSL)/i.test(code)) {
+      return code;
+    }
+    if (name === "TimeoutError" || name === "AbortError") {
+      return name;
+    }
+    if (/fetch failed|socket hang up|other side closed|network|timed? out/i.test(msg) && depth === 4) {
+      return "NETWORK_ERROR";
+    }
+    cur = (cur as { cause?: unknown }).cause;
+  }
+  const topMsg = err instanceof Error ? err.message : String(err);
+  if (/fetch failed|connect failed|socket hang up|timed? out/i.test(topMsg)) {
+    return "FETCH_FAILED";
+  }
+  return null;
+}
+
+function isRetryableManualInsightError(err: unknown): boolean {
+  if (err instanceof ProviderRejectedError) return err.retryable;
+  return extractTransportFailureCode(err) !== null;
+}
+
+function isTlsResetBeforeHandshake(err: unknown): boolean {
+  let cur: unknown = err;
+  for (let depth = 0; depth < 5 && cur; depth++) {
+    const msg = cur instanceof Error ? cur.message : String(cur);
+    if (/before secure TLS connection was established|TLS handshake/i.test(msg)) return true;
+    cur = (cur as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
+function formatManualInsightError(err: unknown, modelHint?: string): string {
   if (err instanceof ReceiptBusyError) {
     return "该论文正在生成 10 字段拆解中，请稍等 15–30 秒后刷新查看。";
   }
   if (err instanceof BudgetExceededError) {
     return "当前模型调用已触及预算上限，可在 /console 调高预算后重试。";
   }
+  const netCode = extractTransportFailureCode(err);
+  if (netCode) {
+    if (netCode === "ECONNRESET" && isTlsResetBeforeHandshake(err)) {
+      return `模型接口在 TLS 握手前被重置（ECONNRESET${modelHint ? `，当前模型：${modelHint}` : ""}），通常是容器出网/代理或防火墙阻断 443 端口，已自动释放卡住收据。`;
+    }
+    return `模型接口连接波动或响应超时（${netCode}${modelHint ? `，当前模型：${modelHint}` : ""}），已自动释放卡住收据，请稍后再点一次重试。`;
+  }
   return err instanceof Error ? err.message.slice(0, 220) : String(err);
+}
+
+interface ManualCandidateRow {
+  article_id: string;
+  revision: number;
+  url: string;
+  title: string;
+  pub_title: string;
+  pub_summary: string | null;
+  pub_reason: string | null;
+  body_text: string | null;
+  excerpt: string | null;
+  raw: Record<string, unknown> | null;
+  published_at: Date | null;
+  discovered_at: Date;
+  source_tags: string[] | null;
+  meta_article_id: string | null;
+  doi: string | null;
+  journal: string | null;
+  is_preprint: boolean | null;
+  evidence_scope: string | null;
+  oa_fulltext_excerpt: string | null;
+  oa_sections_found: string[] | null;
+}
+
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export async function generateInsightForArticle(articleId: string): Promise<{
@@ -152,48 +231,150 @@ export async function generateInsightForArticle(articleId: string): Promise<{
   if (process.env.MODEL_CALLS_ENABLED !== "true") {
     return { ok: false, error: "MODEL_CALLS_ENABLED 未开启" };
   }
-  const [row] = await sql<PendingRow[]>`
+  const [cand] = await sql<ManualCandidateRow[]>`
     SELECT
       a.id AS article_id,
       a.revision,
+      a.url,
       a.title,
       coalesce(p.title, a.title) AS pub_title,
+      p.summary AS pub_summary,
+      p.reason AS pub_reason,
       a.body_text,
       a.excerpt,
+      a.raw,
+      a.published_at,
+      a.discovered_at,
+      s.tags AS source_tags,
+      m.article_id AS meta_article_id,
       m.doi,
       m.journal,
       m.is_preprint,
       m.evidence_scope,
       e.oa_fulltext_excerpt,
       e.oa_sections_found
-    FROM evobio_paper_metadata m
-    JOIN articles a ON a.id = m.article_id
-    LEFT JOIN publications p ON p.article_id = m.article_id
-    LEFT JOIN evobio_paper_enrichment e ON e.article_id = m.article_id
-    WHERE m.article_id = ${articleId}
-      AND COALESCE(a.body_text, a.excerpt, e.oa_fulltext_excerpt) IS NOT NULL
+    FROM articles a
+    LEFT JOIN sources s ON s.id = a.source_id
+    LEFT JOIN publications p ON p.article_id = a.id
+    LEFT JOIN evobio_paper_metadata m ON m.article_id = a.id
+    LEFT JOIN evobio_paper_enrichment e ON e.article_id = a.id
+    WHERE a.id = ${articleId}
     LIMIT 1`;
-  if (!row) {
-    return { ok: false, error: "未找到该论文的正文或摘要，无法生成拆解" };
+  if (!cand) {
+    return { ok: false, error: "未在本地文献库中找到该条目（若来自未入库外部链接，请先点击收藏或 DOI 导入后再拆解）。" };
   }
+
+  const rawObj = cand.raw ?? {};
+  const doi = cand.doi ?? extractDoiFromRaw(rawObj) ?? extractDoiFromUrl(cand.url) ?? null;
+  const journal = cand.journal ?? extractVenueFromRaw(rawObj) ?? null;
+  const isPreprint = cand.is_preprint ?? isPreprintMaterial({
+    url: cand.url,
+    doi,
+    sourceTags: cand.source_tags ?? [],
+    raw: rawObj,
+  });
+  const effectiveBody = [
+    cand.body_text,
+    cand.excerpt,
+    cand.pub_summary,
+    cand.pub_reason,
+    cand.title,
+  ]
+    .map((s) => (s ?? "").trim())
+    .find((s) => s.length > 0) ?? cand.title;
+  const evidenceScope = cand.evidence_scope
+    ?? (cand.body_text && cand.body_text.trim().length > 2200
+      ? "fulltext"
+      : (cand.body_text && cand.body_text.trim().length >= 80) || (cand.excerpt && cand.excerpt.trim().length >= 80) || (cand.pub_summary && cand.pub_summary.trim().length >= 60)
+        ? "abstract"
+        : "title_only");
+
+  // Auto-bootstrap evobio_paper_metadata if this article was low-score, irrelevant, non-editorial, or not yet synced.
+  if (!cand.meta_article_id) {
+    const pubDateStr = cand.published_at && Number.isFinite(cand.published_at.getTime())
+      ? cand.published_at.toISOString().slice(0, 10)
+      : null;
+    const discDateStr = cand.discovered_at && Number.isFinite(cand.discovered_at.getTime())
+      ? cand.discovered_at.toISOString().slice(0, 10)
+      : new Date().toISOString().slice(0, 10);
+    const initialStatus: VersionStatus = isPreprint ? "preprint_only" : (doi || journal ? "published" : "unknown");
+    await sql`
+      INSERT INTO evobio_paper_metadata (
+        article_id, doi, journal, version_status, is_preprint,
+        preprint_doi, published_doi, title_fingerprint,
+        preprint_date, online_date, indexed_date, first_seen_at, evidence_scope, updated_at
+      )
+      VALUES (
+        ${cand.article_id}, ${doi}, ${journal}, ${initialStatus}, ${isPreprint},
+        ${isPreprint ? doi : null}, ${!isPreprint ? doi : null}, ${titleFingerprint(cand.title)},
+        ${isPreprint ? pubDateStr : null}, ${!isPreprint ? pubDateStr : null},
+        ${discDateStr}, ${cand.discovered_at}, ${evidenceScope}, now()
+      )
+      ON CONFLICT (article_id) DO NOTHING`;
+  }
+
+  const row: PendingRow = {
+    article_id: cand.article_id,
+    revision: cand.revision,
+    title: cand.title,
+    pub_title: cand.pub_title,
+    body_text: effectiveBody,
+    excerpt: cand.excerpt ?? cand.pub_summary,
+    doi,
+    journal,
+    is_preprint: isPreprint,
+    evidence_scope: evidenceScope,
+    oa_fulltext_excerpt: cand.oa_fulltext_excerpt,
+    oa_sections_found: cand.oa_sections_found,
+  };
+
   const route = await modelRoute("research_insights");
+  const spec = MODELS[route.model];
+  const modelHint = spec?.model ? `${route.model}/${spec.model}` : route.model;
   const system = promptText("research-insights");
-  try {
-    const insights = await generateInsightsForRow(row, route, system);
-    return { ok: true, insights };
-  } catch (err) {
-    const stuckId = extractUnknownReceiptId(err);
-    if (stuckId !== null) {
-      await releaseUnknownReceipt(sql, stuckId, "released by manual on-demand insights retry");
-      try {
-        const insights = await generateInsightsForRow(row, route, system);
-        return { ok: true, insights };
-      } catch (retryErr) {
-        return { ok: false, error: formatManualInsightError(retryErr) };
+  // Keep total wall-clock budget at 56s (strictly below Fastify's 65s requestTimeout) and use SSE streaming + fresh connections.
+  const startedAt = Date.now();
+  const totalBudgetMs = 56_000;
+  const backoffs = [600, 1400];
+  let lastErr: unknown = null;
+
+  for (let attempt = 0; attempt <= backoffs.length; attempt++) {
+    const remaining = totalBudgetMs - (Date.now() - startedAt);
+    const attemptTimeout = Math.max(12_000, Math.min(48_000, remaining));
+    // First attempt uses SSE streaming; retries fall back to non-streaming JSON in case gateways reset SSE+JSON.
+    const useStream = attempt === 0;
+    try {
+      const insights = await generateInsightsForRow(row, route, system, {
+        timeoutMs: attemptTimeout,
+        maxTokens: 1500,
+        stream: useStream,
+        freshConnection: true,
+      });
+      return { ok: true, insights };
+    } catch (err) {
+      lastErr = err;
+      const stuckId = extractUnknownReceiptId(err);
+      if (stuckId !== null) {
+        await releaseUnknownReceipt(sql, stuckId, "released by manual on-demand insights retry");
       }
+      console.warn("[evobio.insights] manual insight attempt failed:", {
+        articleId,
+        attempt,
+        stream: useStream,
+        causeCode: extractTransportFailureCode(err),
+        model: modelHint,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      const canRetry =
+        attempt < backoffs.length &&
+        (stuckId !== null || isRetryableManualInsightError(err)) &&
+        totalBudgetMs - (Date.now() - startedAt) - backoffs[attempt]! >= 12_000;
+      if (!canRetry) break;
+      await waitMs(backoffs[attempt]!);
     }
-    return { ok: false, error: formatManualInsightError(err) };
   }
+
+  return { ok: false, error: formatManualInsightError(lastErr, modelHint) };
 }
 
 export async function generatePendingInsights(limit = 5): Promise<{ generated: number; skipped?: string }> {
@@ -236,10 +417,18 @@ export async function generatePendingInsights(limit = 5): Promise<{ generated: n
     JOIN publications p ON p.article_id = m.article_id
     LEFT JOIN evobio_paper_enrichment e ON e.article_id = m.article_id
     LEFT JOIN evobio_research_relevance r ON r.article_id = m.article_id
-    LEFT JOIN evobio_bookmarks b ON b.article_id = m.article_id
+    LEFT JOIN evobio_bookmarks b ON b.article_id = m.article_id AND b.archived_at IS NULL
     WHERE p.visibility = 'public'
       AND p.selected = true
       AND m.version_status IN ('preprint_only', 'published', 'preprint_and_published')
+      AND NOT EXISTS (
+        SELECT 1 FROM evobio_reading_feedback rf
+        WHERE rf.article_id = m.article_id AND rf.label IN ('neutral', 'noise')
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM evobio_archive_entries ae
+        WHERE ae.entity_type = 'paper' AND ae.entity_id = m.article_id AND ae.restored_at IS NULL
+      )
       AND (
         b.article_id IS NOT NULL
         OR (

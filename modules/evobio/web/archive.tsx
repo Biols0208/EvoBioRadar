@@ -7,6 +7,8 @@ import type { FeedItemSummary } from "@aihot/contracts/site";
 import { apiGet, clientReusePage } from "@aihot/web/lib/api.server";
 import { invalidatePageReuse, pageReuse } from "@aihot/web/lib/page-reuse";
 import { copyText } from "@aihot/web/lib/clipboard";
+import { useDrawerMobileErgonomics } from "@aihot/web/lib/drawer-mobile";
+import { hydrateStarredFromLocalServer } from "@aihot/web/lib/local-state";
 import { Link } from "@aihot/web/lib/link";
 import { L } from "@aihot/web/lib/i18n";
 import { clearArchivedFeedbackId, patchCachedFeedbackLabel, patchCachedFeedbackNote } from "@aihot/web/lib/scholarly-badges";
@@ -21,6 +23,7 @@ import type {
   ClipItem,
   UnifiedArchiveResponse,
 } from "../shared/types";
+import { downloadTextFile, readJsonSafe } from "./client-utils";
 import {
   ARCHIVE_BUCKET_META,
   ARCHIVE_REASON_LABEL,
@@ -37,12 +40,7 @@ const ARCHIVE_PAGE_SIZE = 48;
 export const { clientLoader, shouldRevalidate } = pageReuse<typeof loader>();
 
 function downloadMarkdown(filename: string, content: string) {
-  const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(a.href);
+  downloadTextFile(filename, content);
 }
 
 function toPreviewSummary(entry: ArchiveUnifiedEntry): FeedItemSummary {
@@ -111,6 +109,8 @@ export default function ArchivePage() {
   // Preview drawers
   const [previewEntry, setPreviewEntry] = useState<ArchiveUnifiedEntry | null>(null);
   const [clipModal, setClipModal] = useState<{ entry: ArchiveUnifiedEntry; contentMd: string | null; loading: boolean } | null>(null);
+  const closeClipModal = () => setClipModal(null);
+  const modalTouch = useDrawerMobileErgonomics(Boolean(clipModal), closeClipModal);
 
   const fetchArchive = async (opts?: {
     type?: string;
@@ -118,6 +118,7 @@ export default function ArchivePage() {
     reason?: string;
     q?: string;
     sort?: "recent" | "score";
+    limit?: number;
     offset?: number;
     append?: boolean;
   }) => {
@@ -126,10 +127,11 @@ export default function ArchivePage() {
     const nextReason = opts?.reason ?? reasonFilter;
     const nextQ = opts?.q ?? searchQ;
     const nextSort = opts?.sort ?? sortBy;
+    const nextLimit = opts?.limit ?? ARCHIVE_PAGE_SIZE;
     const offset = opts?.offset ?? 0;
 
     const qs = new URLSearchParams({
-      limit: String(ARCHIVE_PAGE_SIZE),
+      limit: String(nextLimit),
       offset: String(offset),
       sort: nextSort,
     });
@@ -212,6 +214,7 @@ export default function ArchivePage() {
         return;
       }
       if (entry.entityType === "paper") clearArchivedFeedbackId(entry.entityId);
+      if (entry.entityType === "bookmark") void hydrateStarredFromLocalServer();
       invalidatePageReuse(INVALIDATE_BY_TYPE[entry.entityType] ?? ["/archive"]);
       await fetchArchive({ offset: 0 });
       setNotice(`已将《${entry.title.slice(0, 40)}》放回原模块。`);
@@ -233,19 +236,22 @@ export default function ArchivePage() {
           items: targets.map((t) => ({ entityType: t.entityType, entityId: t.entityId })),
         }),
       });
-      const out = (await res.json()) as { restored?: number };
+      const out = await readJsonSafe<{ restored?: number }>(res);
       if (!res.ok) {
         setNotice(`批量放回失败（HTTP ${res.status}）`);
         return;
       }
       const touched = new Set<string>(["/archive"]);
+      let needsBookmarkSync = false;
       for (const t of targets) {
         if (t.entityType === "paper") clearArchivedFeedbackId(t.entityId);
+        if (t.entityType === "bookmark") needsBookmarkSync = true;
         for (const p of INVALIDATE_BY_TYPE[t.entityType] ?? []) touched.add(p);
       }
+      if (needsBookmarkSync) void hydrateStarredFromLocalServer();
       invalidatePageReuse([...touched]);
       await fetchArchive({ offset: 0 });
-      setNotice(`已批量放回 ${out.restored ?? targets.length} 条记录到各自原模块。`);
+      setNotice(`已批量放回 ${out?.restored ?? targets.length} 条记录到各自原模块。`);
     } finally {
       setBatchBusy(false);
     }
@@ -266,6 +272,7 @@ export default function ArchivePage() {
       }
       if (entry.entityType === "paper" && ["must_read", "useful", "neutral", "noise"].includes(reason)) {
         patchCachedFeedbackLabel(entry.entityId, reason as "must_read" | "useful" | "neutral" | "noise", entry.note ?? null);
+        if (reason === "must_read") void hydrateStarredFromLocalServer();
       }
       invalidatePageReuse(INVALIDATE_BY_TYPE[entry.entityType] ?? ["/archive"]);
       await fetchArchive({ offset: 0 });
@@ -497,16 +504,27 @@ export default function ArchivePage() {
 
       {/* Search / Filter / Sort / Batch Actions Toolbar */}
       <div className="flex flex-wrap items-center gap-2 text-ui-caption">
-        <input
-          type="search"
-          value={searchQ}
-          onChange={(e) => setSearchQ(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") void fetchArchive({ q: searchQ, offset: 0 });
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void fetchArchive({ q: searchQ, offset: 0 });
           }}
-          placeholder="搜索标题、来源、标签或批注..."
-          className="min-w-[200px] flex-1 rounded-full border border-line bg-surface px-3 py-1.5 text-ink placeholder:text-ink-4 focus:border-accent focus:outline-none"
-        />
+          className="flex min-w-[220px] flex-1 items-center gap-1.5"
+        >
+          <input
+            type="search"
+            value={searchQ}
+            onChange={(e) => setSearchQ(e.target.value)}
+            placeholder="搜索标题、来源、标签或批注..."
+            className="w-full rounded-full border border-line bg-surface px-3 py-1.5 text-ink placeholder:text-ink-4 focus:border-accent focus:outline-none"
+          />
+          <button
+            type="submit"
+            className="shrink-0 rounded-full border border-line bg-surface px-3 py-1.5 text-ink-2 hover:border-accent hover:text-accent"
+          >
+            检索
+          </button>
+        </form>
         <select
           value={reasonFilter}
           onChange={(e) => applyFilter({ reason: e.target.value })}
@@ -758,7 +776,7 @@ export default function ArchivePage() {
         loading={loadingMore}
         stepLabel={`加载更多 (+${ARCHIVE_PAGE_SIZE})`}
         onLoadMore={() => void fetchArchive({ offset: data.items.length, append: true })}
-        onLoadAll={() => void fetchArchive({ offset: data.items.length, append: true })}
+        onLoadAll={() => void fetchArchive({ offset: data.items.length, limit: 200, append: true })}
       />
 
       {/* QuickPeekDrawer for archived papers & bookmarks */}
@@ -774,11 +792,13 @@ export default function ArchivePage() {
       {/* Clip Markdown Snapshot Reader Modal */}
       {clipModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center sm:p-4"
           onClick={() => setClipModal(null)}
         >
           <div
-            className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-xl"
+            onTouchStart={modalTouch.onTouchStart}
+            onTouchEnd={modalTouch.onTouchEnd}
+            className="flex max-h-[90dvh] w-full max-w-3xl flex-col overflow-hidden rounded-t-2xl border border-line bg-surface shadow-xl sm:max-h-[85vh] sm:rounded-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3 border-b border-line-soft px-5 py-3.5">
@@ -791,7 +811,7 @@ export default function ArchivePage() {
                   <button
                     type="button"
                     onClick={() => void copyText(clipModal.contentMd!).then((ok) => setNotice(ok ? "已复制剪藏 Markdown。" : "复制失败。"))}
-                    className="rounded border border-line px-2 py-1 text-ink-2 hover:border-accent"
+                    className="rounded-md border border-line px-2.5 py-1.5 text-ink-2 hover:border-accent"
                   >
                     复制 MD
                   </button>
@@ -799,18 +819,27 @@ export default function ArchivePage() {
                 <button
                   type="button"
                   onClick={() => setClipModal(null)}
-                  className="rounded border border-line px-2.5 py-1 text-ink-2 hover:text-ink"
+                  className="hidden rounded-md border border-line px-3 py-1.5 text-ink-2 hover:text-ink sm:inline-flex"
                 >
                   关闭
                 </button>
               </div>
             </div>
-            <div className="overflow-y-auto px-5 py-4">
+            <div className="flex-1 overflow-y-auto px-5 py-4">
               {clipModal.loading ? (
                 <p className="text-ui-label text-ink-4">正在读取剪藏正文快照…</p>
               ) : (
                 <MarkdownPreview content={clipModal.contentMd ?? ""} variant="article" />
               )}
+            </div>
+            <div className="flex items-center justify-end border-t border-line-soft bg-bg-sunk/60 px-4 pb-[max(12px,env(safe-area-inset-bottom))] pt-2.5 sm:hidden">
+              <button
+                type="button"
+                onClick={() => setClipModal(null)}
+                className="inline-flex min-h-10 items-center rounded-lg bg-ink px-5 py-1.5 text-ui-caption font-semibold text-bg active:opacity-85"
+              >
+                ✕ 关闭阅读
+              </button>
             </div>
           </div>
         </div>

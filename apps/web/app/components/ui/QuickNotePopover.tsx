@@ -37,15 +37,17 @@ export function QuickNotePopover({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setOpen(false);
     };
-    const onDown = (e: MouseEvent) => {
+    const onDown = (e: MouseEvent | TouchEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
     };
     window.addEventListener("keydown", onKey);
     window.addEventListener("mousedown", onDown);
+    window.addEventListener("touchstart", onDown, { passive: true });
     return () => {
       clearTimeout(focusTimer);
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("touchstart", onDown);
     };
   }, [open, note]);
 
@@ -117,64 +119,84 @@ export function QuickNotePopover({
       )}
 
       {open && (
-        <div
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-          }}
-          className={`absolute ${align === "left" ? "left-0" : "right-0"} top-full z-50 mt-1.5 w-[300px] max-w-[calc(100vw-2rem)] space-y-2 rounded-xl border border-line bg-surface p-3 text-left text-ui-caption shadow-xl`}
-        >
-          <div className="flex items-center justify-between">
-            <span className="font-semibold text-ink">{hasNote ? "修改批注" : "速写批注"}</span>
-            <button
-              type="button"
-              onClick={() => setOpen(false)}
-              className="text-ink-4 hover:text-ink"
-              aria-label="关闭"
-            >
-              ×
-            </button>
-          </div>
-          <textarea
-            ref={textareaRef}
-            rows={3}
-            value={draft}
-            maxLength={600}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                e.preventDefault();
-                void submit(draft.trim() || null);
-              }
+        <>
+          <div
+            aria-hidden="true"
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setOpen(false);
             }}
-            placeholder={placeholder}
-            className="w-full rounded-lg border border-line bg-bg px-2.5 py-1.5 text-ui-caption-lg leading-relaxed text-ink placeholder:text-ink-4 focus:border-accent focus:outline-none"
+            className="fixed inset-0 z-[55] bg-black/35 sm:hidden"
           />
-          {error && <p className="text-hot">{error}</p>}
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              {hasNote && (
+          <div
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            className={`fixed inset-x-3 bottom-[max(16px,env(safe-area-inset-bottom))] z-[60] space-y-2.5 rounded-2xl border border-line bg-surface p-3.5 text-left text-ui-caption shadow-2xl sm:absolute ${align === "left" ? "sm:left-0 sm:right-auto" : "sm:left-auto sm:right-0"} sm:bottom-auto sm:top-full sm:z-50 sm:mt-1.5 sm:w-[300px] sm:max-w-[calc(100vw-2rem)] sm:rounded-xl sm:p-3 sm:shadow-xl`}
+          >
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-ink">{hasNote ? "修改批注" : "速写批注"}</span>
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                className="inline-flex size-7 items-center justify-center rounded-full text-ui-body text-ink-4 hover:bg-bg-sunk hover:text-ink"
+                aria-label="关闭"
+              >
+                ×
+              </button>
+            </div>
+            <textarea
+              ref={textareaRef}
+              rows={3}
+              value={draft}
+              maxLength={600}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                  e.preventDefault();
+                  void submit(draft.trim() || null);
+                }
+              }}
+              placeholder={placeholder}
+              className="w-full rounded-lg border border-line bg-bg px-2.5 py-1.5 text-ui-caption-lg leading-relaxed text-ink placeholder:text-ink-4 focus:border-accent focus:outline-none"
+            />
+            {error && <p className="text-hot">{error}</p>}
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                {hasNote && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void submit(null)}
+                    className="rounded px-2 py-1 text-ink-4 hover:text-hot disabled:opacity-50"
+                  >
+                    清空
+                  </button>
+                )}
+                <span className="hidden text-[10px] text-ink-4 sm:inline">Cmd/Ctrl+Enter</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setOpen(false)}
+                  className="rounded-lg border border-line bg-bg px-3 py-1.5 font-medium text-ink-3 sm:hidden"
+                >
+                  取消
+                </button>
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => void submit(null)}
-                  className="text-ink-4 hover:text-hot disabled:opacity-50"
+                  onClick={() => void submit(draft.trim() || null)}
+                  className="rounded-lg bg-accent px-3.5 py-1.5 font-medium text-white hover:opacity-90 disabled:opacity-50 sm:px-3 sm:py-1"
                 >
-                  清空
+                  {busy ? "保存中..." : "保存"}
                 </button>
-              )}
-              <span className="text-[10px] text-ink-4">Cmd/Ctrl+Enter</span>
+              </div>
             </div>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void submit(draft.trim() || null)}
-              className="rounded-lg bg-accent px-3 py-1 font-medium text-white hover:opacity-90 disabled:opacity-50"
-            >
-              {busy ? "保存中..." : "保存"}
-            </button>
           </div>
-        </div>
+        </>
       )}
     </span>
   );

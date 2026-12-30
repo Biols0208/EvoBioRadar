@@ -55,7 +55,7 @@ done
 run_privacy_check() {
   echo "==> Scanning tracked/shareable files for personal sensitive info..."
   local pattern allow_pattern matches="" extra_pat=""
-  pattern='100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]+\.[0-9]+|192\.168\.[0-9]+\.[0-9]+|[A-Za-z0-9._%+-]+@(gmail|qq|163|126|yeah|outlook|hotmail|foxmail|icloud|edu\.cn|ac\.cn)\.[A-Za-z.]+|/Users/[A-Za-z0-9._-]+|[a-z0-9]{10,}\.[a-z0-9-]+\.run|sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|SCT[A-Za-z0-9]{15,}|sctp[A-Za-z0-9]{15,}'
+  pattern='100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]+\.[0-9]+|192\.168\.[0-9]+\.[0-9]+|[A-Za-z0-9._%+-]+@(gmail|qq|163|126|yeah|outlook|hotmail|foxmail|icloud|edu\.cn|ac\.cn)\.[A-Za-z.]+|/Users/[A-Za-z0-9._-]+|[a-z0-9]{10,}\.[a-z0-9-]+\.run|sk-(proj|ant|or-v1|live)-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|BEGIN [A-Z ]*PRIVATE KEY|SCT[A-Za-z0-9]{15,}|sctp[A-Za-z0-9]{15,}'
   allow_pattern='(your-email@qq\.com|your\.email@gmail\.com|YOUR_USERNAME|100\.64\.0\.[12]|100\.100\.100\.200|172\.16\.0\.1|172\.18\.0\.3|192\.168\.1\.[19]|192\.168\.65\.254)'
 
   # Optional local, gitignored deny-list (one extended regex per non-empty, non-comment line)
@@ -144,6 +144,7 @@ export_public_db() {
     cat <<'SQL'
 UPDATE articles SET grouping_receipt_id = NULL WHERE grouping_receipt_id IS NOT NULL;
 UPDATE evobio_software_packages SET starred_by = '{}';
+UPDATE evobio_focal_labs SET relevance_to_me = NULL;
 UPDATE sources SET config = config - 'headers' - 'token' - 'apiKey' - 'api_key', last_error = NULL;
 SET session_replication_role = 'origin';
 COMMIT;
@@ -161,9 +162,13 @@ build_clean_bundle() {
   local archive="$out_dir/evobioradar-share-clean.tar.gz"
   echo "==> Creating clean code archive: $archive"
   local root_sql_excludes=()
+  local env_excludes=()
   local f
   for f in ./*.sql ./*.sql.gz; do
     [[ -e "$f" ]] && root_sql_excludes+=(--exclude="$f")
+  done
+  for f in ./.env ./.env.*; do
+    [[ -e "$f" && "$f" != "./.env.example" ]] && env_excludes+=(--exclude="$f")
   done
   tar -czf "$archive" \
     --exclude='./.git' \
@@ -175,11 +180,12 @@ build_clean_bundle() {
     --exclude='./.env' \
     --exclude='./.env.local' \
     --exclude='./.env.production' \
+    ${env_excludes[@]+"${env_excludes[@]}"} \
     --exclude='./.privacy-deny.txt' \
     --exclude='./.deploy.macmini.local' \
     --exclude='./share-bundle' \
     --exclude='./deploy/*.shortcut' \
-    "${root_sql_excludes[@]}" \
+    ${root_sql_excludes[@]+"${root_sql_excludes[@]}"} \
     --exclude='*.sql.gz' \
     --exclude='*.sql.bak' \
     --exclude='*.tar.gz' \

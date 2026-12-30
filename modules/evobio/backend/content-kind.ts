@@ -3,14 +3,6 @@
 
 export type ContentKind = "paper" | "preprint" | "software" | "news" | "blog";
 
-export const CONTENT_KIND_LABELS: Record<ContentKind, string> = {
-  paper: "期刊论文",
-  preprint: "预印本",
-  software: "生信软件",
-  news: "科研新闻",
-  blog: "博客观点",
-};
-
 const BLOG_FEED_IDS = new Set(["hengli-blog", "molecular-ecologist", "nfcore-blog", "davetang-blog"]);
 const BLOG_URL_OR_NAME_RE = /\bblog\b|lh3\.github\.io|molecularecologist\.com|nf-co\.re\/blog|davetang\.org|mp\.weixin\.qq\.com|公众号|微信|博客|专栏观点/i;
 

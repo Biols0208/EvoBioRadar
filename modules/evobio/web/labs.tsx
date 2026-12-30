@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useLoaderData, useRevalidator } from "react-router";
 import type { FeedItemSummary } from "@aihot/contracts/site";
-import { apiGet, cachedPage } from "@aihot/web/lib/api.server";
+import { apiGet, clientReusePage } from "@aihot/web/lib/api.server";
 import { invalidatePageReuse, pageReuse } from "@aihot/web/lib/page-reuse";
 import { Link } from "@aihot/web/lib/link";
 import { L } from "@aihot/web/lib/i18n";
@@ -17,6 +17,7 @@ import { patchCachedFeedbackNote } from "@aihot/web/lib/scholarly-badges";
 import { buildPiTrajectoryMarkdown, makePiWorkBookmarkId } from "../shared/labs-id";
 import { InsightLogicChain } from "./ItemIntelligencePanel";
 import { ClientPaginationBar } from "./PaginationBar";
+import { downloadTextFile, readJsonSafe } from "./client-utils";
 import type { Screen } from "@aihot/web/components/shell/screens";
 import type {
   FocalLabDetail,
@@ -27,7 +28,9 @@ import type {
   LabOverlapInfo,
   LabWorkItem,
   OpenAlexAuthorSearchHit,
+  RecommendedPiCandidate,
   ResearchInsights,
+  ResolveArticlePiResponse,
 } from "../shared/types";
 
 const LABS_PAGE_SIZE = 36;
@@ -49,15 +52,6 @@ function workToFeedItemSummary(w: LabWorkItem, piName: string): FeedItemSummary 
     channel: "news",
     x: null,
   };
-}
-
-function downloadTextFile(filename: string, content: string): void {
-  const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(a.href);
 }
 
 function normalizeWorkDateKey(w: Pick<LabWorkItem, "publishedDate" | "year">): string {
@@ -116,7 +110,7 @@ function PiWorkCard({
   const [showIntel, setShowIntel] = useState(false);
   const [intel, setIntel] = useState<ResearchInsights | null>(null);
   const [intelLoading, setIntelLoading] = useState(false);
-  const [intelShowAll, setIntelShowAll] = useState(false);
+  const [intelShowAll, setIntelShowAll] = useState(true);
   const [genBusy, setGenBusy] = useState(false);
   const [genMsg, setGenMsg] = useState<string | null>(null);
 
@@ -167,9 +161,9 @@ function PiWorkCard({
     setGenMsg(null);
     try {
       const res = await fetch(`/api/site/evobio/items/${encodeURIComponent(promotedId)}/insights`, { method: "POST" });
-      const json = (await res.json()) as { ok?: boolean; insights?: ResearchInsights; error?: string };
-      if (!res.ok || !json.ok || !json.insights) {
-        setGenMsg(json.error ?? `生成失败（HTTP ${res.status}）`);
+      const json = await readJsonSafe<{ ok?: boolean; insights?: ResearchInsights; error?: string }>(res);
+      if (!res.ok || !json?.ok || !json.insights) {
+        setGenMsg(json?.error ?? `生成失败（HTTP ${res.status}）`);
         return;
       }
       setIntel(json.insights);
@@ -207,9 +201,9 @@ function PiWorkCard({
           runInsights: false,
         }),
       });
-      const json = (await res.json()) as { ok?: boolean; articleId?: string; error?: string };
-      if (!res.ok || !json.ok || !json.articleId) {
-        setPromoteMsg(json.error || `入库失败（HTTP ${res.status}）`);
+      const json = await readJsonSafe<{ ok?: boolean; articleId?: string; error?: string }>(res);
+      if (!res.ok || !json?.ok || !json.articleId) {
+        setPromoteMsg(json?.error || `入库失败（HTTP ${res.status}）`);
         return;
       }
       setPromotedId(json.articleId);
@@ -256,32 +250,29 @@ function PiWorkCard({
     return true;
   };
 
-  const insightRows = intel
-    ? ([
-        ["核心科学问题", intel.coreQuestion],
-        ["理论背景", intel.theoryBackground],
-        ["关键假设", intel.keyHypothesis],
-        ["研究设计", intel.studyDesign],
-        ["核心发现", intel.coreFindings],
-        ["创新之处", intel.innovation],
-        ["证据边界", intel.evidenceBoundary],
-        ["潜在局限", intel.limitations],
-        ["方法迁移", intel.methodTransfer],
-        ["后续问题", intel.openQuestions],
-      ] as Array<[string, string]>).filter(([, v]) => Boolean(v && v.trim()))
-    : [];
-  const HIGHLIGHT_LABELS = new Set(["核心科学问题", "创新之处", "证据边界", "方法迁移"]);
-  const primaryInsightRows = insightRows.filter(([label]) => HIGHLIGHT_LABELS.has(label));
-  const extraInsightRows = insightRows.filter(([label]) => !HIGHLIGHT_LABELS.has(label));
+  const insightFieldCount = intel
+    ? [
+        intel.coreQuestion,
+        intel.theoryBackground,
+        intel.keyHypothesis,
+        intel.studyDesign,
+        intel.coreFindings,
+        intel.innovation,
+        intel.evidenceBoundary,
+        intel.limitations,
+        intel.methodTransfer,
+        intel.openQuestions,
+      ].filter((v) => Boolean(v && v.trim())).length
+    : 0;
 
   const attachKey = promotedId ?? makePiWorkBookmarkId(work);
   const attachKind = promotedId ? "paper" : "pi_work";
   const Tag = as;
 
   return (
-    <Tag className={`flex flex-col space-y-1.5 rounded-lg border border-line-soft bg-surface p-3 text-ui-caption-lg transition-colors hover:border-line ${as === "div" ? "h-full min-w-0 flex-1" : ""}`}>
-      <div className={as === "div" ? "flex flex-col gap-2" : "flex items-start justify-between gap-2"}>
-        <div className="min-w-0 flex-1 font-medium leading-snug text-ink">
+    <Tag className={`flex flex-col space-y-1.5 rounded-lg border border-line-soft bg-surface p-3 text-ui-caption-lg transition-colors hover:border-line ${as === "div" ? "h-full min-w-0 flex-1" : "min-w-0"}`}>
+      <div className={as === "div" ? "flex flex-col gap-2" : "flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between"}>
+        <div className="min-w-0 flex-1 break-words font-medium leading-snug text-ink">
           {promotedId ? (
             <Link to={`/items/${promotedId}`} className="hover:text-accent">
               {work.titleZh || work.title}
@@ -297,7 +288,7 @@ function PiWorkCard({
             </div>
           )}
         </div>
-        <div className={as === "div" ? "flex flex-wrap items-center gap-1.5" : "flex shrink-0 flex-wrap items-center justify-end gap-1.5"}>
+        <div className={as === "div" ? "flex flex-wrap items-center gap-1.5" : "flex flex-wrap items-center gap-1.5 sm:shrink-0 sm:justify-end"}>
           {promotedId ? (
             <>
               <button
@@ -389,38 +380,27 @@ function PiWorkCard({
           </div>
           {intelLoading ? (
             <p className="text-ink-4">正在读取已保存的科研情报...</p>
-          ) : insightRows.length > 0 && intel ? (
+          ) : insightFieldCount > 0 && intel ? (
             <div className="space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-semibold text-ink-3">创新思路拆解</span>
+                  <span className="font-semibold text-ink-3">研究逻辑 5 阶段拆解</span>
                   {intel.abstractOnly && (
                     <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-700 dark:text-amber-300">
                       仅基于摘要初步判断，实验对照与局限需核查全文
                     </span>
                   )}
                 </div>
-                {extraInsightRows.length > 0 && (
-                  <button type="button" onClick={() => setIntelShowAll((v) => !v)} className="text-accent hover:underline">
-                    {intelShowAll ? "收起其余拆解 ▴" : `展开其余 ${extraInsightRows.length} 项深度拆解 ▾`}
-                  </button>
-                )}
+                <button type="button" onClick={() => setIntelShowAll((v) => !v)} className="text-accent hover:underline">
+                  {intelShowAll ? "精简为 5 步核心 ▴" : "展开完整 5 阶段 ▾"}
+                </button>
               </div>
-              <InsightLogicChain insights={intel} compact onSelectStep={() => setIntelShowAll(true)} />
-              <dl className="grid gap-2 md:grid-cols-2">
-                {primaryInsightRows.map(([label, value]) => (
-                  <div key={label} className="rounded-lg border border-accent/25 bg-accent/5 p-2.5">
-                    <dt className="font-semibold text-accent">{label}</dt>
-                    <dd className="mt-1 leading-relaxed text-ink">{value}</dd>
-                  </div>
-                ))}
-                {intelShowAll && extraInsightRows.map(([label, value]) => (
-                  <div key={label} className="rounded-lg border border-line-soft bg-surface p-2.5">
-                    <dt className="font-semibold text-ink-3">{label}</dt>
-                    <dd className="mt-1 leading-relaxed text-ink-2">{value}</dd>
-                  </div>
-                ))}
-              </dl>
+              <InsightLogicChain
+                insights={intel}
+                compact
+                expanded={intelShowAll}
+                onSelectStep={() => setIntelShowAll(true)}
+              />
             </div>
           ) : (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-line bg-surface px-3 py-2.5">
@@ -513,7 +493,10 @@ function piInitials(piName: string): string {
   return `${parts[0]![0]!}${parts[parts.length - 1]![0]!}`.toUpperCase();
 }
 
-function scholarAuthorUrl(piName: string): string {
+function scholarAuthorUrl(piName: string, googleScholarId?: string | null): string {
+  if (googleScholarId && googleScholarId.trim()) {
+    return `https://scholar.google.com/citations?user=${encodeURIComponent(googleScholarId.trim())}&sortby=pubdate`;
+  }
   const clean = piName.replace(/\([^)]*\)/g, "").trim();
   return `https://scholar.google.com/scholar?q=${encodeURIComponent(`author:"${clean}"`)}`;
 }
@@ -635,6 +618,7 @@ function LabDetailSection({
   onSync,
   onTranslate,
   onUpdate,
+  onImported,
   onRemove,
   onNotify,
 }: {
@@ -647,15 +631,21 @@ function LabDetailSection({
   onSync: (slug: string) => void;
   onTranslate: (slug: string) => void;
   onUpdate: (slug: string, patch: Record<string, unknown>) => Promise<boolean>;
+  onImported: () => void;
   onRemove: (slug: string) => void;
   onNotify: (text: string) => void;
 }) {
   const [openEras, setOpenEras] = useState<Record<string, boolean>>({});
   const [editing, setEditing] = useState(false);
+  const [showBibImport, setShowBibImport] = useState(false);
+  const [bibText, setBibText] = useState("");
+  const [bibBusy, setBibBusy] = useState(false);
   const [edInst, setEdInst] = useState(lab.institution);
   const [edDomain, setEdDomain] = useState<FocalLabDomain>(lab.domain);
   const [edOrcid, setEdOrcid] = useState(lab.orcid ?? "");
   const [edOa, setEdOa] = useState(lab.openalexAuthorId ?? "");
+  const [edExtraOa, setEdExtraOa] = useState((lab.extraOpenalexIds ?? []).join(", "));
+  const [edScholarId, setEdScholarId] = useState(lab.googleScholarId ?? "");
   const [edAreas, setEdAreas] = useState(lab.focusAreas.join(", "));
   const [edTools, setEdTools] = useState(lab.keyTools.join(", "));
   const [edRel, setEdRel] = useState(lab.relevanceToMe ?? "");
@@ -663,10 +653,14 @@ function LabDetailSection({
 
   useEffect(() => {
     setEditing(false);
+    setShowBibImport(false);
+    setBibText("");
     setEdInst(lab.institution);
     setEdDomain(lab.domain);
     setEdOrcid(lab.orcid ?? "");
     setEdOa(lab.openalexAuthorId ?? "");
+    setEdExtraOa((lab.extraOpenalexIds ?? []).join(", "));
+    setEdScholarId(lab.googleScholarId ?? "");
     setEdAreas(lab.focusAreas.join(", "));
     setEdTools(lab.keyTools.join(", "));
     setEdRel(lab.relevanceToMe ?? "");
@@ -686,11 +680,41 @@ function LabDetailSection({
       domain: edDomain,
       orcid: edOrcid.trim() || null,
       openalexAuthorId: edOa.trim() || null,
+      extraOpenalexIds: edExtraOa.split(/[\s,，;；]+/).map((s) => s.trim()).filter(Boolean).slice(0, 6),
+      googleScholarId: edScholarId.trim() || null,
       focusAreas: edAreas.split(/[,，]/).map((s) => s.trim()).filter(Boolean).slice(0, 12),
       keyTools: edTools.split(/[,，]/).map((s) => s.trim()).filter(Boolean).slice(0, 12),
       relevanceToMe: edRel.trim() || null,
     });
     if (ok) setEditing(false);
+  };
+
+  const handleImportBibtex = async () => {
+    if (bibText.trim().length < 10) {
+      onNotify("请先粘贴 Google Scholar 导出的 BibTeX 文本，或上传 .bib 文件。");
+      return;
+    }
+    setBibBusy(true);
+    try {
+      const res = await fetch(`/api/site/evobio/labs/${encodeURIComponent(lab.slug)}/import-bibtex`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bibtex: bibText }),
+      });
+      const json = await readJsonSafe<{ ok?: boolean; parsed?: number; added?: number; updated?: number; stored?: number; totalWorks?: number }>(res);
+      if (!res.ok || !json?.ok) {
+        onNotify(`BibTeX 导入失败或未解析到有效条目（HTTP ${res.status}）。`);
+        return;
+      }
+      setBibText("");
+      setShowBibImport(false);
+      onNotify(`已导入对齐 Google Scholar BibTeX：解析 ${json.parsed ?? 0} 条，新增 ${json.added ?? 0} 篇（入库展示 ${json.stored ?? json.added ?? 0} 篇），合并更新 ${json.updated ?? 0} 篇。`);
+      onImported();
+    } catch {
+      onNotify("导入请求异常，请重试。");
+    } finally {
+      setBibBusy(false);
+    }
   };
 
   const handleExportMd = () => {
@@ -705,9 +729,9 @@ function LabDetailSection({
   };
 
   return (
-    <section className="card mb-6 space-y-5 border-accent/40 p-4 lg:p-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
+    <section className="card mb-6 min-w-0 space-y-4 border-accent/40 p-3.5 sm:space-y-5 sm:p-4 lg:p-5">
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+        <div className="min-w-0 flex-1 break-words">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-ui-heading-md font-semibold text-ink">{lab.piName} · {lab.labName}</h2>
             <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${overlapBadgeCls(ov.level)}`}>{ov.label}</span>
@@ -722,10 +746,10 @@ function LabDetailSection({
                 </a>
               </>
             )}
-            {lab.orcid && <span className="mono ml-2 text-[11px] text-ink-4">ORCID: {lab.orcid}</span>}
+            {lab.orcid && <span className="mono ml-1 inline-block break-all text-[11px] text-ink-4 sm:ml-2">ORCID: {lab.orcid}</span>}
             {" · "}
-            <a href={scholarAuthorUrl(lab.piName)} target="_blank" rel="noopener noreferrer" className="text-accent hover:underline">
-              Google Scholar →
+            <a href={scholarAuthorUrl(lab.piName, lab.googleScholarId)} target="_blank" rel="noopener noreferrer" className="text-accent hover:underline">
+              {lab.googleScholarId ? "Google Scholar 主页 →" : "Google Scholar 检索 →"}
             </a>
           </p>
           {lab.relevanceToMe && (
@@ -778,6 +802,9 @@ function LabDetailSection({
           <button type="button" disabled={busy} onClick={() => onTranslate(lab.slug)} className="rounded-lg border border-accent/35 bg-accent/10 px-2.5 py-1 font-medium text-accent hover:bg-accent/15 disabled:opacity-50">
             翻译标题
           </button>
+          <button type="button" onClick={() => setShowBibImport((v) => !v)} className="rounded-lg border border-indigo-400/35 bg-indigo-500/10 px-2.5 py-1 font-medium text-indigo-700 hover:bg-indigo-500/15 dark:text-indigo-300">
+            {showBibImport ? "收起导入" : "导入 Scholar BibTeX"}
+          </button>
           <button type="button" onClick={() => setEditing((v) => !v)} className="rounded-lg border border-line px-2.5 py-1 text-ink-2 hover:border-accent hover:text-accent">
             {editing ? "收起编辑" : "编辑信息"}
           </button>
@@ -796,6 +823,44 @@ function LabDetailSection({
         </div>
       </div>
 
+      {showBibImport && (
+        <div className="space-y-2 rounded-lg border border-indigo-400/30 bg-indigo-500/[0.04] p-3 text-ui-caption">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-medium text-ink">Google Scholar BibTeX 对齐导入（0 反爬风险 · 自动去重并保留中文标题）</span>
+            <label className="cursor-pointer rounded border border-line bg-surface px-2.5 py-0.5 text-ink-2 hover:border-accent hover:text-accent">
+              选择 .bib 文件
+              <input
+                type="file"
+                accept=".bib,.bibtex,.txt"
+                className="sr-only"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (!f) return;
+                  void f.text().then((txt) => setBibText(txt));
+                  e.target.value = "";
+                }}
+              />
+            </label>
+          </div>
+          <p className="text-[11px] text-ink-3">
+            打开 PI 的 Google Scholar 主页 → 勾选论文 →「导出」→「BibTeX」→ 全选复制粘贴到下方，系统将按 DOI / 标题合并补全 OpenAlex 漏掉的论文与预印本。
+          </p>
+          <textarea
+            rows={5}
+            value={bibText}
+            onChange={(e) => setBibText(e.target.value)}
+            placeholder="@article{macqueen2024salmon, title={...}, author={...}, journal={...}, year={2024}, doi={...}}"
+            className="mono w-full rounded border border-line bg-surface px-2.5 py-2 text-[11px] text-ink placeholder:text-ink-4 focus:border-accent focus:outline-none"
+          />
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setShowBibImport(false)} className="rounded border border-line px-3 py-1 text-ink-3">取消</button>
+            <button type="button" disabled={bibBusy} onClick={() => void handleImportBibtex()} className="rounded bg-indigo-600 px-3 py-1 font-medium text-white hover:opacity-90 disabled:opacity-50">
+              {bibBusy ? "对齐导入中..." : "导入并去重对齐"}
+            </button>
+          </div>
+        </div>
+      )}
+
       {editing && (
         <div className="space-y-2 rounded-lg border border-line bg-bg p-3 text-ui-caption">
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
@@ -803,8 +868,12 @@ function LabDetailSection({
             <select value={edDomain} onChange={(e) => setEdDomain(e.target.value as FocalLabDomain)} className="rounded border border-line bg-surface px-2.5 py-1.5 text-ink">
               {domains.map((d) => <option key={d.key} value={d.key}>{d.label}</option>)}
             </select>
-            <input type="text" value={edOrcid} onChange={(e) => setEdOrcid(e.target.value)} placeholder="ORCID（选填）" className="rounded border border-line bg-surface px-2.5 py-1.5 text-ink" />
-            <input type="text" value={edOa} onChange={(e) => setEdOa(e.target.value)} placeholder="OpenAlex Author ID（如 A...）" className="rounded border border-line bg-surface px-2.5 py-1.5 text-ink" />
+            <input type="text" value={edOrcid} onChange={(e) => setEdOrcid(e.target.value)} placeholder="ORCID（自动合并 Works）" className="rounded border border-line bg-surface px-2.5 py-1.5 text-ink" />
+            <input type="text" value={edOa} onChange={(e) => setEdOa(e.target.value)} placeholder="主 OpenAlex Author ID（如 A...）" className="rounded border border-line bg-surface px-2.5 py-1.5 text-ink" />
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <input type="text" value={edScholarId} onChange={(e) => setEdScholarId(e.target.value)} placeholder="Google Scholar ID 或主页 URL（如 ?user=XXXX）" className="rounded border border-line bg-surface px-2.5 py-1.5 text-ink" />
+            <input type="text" value={edExtraOa} onChange={(e) => setEdExtraOa(e.target.value)} placeholder="附加 OpenAlex ID（分身合并，逗号分隔）" className="rounded border border-line bg-surface px-2.5 py-1.5 text-ink" />
           </div>
           <div className="grid gap-2 sm:grid-cols-2">
             <input type="text" value={edAreas} onChange={(e) => setEdAreas(e.target.value)} placeholder="研究方向（逗号分隔）" className="rounded border border-line bg-surface px-2.5 py-1.5 text-ink" />
@@ -820,18 +889,18 @@ function LabDetailSection({
         </div>
       )}
 
-      <div className="grid gap-3 sm:grid-cols-3">
-        <div className="rounded-lg bg-bg-sunk p-3">
+      <div className="grid grid-cols-3 gap-2 sm:gap-3">
+        <div className="min-w-0 rounded-lg bg-bg-sunk p-2.5 sm:p-3">
           <div className="text-ui-caption text-ink-4">总论文数</div>
-          <div className="num text-ui-heading-md font-semibold text-ink">{lab.worksCount}</div>
+          <div className="num text-ui-body-lg font-semibold text-ink sm:text-ui-heading-md">{lab.worksCount}</div>
         </div>
-        <div className="rounded-lg bg-bg-sunk p-3">
+        <div className="min-w-0 rounded-lg bg-bg-sunk p-2.5 sm:p-3">
           <div className="text-ui-caption text-ink-4">总被引频次</div>
-          <div className="num text-ui-heading-md font-semibold text-ink">{lab.citedByCount}</div>
+          <div className="num text-ui-body-lg font-semibold text-ink sm:text-ui-heading-md">{lab.citedByCount}</div>
         </div>
-        <div className="rounded-lg bg-bg-sunk p-3">
+        <div className="min-w-0 rounded-lg bg-bg-sunk p-2.5 sm:p-3">
           <div className="text-ui-caption text-ink-4">h-index</div>
-          <div className="num text-ui-heading-md font-semibold text-ink">{lab.hIndex ?? "—"}</div>
+          <div className="num text-ui-body-lg font-semibold text-ink sm:text-ui-heading-md">{lab.hIndex ?? "—"}</div>
         </div>
       </div>
 
@@ -850,7 +919,7 @@ function LabDetailSection({
             {lab.topicEvolution.map((era) => {
               const isOpen = openEras[era.era] !== false;
               return (
-                <div key={era.era} className="rounded-lg border border-line-soft p-3 text-ui-caption-lg">
+                <div key={era.era} className="min-w-0 break-words rounded-lg border border-line-soft p-3 text-ui-caption-lg">
                   <button type="button" onClick={() => setOpenEras((prev) => ({ ...prev, [era.era]: !isOpen }))} className="flex w-full items-baseline justify-between gap-2 text-left">
                     <span className="font-semibold text-ink">{isOpen ? "▾" : "▸"} {era.label}</span>
                     <span className="num text-ui-caption text-ink-4">{era.yearRange} · {era.worksCount} 篇</span>
@@ -884,7 +953,7 @@ function LabDetailSection({
       )}
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <div className="space-y-2">
+        <div className="min-w-0 space-y-2">
           <h3 className="text-ui-body-sm font-semibold text-ink">近期最新研究</h3>
           {lab.recentWorks.length === 0 ? (
             <p className="text-ui-caption text-ink-4">待同步后填充</p>
@@ -906,7 +975,7 @@ function LabDetailSection({
           )}
         </div>
 
-        <div className="space-y-2">
+        <div className="min-w-0 space-y-2">
           <h3 className="text-ui-body-sm font-semibold text-ink">奠基与高被引代表作</h3>
           {lab.foundationalWorks.length === 0 ? (
             <p className="text-ui-caption text-ink-4">待同步后填充</p>
@@ -934,8 +1003,8 @@ function LabDetailSection({
           <h3 className="mb-2 text-ui-body-sm font-semibold text-ink">本站已收录该 PI 论文（精确作者/ORCID/DOI 匹配）</h3>
           <ul className="space-y-2 text-ui-label">
             {lab.localArticles.map((art) => (
-              <li key={art.articleId} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line-soft bg-bg/50 px-3 py-2">
-                <div className="min-w-0 flex-1">
+              <li key={art.articleId} className="flex flex-col gap-2 rounded-lg border border-line-soft bg-bg/50 px-3 py-2 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0 flex-1 break-words">
                   <Link to={`/items/${art.articleId}`} className="font-medium text-ink hover:text-accent">
                     {art.title}
                   </Link>
@@ -987,7 +1056,7 @@ export async function loader({ request }: { request: Request }) {
   const qs = new URLSearchParams({ domain });
   if (lab) qs.set("lab", lab);
   const data = await apiGet<FocalLabsResponse>(`/api/site/evobio/labs?${qs.toString()}`, { signal: request.signal });
-  return cachedPage(120, { data, selectedSlug: lab || null });
+  return clientReusePage(180, { data, selectedSlug: lab || null });
 }
 
 export function meta() {
@@ -1354,6 +1423,101 @@ export default function FocalLabsPage() {
   );
 
   const hiddenLabs = data.hiddenLabs ?? [];
+  const recommendedPis = data.recommendedPis ?? [];
+  const [showRecs, setShowRecs] = useState(true);
+  const [recBusyName, setRecBusyName] = useState<string | null>(null);
+
+  const followRecommendedPi = async (rec: RecommendedPiCandidate) => {
+    setRecBusyName(rec.piName);
+    setMsg(null);
+    try {
+      let targetName = rec.piName;
+      let targetInst = rec.institution;
+      let targetCountry = rec.country;
+      let targetOrcid = rec.orcid;
+      let targetRor = rec.institutionRor;
+      let targetOaId: string | null = null;
+      let targetDomain: FocalLabDomain = rec.domain;
+
+      if (!targetInst) {
+        const resPi = await fetch(`/api/site/evobio/items/${encodeURIComponent(rec.sampleArticleId)}/resolve-pi`).catch(() => null);
+        if (resPi && resPi.ok) {
+          const json = (await resPi.json()) as ResolveArticlePiResponse;
+          if (json.primary) {
+            targetName = json.primary.piName || targetName;
+            targetInst = json.primary.institution || targetInst;
+            targetCountry = json.primary.country ?? targetCountry;
+            targetOrcid = json.primary.orcid ?? targetOrcid;
+            targetRor = json.primary.institutionRor ?? targetRor;
+            targetOaId = json.primary.openalexAuthorId ?? null;
+          }
+          if (json.inferredDomain) targetDomain = json.inferredDomain;
+        }
+      }
+
+      if (!targetInst) {
+        setShowAdd(true);
+        setSearchQ(targetName);
+        setPiName(targetName);
+        setDomain(targetDomain);
+        setMsg(`暂未自动解析到 ${targetName} 的单位，已为你填入添加面板，请检索或补充机构。`);
+        return;
+      }
+
+      const res = await fetch("/api/site/evobio/labs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          piName: targetName,
+          institution: targetInst,
+          country: targetCountry,
+          domain: targetDomain,
+          orcid: targetOrcid,
+          openalexAuthorId: targetOaId,
+          institutionRor: targetRor,
+          relevanceToMe: `从高频相关/必读论文《${rec.sampleTitle.slice(0, 60)}》自动推荐加入`,
+        }),
+      });
+      if (!res.ok) {
+        setMsg(`关注 ${targetName} 失败（HTTP ${res.status}）`);
+        return;
+      }
+      setMsg(`已将 ${targetName}（${targetInst}）加入大佬追踪并触发多源同步。`);
+      refreshLabsData();
+    } finally {
+      setRecBusyName(null);
+    }
+  };
+
+  const followAllRecommendedPis = async () => {
+    const withInst = recommendedPis.filter((r) => Boolean(r.institution));
+    if (withInst.length === 0) return;
+    setBusy(true);
+    let okCount = 0;
+    for (const rec of withInst) {
+      try {
+        const res = await fetch("/api/site/evobio/labs", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            piName: rec.piName,
+            institution: rec.institution,
+            country: rec.country,
+            domain: rec.domain,
+            orcid: rec.orcid,
+            institutionRor: rec.institutionRor,
+            relevanceToMe: `从高频相关/必读论文《${rec.sampleTitle.slice(0, 60)}》批量推荐加入`,
+          }),
+        });
+        if (res.ok) okCount++;
+      } catch {
+        // Continue batch.
+      }
+    }
+    setBusy(false);
+    setMsg(`已批量关注 ${okCount} / ${withInst.length} 位高频未关注 PI。`);
+    refreshLabsData();
+  };
 
   return (
     <div className="pb-12">
@@ -1480,8 +1644,8 @@ export default function FocalLabsPage() {
             setMsg("正在批量翻译该 PI 的近期与高被引代表作英文标题（prefilter 低价路由）...");
             void fetch(`/api/site/evobio/labs/${encodeURIComponent(slug)}/translate`, { method: "POST" })
               .then(async (res) => {
-                const json = (await res.json()) as { ok?: boolean; translated?: number; skipped?: string };
-                if (!res.ok || !json.ok) setMsg(`翻译失败（HTTP ${res.status}）`);
+                const json = await readJsonSafe<{ ok?: boolean; translated?: number; skipped?: string }>(res);
+                if (!res.ok || !json?.ok) setMsg(`翻译失败（HTTP ${res.status}）`);
                 else if (json.skipped === "model_calls_disabled") setMsg("MODEL_CALLS_ENABLED 未开启，已跳过标题翻译。");
                 else {
                   setMsg(`已完成 ${json.translated ?? 0} 条论文标题中文翻译。`);
@@ -1492,9 +1656,65 @@ export default function FocalLabsPage() {
               .finally(() => setBusy(false));
           }}
           onUpdate={updateLab}
+          onImported={refreshLabsData}
           onRemove={(slug) => void removeLab(slug)}
           onNotify={setMsg}
         />
+      )}
+
+      {recommendedPis.length > 0 && (
+        <section className="mb-4 rounded-xl border border-indigo-400/30 bg-indigo-500/[0.04] p-3 text-ui-caption">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button type="button" onClick={() => setShowRecs((v) => !v)} className="font-semibold text-indigo-700 dark:text-indigo-300">
+              {showRecs ? "▾" : "▸"} 发现 {recommendedPis.length} 位高频相关未关注通讯作者
+            </button>
+            <div className="flex items-center gap-2">
+              {recommendedPis.some((r) => Boolean(r.institution)) && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void followAllRecommendedPis()}
+                  className="rounded-md bg-indigo-600 px-2.5 py-1 font-medium text-white hover:opacity-90 disabled:opacity-50"
+                >
+                  全部一键加入（含单位）
+                </button>
+              )}
+            </div>
+          </div>
+          {showRecs && (
+            <div className="mt-2.5 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+              {recommendedPis.map((rec) => (
+                <div key={`${rec.piName}-${rec.sampleArticleId}`} className="flex flex-col justify-between gap-2 rounded-lg border border-line-soft bg-surface p-2.5">
+                  <div className="space-y-0.5">
+                    <div className="font-semibold text-ink">{rec.piName}</div>
+                    <div className="truncate text-[11px] text-ink-3">
+                      {rec.institution ? `${rec.institution}${rec.country ? ` (${rec.country})` : ""}` : "单位待自动识别"}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 pt-1 text-[10px]">
+                      {rec.mustReadCount > 0 && (
+                        <span className="rounded bg-rose-500/15 px-1.5 py-0 text-rose-700 dark:text-rose-300">必读 {rec.mustReadCount}</span>
+                      )}
+                      {rec.highRelCount > 0 && (
+                        <span className="rounded bg-accent/15 px-1.5 py-0 text-accent">高相关 {rec.highRelCount}</span>
+                      )}
+                      <span className="rounded bg-bg-sunk px-1.5 py-0 text-ink-3">
+                        {data.domains.find((d) => d.key === rec.domain)?.label ?? rec.domain}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={recBusyName === rec.piName || busy}
+                    onClick={() => void followRecommendedPi(rec)}
+                    className="w-full rounded-md border border-indigo-400/40 bg-indigo-500/10 py-1 font-medium text-indigo-700 hover:bg-indigo-500/20 disabled:opacity-50 dark:text-indigo-300"
+                  >
+                    {recBusyName === rec.piName ? "识别添加中..." : rec.institution ? "+ 一键加入追踪" : "识别单位并加入"}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
       )}
 
       <div className="mb-4 flex flex-wrap items-center gap-2 border-b border-line-soft pb-2.5 text-ui-caption">

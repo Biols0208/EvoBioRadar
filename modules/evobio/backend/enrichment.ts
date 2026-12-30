@@ -176,6 +176,8 @@ export async function enrichPendingPapers(limit = 10): Promise<{
     let anyHit = false;
 
     if (doi) {
+      let crFallbackInst: string | null = null;
+      let crFallbackOrcid: string | null = null;
       try {
         const crUrl = `https://api.crossref.org/works/${encodeURIComponent(doi)}${mailto ? `?mailto=${encodeURIComponent(mailto)}` : ""}`;
         const crJson = await fetchJsonSafe(crUrl, headers);
@@ -186,6 +188,8 @@ export async function enrichPendingPapers(limit = 10): Promise<{
           crossrefPublishedDoi = cr.publishedDoi;
           crossrefJournal = cr.journal;
           crossrefOnlineDate = cr.isPreprint ? null : cr.onlineDate;
+          crFallbackInst = cr.institutionName ?? null;
+          crFallbackOrcid = cr.correspondingOrcid ?? null;
         }
       } catch (err) {
         errs.push(`crossref: ${err instanceof Error ? err.message : String(err)}`);
@@ -210,6 +214,9 @@ export async function enrichPendingPapers(limit = 10): Promise<{
       } catch (err) {
         errs.push(`openalex: ${err instanceof Error ? err.message : String(err)}`);
       }
+
+      if (!institutionName && crFallbackInst) institutionName = crFallbackInst;
+      if (!correspondingOrcid && crFallbackOrcid) correspondingOrcid = crFallbackOrcid;
     }
 
     const epmcQuery = doi ? `DOI:"${doi}"` : row.pmid ? `EXT_ID:${row.pmid} AND SRC:MED` : null;
@@ -224,6 +231,8 @@ export async function enrichPendingPapers(limit = 10): Promise<{
           discoveredPmid = discoveredPmid ?? ep.pmid;
           if (citedByCount === null && ep.citedByCount !== null) citedByCount = ep.citedByCount;
           if (!crossrefJournal && ep.journal) crossrefJournal = ep.journal;
+          if (!institutionName && ep.institutionName) institutionName = ep.institutionName;
+          if (!correspondingOrcid && ep.correspondingOrcid) correspondingOrcid = ep.correspondingOrcid;
 
           if (ep.hasFullTextXml && ep.pmcid) {
             const xmlUrl = `https://www.ebi.ac.uk/europepmc/webservices/rest/${encodeURIComponent(ep.pmcid)}/fullTextXML`;

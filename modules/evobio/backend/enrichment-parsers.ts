@@ -43,6 +43,9 @@ export interface ParsedCrossrefWork {
   journal: string | null;
   onlineDate: string | null;
   isPreprint: boolean;
+  correspondingAuthorName?: string | null;
+  correspondingOrcid?: string | null;
+  institutionName?: string | null;
 }
 
 function firstRelationDoi(relation: Record<string, unknown>, key: string): string | null {
@@ -67,6 +70,9 @@ export function parseCrossrefWork(payload: unknown, sourceDoi?: string | null): 
     journal: null,
     onlineDate: null,
     isPreprint: false,
+    correspondingAuthorName: null,
+    correspondingOrcid: null,
+    institutionName: null,
   };
   if (!payload || typeof payload !== "object") return empty;
   const root = payload as { message?: Record<string, unknown> };
@@ -93,7 +99,48 @@ export function parseCrossrefWork(payload: unknown, sourceDoi?: string | null): 
     datePartsToIso(msg.issued) ??
     null;
 
-  return { preprintDoi, publishedDoi, journal, onlineDate, isPreprint };
+  let correspondingAuthorName: string | null = null;
+  let correspondingOrcid: string | null = null;
+  let institutionName: string | null = null;
+  const authors = Array.isArray(msg.author) ? msg.author : [];
+  if (authors.length > 0) {
+    const readAff = (a: Record<string, unknown>): string | null => {
+      const affs = Array.isArray(a.affiliation) ? a.affiliation : [];
+      for (const af of affs) {
+        if (af && typeof af === "object" && typeof (af as { name?: unknown }).name === "string") {
+          const name = String((af as { name: string }).name).replace(/\s+/g, " ").trim();
+          if (name) return name.slice(0, 160);
+        }
+      }
+      return null;
+    };
+    const lastAuthor = authors[authors.length - 1] && typeof authors[authors.length - 1] === "object"
+      ? (authors[authors.length - 1] as Record<string, unknown>)
+      : null;
+    const affDonor = (lastAuthor && readAff(lastAuthor))
+      ? lastAuthor
+      : authors.find((a) => a && typeof a === "object" && Boolean(readAff(a as Record<string, unknown>))) as Record<string, unknown> | undefined;
+    const nameAuthor = lastAuthor ?? affDonor;
+    if (nameAuthor) {
+      const given = typeof nameAuthor.given === "string" ? nameAuthor.given.trim() : "";
+      const family = typeof nameAuthor.family === "string" ? nameAuthor.family.trim() : "";
+      const full = [given, family].filter(Boolean).join(" ") || (typeof nameAuthor.name === "string" ? nameAuthor.name.trim() : "");
+      correspondingAuthorName = full || null;
+      correspondingOrcid = stripIdPrefix(nameAuthor.ORCID ?? nameAuthor.orcid, /^https?:\/\/(?:www\.)?orcid\.org\//i);
+    }
+    institutionName = affDonor ? readAff(affDonor) : null;
+  }
+
+  return {
+    preprintDoi,
+    publishedDoi,
+    journal,
+    onlineDate,
+    isPreprint,
+    correspondingAuthorName,
+    correspondingOrcid,
+    institutionName,
+  };
 }
 
 export interface ParsedOpenAlexWork {
@@ -210,6 +257,9 @@ export interface ParsedEuropePmcSearch {
   hasFullTextXml: boolean;
   journal: string | null;
   citedByCount: number | null;
+  correspondingAuthorName?: string | null;
+  correspondingOrcid?: string | null;
+  institutionName?: string | null;
 }
 
 /** Parse Europe PMC REST search JSON payload for the first matching paper record. */
@@ -221,6 +271,9 @@ export function parseEuropePmcSearch(payload: unknown): ParsedEuropePmcSearch {
     hasFullTextXml: false,
     journal: null,
     citedByCount: null,
+    correspondingAuthorName: null,
+    correspondingOrcid: null,
+    institutionName: null,
   };
   if (!payload || typeof payload !== "object") return empty;
   const resultList = (payload as { resultList?: { result?: unknown } }).resultList;
@@ -238,7 +291,61 @@ export function parseEuropePmcSearch(payload: unknown): ParsedEuropePmcSearch {
     ? Math.max(0, Math.floor(r.citedByCount))
     : null;
 
-  return { pmcid, pmid, isOpenAccess, hasFullTextXml, journal, citedByCount };
+  let correspondingAuthorName: string | null = null;
+  let correspondingOrcid: string | null = null;
+  let institutionName: string | null = null;
+  const authorList = (r.authorList as { author?: unknown } | undefined)?.author;
+  const authors = Array.isArray(authorList) ? authorList : [];
+  const readEpmcAff = (a: Record<string, unknown>): string | null => {
+    const details = (a.authorAffiliationDetailsList as { authorAffiliation?: unknown } | undefined)?.authorAffiliation;
+    if (Array.isArray(details) && details[0] && typeof details[0] === "object") {
+      const aff = (details[0] as { affiliation?: unknown }).affiliation;
+      if (typeof aff === "string" && aff.trim()) {
+        return aff.replace(/\s+/g, " ").trim().slice(0, 160);
+      }
+    }
+    if (typeof a.affiliation === "string" && a.affiliation.trim()) {
+      return a.affiliation.replace(/\s+/g, " ").trim().slice(0, 160);
+    }
+    return null;
+  };
+  if (authors.length > 0) {
+    const lastAuthor = authors[authors.length - 1] && typeof authors[authors.length - 1] === "object"
+      ? (authors[authors.length - 1] as Record<string, unknown>)
+      : null;
+    const affDonor = (lastAuthor && readEpmcAff(lastAuthor))
+      ? lastAuthor
+      : (authors.find((a) => a && typeof a === "object" && Boolean(readEpmcAff(a as Record<string, unknown>))) as Record<string, unknown> | undefined);
+    const nameAuthor = lastAuthor ?? affDonor;
+    if (nameAuthor) {
+      const fullName = typeof nameAuthor.fullName === "string" && nameAuthor.fullName.trim()
+        ? nameAuthor.fullName.trim()
+        : [typeof nameAuthor.firstName === "string" ? nameAuthor.firstName.trim() : "", typeof nameAuthor.lastName === "string" ? nameAuthor.lastName.trim() : ""]
+            .filter(Boolean)
+            .join(" ");
+      correspondingAuthorName = fullName || null;
+      const authorId = nameAuthor.authorId as { type?: unknown; value?: unknown } | undefined;
+      if (authorId && typeof authorId.value === "string" && String(authorId.type ?? "").toUpperCase() === "ORCID") {
+        correspondingOrcid = stripIdPrefix(authorId.value, /^https?:\/\/(?:www\.)?orcid\.org\//i);
+      }
+    }
+    institutionName = affDonor ? readEpmcAff(affDonor) : null;
+  }
+  if (!institutionName && typeof r.affiliation === "string" && r.affiliation.trim()) {
+    institutionName = r.affiliation.replace(/\s+/g, " ").trim().slice(0, 160);
+  }
+
+  return {
+    pmcid,
+    pmid,
+    isOpenAccess,
+    hasFullTextXml,
+    journal,
+    citedByCount,
+    correspondingAuthorName,
+    correspondingOrcid,
+    institutionName,
+  };
 }
 
 function decodeXmlEntities(text: string): string {

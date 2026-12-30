@@ -13,6 +13,12 @@
    - 原文未给出的字段返回空字符串 `""`，绝不脑补。
 3. 严格区分观测结果、统计关联、机制推断与因果证据（例如表达分化不等于因果驱动，GO/KEGG 富集不等于调控机制证实）。
 4. 保留物种学名、基因名、软件名、关键统计量与领域缩写（如 WGD、Ss4R、AORe、LORe、CRE、T2T、PGLS、ARG）。
+5. **去重与互斥**：以下 10 个字段按 5 组互补配对展示，禁止在不同字段间复述相同句子或重复数值；原文未提供的背景或局限直接留空 `""`，绝不换句话凑字数：
+   - `theoryBackground` 只补已有理论/方法缺口，不重复 `coreQuestion`；
+   - `studyDesign` 只写物种/样本/数据与对照或 Benchmark，不重复 `keyHypothesis`；
+   - `innovation` 只写相比已有工作的实质增量，不复述 `coreFindings` 数值结果；
+   - `limitations` 只写具体方法/样本/替代解释局限，不复述 `evidenceBoundary` 中“仅基于摘要”的声明；
+   - `openQuestions` 只写由此引出的下一步可检验新问题，不复述 `methodTransfer`。
 
 ## 输出 JSON 字段（严格只输出合法 JSON，不要 Markdown）
 

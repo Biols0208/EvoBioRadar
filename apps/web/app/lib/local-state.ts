@@ -248,8 +248,11 @@ export async function hydrateStarredFromLocalServer(): Promise<LocalBookmarkSync
   try {
     const res = await fetch("/api/site/evobio/bookmarks", { headers: { Accept: "application/json" } });
     if (!res.ok) return { ok: false, serverCount: 0, restoredFromServer: 0, pushedToServer: 0 };
-    const data = (await res.json()) as { items?: unknown[]; jsonFile?: string };
+    const data = (await res.json()) as { items?: unknown[]; archivedIds?: unknown[]; jsonFile?: string };
     const serverItems = Array.isArray(data.items) ? data.items.filter(isStoredStar).map(normalizeStarred) : [];
+    const archivedSet = new Set(
+      Array.isArray(data.archivedIds) ? data.archivedIds.filter((x): x is string => typeof x === "string") : [],
+    );
     const serverMap = new Map(serverItems.map((s) => [s.id, s]));
     const serverTitles = new Set(serverItems.map((s) => s.title.trim().toLowerCase()).filter(Boolean));
     const serverUrls = new Set(
@@ -264,7 +267,7 @@ export async function hydrateStarredFromLocalServer(): Promise<LocalBookmarkSync
 
     const missingLocally = serverItems.filter((s) => !localIds.has(s.id));
     const missingOnServer = localItems.filter((s) => {
-      if (serverMap.has(s.id)) return false;
+      if (serverMap.has(s.id) || archivedSet.has(s.id)) return false;
       // Drop local hot-item placeholders that have already been promoted into real articles on the server.
       if (serverItems.length > 0 && s.id.startsWith("hot-item:")) {
         const localUrl = /原文：(https?:\/\/\S+)/.exec(s.summary ?? "")?.[1]?.toLowerCase() ?? "";
@@ -275,10 +278,15 @@ export async function hydrateStarredFromLocalServer(): Promise<LocalBookmarkSync
       return true;
     });
 
-    // Always refresh existing items with server-authoritative fields (e.g. newly translated Chinese titles).
+    // Always refresh existing items with server-authoritative fields (e.g. newly translated Chinese titles)
+    // and drop items that have been archived server-side.
     let refreshedFromServer = false;
     const updatedLocals = localItems
       .filter((s) => {
+        if (archivedSet.has(s.id)) {
+          refreshedFromServer = true;
+          return false;
+        }
         if (serverMap.has(s.id) || serverItems.length === 0 || !s.id.startsWith("hot-item:")) return true;
         const localUrl = /原文：(https?:\/\/\S+)/.exec(s.summary ?? "")?.[1]?.toLowerCase() ?? "";
         const migrated = Boolean((localUrl && serverUrls.has(localUrl)) || serverTitles.has(s.title.trim().toLowerCase()));
@@ -329,6 +337,16 @@ export async function hydrateStarredFromLocalServer(): Promise<LocalBookmarkSync
   } catch {
     return { ok: false, serverCount: 0, restoredFromServer: 0, pushedToServer: 0 };
   }
+}
+
+export function removeLocalStarOnly(id: string): void {
+  if (starredUnreadable()) return;
+  cache.delete(KEYS.starred);
+  const list = getStarred();
+  const next = list.filter((s) => s.id !== id);
+  if (next.length === list.length) return;
+  writeRaw(KEYS.starred, JSON.stringify(next));
+  invalidate(KEYS.starred);
 }
 
 export function toggleStar(item: Omit<StarredItem, "savedAt">): boolean {

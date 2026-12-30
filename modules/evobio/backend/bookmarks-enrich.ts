@@ -47,6 +47,7 @@ async function ensureHotImportSource(): Promise<void> {
 }
 
 async function promoteHotBookmarks(maxPromote = 12): Promise<{ promoted: number; promotedIds: string[] }> {
+  const targetCap = Math.max(1, Math.min(maxPromote, 20));
   const hotRows = await sql<{
     article_id: string;
     title: string;
@@ -61,13 +62,15 @@ async function promoteHotBookmarks(maxPromote = 12): Promise<{ promoted: number;
     SELECT article_id, title, summary, source_name, published_at, saved_at, tags, note, reading_status
     FROM evobio_bookmarks
     WHERE article_id LIKE 'hot-item:%'
+      AND archived_at IS NULL
     ORDER BY saved_at DESC
-    LIMIT ${Math.max(1, Math.min(maxPromote, 20))}`;
+    LIMIT 150`;
 
   let promoted = 0;
   const promotedIds: string[] = [];
 
   for (const bm of hotRows) {
+    if (promoted >= targetCap) break;
     const rawHotId = bm.article_id.slice("hot-item:".length);
     const [hot] = await sql<{
       id: string;
@@ -106,6 +109,7 @@ async function promoteHotBookmarks(maxPromote = 12): Promise<{ promoted: number;
     }
 
     const doi = extractCleanDoi(targetUrl) ?? extractCleanDoi(rawSummary);
+    const origReadingStatus = normalizeBookmarkStatus(bm.reading_status);
 
     try {
       let realArticleId: string | null = null;
@@ -124,7 +128,15 @@ async function promoteHotBookmarks(maxPromote = 12): Promise<{ promoted: number;
             publishedDate: hot?.published_at ? hot.published_at.toISOString().slice(0, 10) : (bm.published_at?.slice(0, 10) ?? null),
           },
         });
-        if (res.ok && res.articleId) realArticleId = res.articleId;
+        if (res.ok && res.articleId) {
+          realArticleId = res.articleId;
+          if (origReadingStatus !== "to_read") {
+            await sql`
+              UPDATE evobio_bookmarks
+              SET reading_status = ${origReadingStatus}, updated_at = now()
+              WHERE article_id = ${realArticleId}`;
+          }
+        }
       }
 
       if (!realArticleId) {
@@ -156,50 +168,51 @@ async function promoteHotBookmarks(maxPromote = 12): Promise<{ promoted: number;
         });
         realArticleId = upsertRes.articleId;
         const displayTitle = titleZh || rawTitle;
-        await sql`
-          INSERT INTO editorial_overrides (article_id, fields, visibility, reason, version, updated_by, updated_at)
-          VALUES (
-            ${realArticleId},
-            ${sql.json({
-              title: displayTitle,
-              summary: (rawSummary || rawTitle).slice(0, 600),
-              relevance: "relevant",
-              tags: tags.slice(0, 8),
-            } as never)},
-            'public',
-            'evobio-hot-import',
-            1,
-            'evobio',
-            now()
-          )
-          ON CONFLICT (article_id) DO NOTHING`;
-        await publishArticle(realArticleId);
-
         const isPreprint = isPreprintMaterial({ url: targetUrl, doi: null, sourceTags: [], raw: { journal: hot?.feed_name } });
         const fp = titleFingerprint(rawTitle);
         const dateOnly = validPub ? validPub.toISOString().slice(0, 10) : null;
-        await sql`
-          INSERT INTO evobio_paper_metadata (
-            article_id, doi, journal, version_status, is_preprint,
-            title_fingerprint, preprint_date, online_date, indexed_date, first_seen_at, evidence_scope, updated_at
-          )
-          VALUES (
-            ${realArticleId}, ${null}, ${hot?.feed_name || bm.source_name},
-            ${isPreprint ? "preprint_only" : "published"}, ${isPreprint},
-            ${fp}, ${isPreprint ? dateOnly : null}, ${!isPreprint ? dateOnly : null},
-            ${new Date().toISOString().slice(0, 10)}, now(), ${rawSummary && rawSummary.length >= 60 ? "abstract" : "title_only"}, now()
-          )
-          ON CONFLICT (article_id) DO NOTHING`;
+        const goldDecision = labelToGoldDecision("must_read");
+        const baseProfile = loadPersonalProfile(REPO_ROOT);
+        const overrides = await loadActiveCalibrationOverrides().catch(() => null);
+        const activeProfile = overrides ? applyWeightOverrides(baseProfile, overrides) : baseProfile;
+        const rel = scorePersonalRelevance(
+          { title: rawTitle, text: rawSummary || rawTitle, category: null, tags, scientificScore: null, hasDataAccession: false },
+          activeProfile,
+        );
 
-        try {
-          const baseProfile = loadPersonalProfile(REPO_ROOT);
-          const overrides = await loadActiveCalibrationOverrides();
-          const activeProfile = applyWeightOverrides(baseProfile, overrides);
-          const rel = scorePersonalRelevance(
-            { title: rawTitle, text: rawSummary || rawTitle, category: null, tags, scientificScore: null, hasDataAccession: false },
-            activeProfile,
-          );
-          await sql`
+        await sql.begin(async (tx) => {
+          await tx`
+            INSERT INTO editorial_overrides (article_id, fields, visibility, reason, version, updated_by, updated_at)
+            VALUES (
+              ${realArticleId},
+              ${tx.json({
+                title: displayTitle,
+                summary: (rawSummary || rawTitle).slice(0, 600),
+                relevance: "relevant",
+                tags: tags.slice(0, 8),
+              } as never)},
+              'public',
+              'evobio-hot-import',
+              1,
+              'evobio',
+              now()
+            )
+            ON CONFLICT (article_id) DO NOTHING`;
+
+          await tx`
+            INSERT INTO evobio_paper_metadata (
+              article_id, doi, journal, version_status, is_preprint,
+              title_fingerprint, preprint_date, online_date, indexed_date, first_seen_at, evidence_scope, updated_at
+            )
+            VALUES (
+              ${realArticleId}, ${null}, ${hot?.feed_name || bm.source_name},
+              ${isPreprint ? "preprint_only" : "published"}, ${isPreprint},
+              ${fp}, ${isPreprint ? dateOnly : null}, ${!isPreprint ? dateOnly : null},
+              ${new Date().toISOString().slice(0, 10)}, now(), ${rawSummary && rawSummary.length >= 60 ? "abstract" : "title_only"}, now()
+            )
+            ON CONFLICT (article_id) DO NOTHING`;
+
+          await tx`
             INSERT INTO evobio_research_relevance (
               article_id, relevance_score, scientific_score, strategy, matched_topics,
               cross_domain_bridge, connection_note, profile_version, updated_at
@@ -209,24 +222,23 @@ async function promoteHotBookmarks(maxPromote = 12): Promise<{ promoted: number;
               ${rel.crossDomainBridge}, ${`热点收藏入库（${hot?.feed_name || bm.source_name}）`}, ${activeProfile.version}, now()
             )
             ON CONFLICT (article_id) DO NOTHING`;
-        } catch {
-          // Non-fatal
-        }
 
-        const goldDecision = labelToGoldDecision("must_read");
-        await sql`
-          INSERT INTO evobio_reading_feedback (
-            article_id, label, gold_decision, note, matched_topics, source_id, created_at, updated_at
-          )
-          VALUES (
-            ${realArticleId}, 'must_read', ${goldDecision}, ${combinedNote},
-            ${[] as string[]}, ${HOT_IMPORT_SOURCE_ID}, now(), now()
-          )
-          ON CONFLICT (article_id) DO UPDATE SET
-            label = 'must_read',
-            gold_decision = EXCLUDED.gold_decision,
-            note = COALESCE(EXCLUDED.note, evobio_reading_feedback.note),
-            updated_at = now()`;
+          await tx`
+            INSERT INTO evobio_reading_feedback (
+              article_id, label, gold_decision, note, matched_topics, source_id, created_at, updated_at
+            )
+            VALUES (
+              ${realArticleId}, 'must_read', ${goldDecision}, ${combinedNote},
+              ${[] as string[]}, ${HOT_IMPORT_SOURCE_ID}, now(), now()
+            )
+            ON CONFLICT (article_id) DO UPDATE SET
+              label = 'must_read',
+              gold_decision = EXCLUDED.gold_decision,
+              note = COALESCE(EXCLUDED.note, evobio_reading_feedback.note),
+              updated_at = now()`;
+        });
+
+        await publishArticle(realArticleId);
 
         await upsertBookmark({
           id: realArticleId,
@@ -239,17 +251,31 @@ async function promoteHotBookmarks(maxPromote = 12): Promise<{ promoted: number;
           aiSelected: false,
           tags,
           note: combinedNote,
-          readingStatus: normalizeBookmarkStatus(bm.reading_status),
+          readingStatus: origReadingStatus,
         });
       }
 
       if (realArticleId && realArticleId !== bm.article_id) {
+        // Migrate any attached workspace project links from hot-item:<id> to the promoted articleId.
+        await sql.begin(async (tx) => {
+          await tx`
+            DELETE FROM evobio_project_items pi
+            WHERE pi.item_key = ${bm.article_id}
+              AND EXISTS (
+                SELECT 1 FROM evobio_project_items existing
+                WHERE existing.project_id = pi.project_id AND existing.item_key = ${realArticleId}
+              )`;
+          await tx`
+            UPDATE evobio_project_items
+            SET item_key = ${realArticleId}, item_kind = 'paper', url = ${`/items/${realArticleId}`}
+            WHERE item_key = ${bm.article_id}`;
+        });
         await deleteBookmark(bm.article_id);
         promoted++;
         promotedIds.push(realArticleId);
       }
-    } catch {
-      // Leave hot-item placeholder intact so next pass can retry.
+    } catch (err) {
+      console.warn("[evobio.bookmarks] promoteHotBookmarks skipped:", bm.article_id, err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -332,9 +358,18 @@ export async function enrichPendingBookmarks(opts?: {
       JOIN articles a ON a.id = b.article_id
       LEFT JOIN publications p ON p.article_id = b.article_id
       LEFT JOIN editorial_overrides eo ON eo.article_id = b.article_id
-      WHERE (${scopedIds === null} OR b.article_id = ANY(${scopedIds ?? []}::text[]))
+      WHERE b.archived_at IS NULL
+        AND (${scopedIds === null} OR b.article_id = ANY(${scopedIds ?? []}::text[]))
         AND coalesce(p.title, b.title) !~ '[\u4e00-\u9fff]'
         AND a.title ~ '[A-Za-z]{3,}'
+        AND NOT EXISTS (
+          SELECT 1 FROM evobio_reading_feedback rf
+          WHERE rf.article_id = b.article_id AND rf.label IN ('neutral', 'noise')
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM evobio_archive_entries ae
+          WHERE ae.entity_type = 'paper' AND ae.entity_id = b.article_id AND ae.restored_at IS NULL
+        )
       ORDER BY b.saved_at DESC
       LIMIT ${maxTranslate}`;
 
@@ -413,6 +448,7 @@ export async function enrichPendingBookmarks(opts?: {
         FROM evobio_bookmarks b
         LEFT JOIN evobio_hot_items h ON h.id = substring(b.article_id from 10)
         WHERE b.article_id LIKE 'hot-item:%'
+          AND b.archived_at IS NULL
           AND b.title !~ '[\u4e00-\u9fff]'
           AND coalesce(h.title, b.title) ~ '[A-Za-z]{3,}'
         ORDER BY b.saved_at DESC
@@ -485,10 +521,19 @@ export async function enrichPendingBookmarks(opts?: {
       JOIN evobio_paper_metadata m ON m.article_id = b.article_id
       JOIN articles a ON a.id = b.article_id
       LEFT JOIN sources s ON s.id = a.source_id
-      WHERE (${scopedIds === null} OR b.article_id = ANY(${scopedIds ?? []}::text[]))
+      WHERE b.archived_at IS NULL
+        AND (${scopedIds === null} OR b.article_id = ANY(${scopedIds ?? []}::text[]))
         AND m.insights IS NULL
         AND coalesce(a.body_text, a.excerpt) IS NOT NULL
         AND coalesce(m.version_status, '') NOT IN ('software_release', 'community')
+        AND NOT EXISTS (
+          SELECT 1 FROM evobio_reading_feedback rf
+          WHERE rf.article_id = b.article_id AND rf.label IN ('neutral', 'noise')
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM evobio_archive_entries ae
+          WHERE ae.entity_type = 'paper' AND ae.entity_id = b.article_id AND ae.restored_at IS NULL
+        )
       ORDER BY b.saved_at DESC
       LIMIT ${Math.max(maxInsights * 3, 20)}`;
 
@@ -523,14 +568,16 @@ export async function enrichPendingBookmarks(opts?: {
       FROM evobio_bookmarks b
       JOIN articles a ON a.id = b.article_id
       LEFT JOIN publications p ON p.article_id = b.article_id
-      WHERE coalesce(p.title, b.title) !~ '[\u4e00-\u9fff]'
+      WHERE b.archived_at IS NULL
+        AND coalesce(p.title, b.title) !~ '[\u4e00-\u9fff]'
         AND a.title ~ '[A-Za-z]{3,}'`,
     sql<{ n: number }[]>`
       SELECT count(*)::int AS n
       FROM evobio_bookmarks b
       JOIN evobio_paper_metadata m ON m.article_id = b.article_id
       JOIN articles a ON a.id = b.article_id
-      WHERE m.insights IS NULL
+      WHERE b.archived_at IS NULL
+        AND m.insights IS NULL
         AND coalesce(a.body_text, a.excerpt) IS NOT NULL
         AND coalesce(m.version_status, '') NOT IN ('software_release', 'community')`,
   ]);

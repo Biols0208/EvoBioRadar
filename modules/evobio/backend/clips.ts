@@ -2,8 +2,9 @@
 // Handles WeChat OA articles (with #js_content -> Markdown snapshot), batch chat-log extraction,
 // AI chat links/transcripts, Markdown file uploads, and general web clips.
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { readFile, unlink } from "node:fs/promises";
 import path from "node:path";
+import { atomicWriteText, createSerializedTask } from "./atomic-file.ts";
 import { z } from "zod";
 import { config } from "@aihot/backend/config";
 import { sql } from "@aihot/backend/db";
@@ -47,6 +48,7 @@ interface ClipRow {
   tags: string[] | null;
   note: string | null;
   fetch_status: string;
+  archived_at?: Date | string | null;
   created_at: Date | string;
   updated_at: Date | string;
 }
@@ -67,6 +69,9 @@ function markdownFilePath(id: string): string {
 function rowToClip(row: ClipRow, projectNames?: string[]): ClipItem {
   const createdAt = row.created_at instanceof Date ? row.created_at.toISOString() : new Date(String(row.created_at)).toISOString();
   const updatedAt = row.updated_at instanceof Date ? row.updated_at.toISOString() : new Date(String(row.updated_at)).toISOString();
+  const archivedAt = row.archived_at
+    ? (row.archived_at instanceof Date ? row.archived_at.toISOString() : new Date(String(row.archived_at)).toISOString())
+    : null;
   const kind: ClipKind = row.kind === "wechat" || row.kind === "ai_chat" || row.kind === "markdown" || row.kind === "web"
     ? row.kind
     : "web";
@@ -101,14 +106,12 @@ function rowToClip(row: ClipRow, projectNames?: string[]): ClipItem {
     ...(projectNames ? { projectNames } : {}),
     createdAt,
     updatedAt,
+    ...(archivedAt !== null ? { archivedAt } : {}),
   };
 }
 
 async function atomicWriteFile(filePath: string, content: string): Promise<void> {
-  await mkdir(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(tmp, content, "utf8");
-  await rename(tmp, filePath);
+  await atomicWriteText(filePath, content);
 }
 
 async function writeClipMarkdownFile(clip: ClipItem): Promise<void> {
@@ -133,13 +136,23 @@ async function writeClipMarkdownFile(clip: ClipItem): Promise<void> {
   }
 }
 
-async function writeClipsSnapshotToDisk(): Promise<void> {
+const writeClipsSnapshotToDisk = createSerializedTask(async (): Promise<void> => {
   try {
-    const rows = await sql<ClipRow[]>`
-      SELECT id, kind, category, categories, title, url, source_name, author, published_at, summary, content_md, cover_url, tags, note, fetch_status, created_at, updated_at
-      FROM evobio_clips
-      ORDER BY updated_at DESC
-      LIMIT 2000`;
+    let rows: ClipRow[];
+    try {
+      rows = await sql<ClipRow[]>`
+        SELECT id, kind, category, categories, title, url, source_name, author, published_at, summary, content_md, cover_url, tags, note, fetch_status, archived_at, created_at, updated_at
+        FROM evobio_clips
+        ORDER BY updated_at DESC
+        LIMIT 2000`;
+    } catch (err) {
+      if (!isMissingClipArchivedColError(err)) throw err;
+      rows = await sql<ClipRow[]>`
+        SELECT id, kind, category, categories, title, url, source_name, author, published_at, summary, content_md, cover_url, tags, note, fetch_status, created_at, updated_at
+        FROM evobio_clips
+        ORDER BY updated_at DESC
+        LIMIT 2000`;
+    }
     const items = rows.map((r) => rowToClip(r));
     await atomicWriteFile(
       snapshotFilePath(),
@@ -148,7 +161,7 @@ async function writeClipsSnapshotToDisk(): Promise<void> {
   } catch (err) {
     console.warn("[evobio.clips] Snapshot write skipped:", err);
   }
-}
+});
 
 export async function hydrateClipsFromDiskIfEmpty(): Promise<{ hydrated: number }> {
   const [cnt] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM evobio_clips`;
@@ -178,25 +191,50 @@ export async function hydrateClipsFromDiskIfEmpty(): Promise<{ hydrated: number 
           tags: normalizeClipTags(it.tags),
           url,
         });
-    const res = await sql`
-      INSERT INTO evobio_clips (
-        id, kind, title, url, source_name, author, published_at, summary, content_md, cover_url, tags, category, categories, note, fetch_status
-      )
-      VALUES (
-        ${it.id}, ${kind}, ${it.title.slice(0, 220)}, ${url},
-        ${typeof it.sourceName === "string" ? it.sourceName.slice(0, 80) : ""},
-        ${typeof it.author === "string" ? it.author.slice(0, 80) : null},
-        ${typeof it.publishedAt === "string" ? it.publishedAt.slice(0, 32) : null},
-        ${typeof it.summary === "string" ? it.summary.slice(0, 400) : null},
-        ${typeof it.contentMd === "string" ? it.contentMd : null},
-        ${typeof it.coverUrl === "string" ? it.coverUrl : null},
-        ${normalizeClipTags(it.tags)},
-        ${cats[0]!},
-        ${cats},
-        ${typeof it.note === "string" ? it.note.slice(0, 1000) : null},
-        ${typeof it.fetchStatus === "string" ? it.fetchStatus : "ok"}
-      )
-      ON CONFLICT (id) DO NOTHING`;
+    let res: { count: number };
+    try {
+      res = await sql`
+        INSERT INTO evobio_clips (
+          id, kind, title, url, source_name, author, published_at, summary, content_md, cover_url, tags, category, categories, note, fetch_status, archived_at
+        )
+        VALUES (
+          ${it.id}, ${kind}, ${it.title.slice(0, 220)}, ${url},
+          ${typeof it.sourceName === "string" ? it.sourceName.slice(0, 80) : ""},
+          ${typeof it.author === "string" ? it.author.slice(0, 80) : null},
+          ${typeof it.publishedAt === "string" ? it.publishedAt.slice(0, 32) : null},
+          ${typeof it.summary === "string" ? it.summary.slice(0, 400) : null},
+          ${typeof it.contentMd === "string" ? it.contentMd : null},
+          ${typeof it.coverUrl === "string" ? it.coverUrl : null},
+          ${normalizeClipTags(it.tags)},
+          ${cats[0]!},
+          ${cats},
+          ${typeof it.note === "string" ? it.note.slice(0, 1000) : null},
+          ${typeof it.fetchStatus === "string" ? it.fetchStatus : "ok"},
+          ${typeof it.archivedAt === "string" ? it.archivedAt : null}::timestamptz
+        )
+        ON CONFLICT (id) DO NOTHING`;
+    } catch (err) {
+      if (!isMissingClipArchivedColError(err)) throw err;
+      res = await sql`
+        INSERT INTO evobio_clips (
+          id, kind, title, url, source_name, author, published_at, summary, content_md, cover_url, tags, category, categories, note, fetch_status
+        )
+        VALUES (
+          ${it.id}, ${kind}, ${it.title.slice(0, 220)}, ${url},
+          ${typeof it.sourceName === "string" ? it.sourceName.slice(0, 80) : ""},
+          ${typeof it.author === "string" ? it.author.slice(0, 80) : null},
+          ${typeof it.publishedAt === "string" ? it.publishedAt.slice(0, 32) : null},
+          ${typeof it.summary === "string" ? it.summary.slice(0, 400) : null},
+          ${typeof it.contentMd === "string" ? it.contentMd : null},
+          ${typeof it.coverUrl === "string" ? it.coverUrl : null},
+          ${normalizeClipTags(it.tags)},
+          ${cats[0]!},
+          ${cats},
+          ${typeof it.note === "string" ? it.note.slice(0, 1000) : null},
+          ${typeof it.fetchStatus === "string" ? it.fetchStatus : "ok"}
+        )
+        ON CONFLICT (id) DO NOTHING`;
+    }
     hydrated += res.count;
   }
   return { hydrated };
@@ -543,22 +581,40 @@ export async function createOrImportClip(input: {
         url: cleanUrl,
       });
   const category = categories[0]!;
-  const [inserted] = await sql<ClipRow[]>`
-    INSERT INTO evobio_clips (
-      id, kind, category, categories, title, url, source_name, author, published_at, summary, content_md, cover_url, tags, note, fetch_status, created_at, updated_at
-    )
-    VALUES (
-      ${id}, ${kind}, ${category}, ${categories}, ${title}, ${cleanUrl}, ${sourceName}, ${author}, ${publishedAt},
-      ${summary}, ${contentMd}, ${coverUrl}, ${tags}, ${note}, ${fetchStatus}, now(), now()
-    )
-    ON CONFLICT (id) DO UPDATE SET
-      title = EXCLUDED.title,
-      category = EXCLUDED.category,
-      categories = EXCLUDED.categories,
-      content_md = COALESCE(EXCLUDED.content_md, evobio_clips.content_md),
-      note = COALESCE(EXCLUDED.note, evobio_clips.note),
-      updated_at = now()
-    RETURNING id, kind, category, categories, title, url, source_name, author, published_at, summary, content_md, cover_url, tags, note, fetch_status, created_at, updated_at`;
+  const [inserted] = cleanUrl
+    ? await sql<ClipRow[]>`
+        INSERT INTO evobio_clips (
+          id, kind, category, categories, title, url, source_name, author, published_at, summary, content_md, cover_url, tags, note, fetch_status, created_at, updated_at
+        )
+        VALUES (
+          ${id}, ${kind}, ${category}, ${categories}, ${title}, ${cleanUrl}, ${sourceName}, ${author}, ${publishedAt},
+          ${summary}, ${contentMd}, ${coverUrl}, ${tags}, ${note}, ${fetchStatus}, now(), now()
+        )
+        ON CONFLICT (url) DO UPDATE SET
+          title = EXCLUDED.title,
+          category = EXCLUDED.category,
+          categories = EXCLUDED.categories,
+          content_md = COALESCE(EXCLUDED.content_md, evobio_clips.content_md),
+          note = COALESCE(EXCLUDED.note, evobio_clips.note),
+          fetch_status = CASE WHEN EXCLUDED.content_md IS NOT NULL THEN 'ok' ELSE evobio_clips.fetch_status END,
+          updated_at = now()
+        RETURNING id, kind, category, categories, title, url, source_name, author, published_at, summary, content_md, cover_url, tags, note, fetch_status, created_at, updated_at`
+    : await sql<ClipRow[]>`
+        INSERT INTO evobio_clips (
+          id, kind, category, categories, title, url, source_name, author, published_at, summary, content_md, cover_url, tags, note, fetch_status, created_at, updated_at
+        )
+        VALUES (
+          ${id}, ${kind}, ${category}, ${categories}, ${title}, ${cleanUrl}, ${sourceName}, ${author}, ${publishedAt},
+          ${summary}, ${contentMd}, ${coverUrl}, ${tags}, ${note}, ${fetchStatus}, now(), now()
+        )
+        ON CONFLICT (id) DO UPDATE SET
+          title = EXCLUDED.title,
+          category = EXCLUDED.category,
+          categories = EXCLUDED.categories,
+          content_md = COALESCE(EXCLUDED.content_md, evobio_clips.content_md),
+          note = COALESCE(EXCLUDED.note, evobio_clips.note),
+          updated_at = now()
+        RETURNING id, kind, category, categories, title, url, source_name, author, published_at, summary, content_md, cover_url, tags, note, fetch_status, created_at, updated_at`;
 
   const clip = rowToClip(inserted!);
   await writeClipMarkdownFile(clip);
@@ -707,22 +763,24 @@ export async function importWechatBatch(input: {
 
   let created = 0;
   let skipped = 0;
-  for (const link of links) {
-    const id = makeClipId("wechat", link.url);
-    const title = link.hintTitle || "微信公众号文章（待抓取标题与正文）";
-    const res = await sql`
+  if (links.length > 0) {
+    const ids = links.map((l) => makeClipId("wechat", l.url));
+    const titles = links.map((l) => (l.hintTitle || "微信公众号文章（待抓取标题与正文）").slice(0, 220));
+    const urls = links.map((l) => l.url);
+    const insertedRows = await sql<{ id: string }[]>`
       INSERT INTO evobio_clips (
         id, kind, title, url, source_name, tags, fetch_status, created_at, updated_at
       )
-      VALUES (
-        ${id}, 'wechat', ${title.slice(0, 220)}, ${link.url}, '微信公众号', ${finalTags}, 'pending', now(), now()
-      )
-      ON CONFLICT (url) DO NOTHING`;
-    if (res.count > 0) created++;
-    else skipped++;
+      SELECT u.id, 'wechat', u.title, u.url, '微信公众号', ${finalTags}::text[], 'pending', now(), now()
+      FROM unnest(${ids}::text[], ${titles}::text[], ${urls}::text[]) AS u(id, title, url)
+      ON CONFLICT (url) DO NOTHING
+      RETURNING id`;
+    created = insertedRows.length;
+    skipped = Math.max(0, links.length - created);
   }
 
-  const fetchLimit = Math.max(0, Math.min(Math.floor(input.fetchNowLimit ?? 6), 12));
+  // Cap synchronous HTTP fetches to 2 items (~<=25s) so batch imports never exceed Fastify's 65s requestTimeout.
+  const fetchLimit = Math.max(0, Math.min(Math.floor(input.fetchNowLimit ?? 2), 2));
   let fetchedNow = 0;
   let pendingRemaining = 0;
   if (created > 0 && fetchLimit > 0) {
@@ -896,9 +954,9 @@ export async function reclassifyAllClips(): Promise<{ checked: number; updated: 
     tags: string[] | null;
     url: string | null;
   }[]>`
-    SELECT id, category, categories, title, source_name, summary, content_md, tags, url
+    SELECT id, category, categories, title, source_name, summary, left(coalesce(content_md, ''), 1500) AS content_md, tags, url
     FROM evobio_clips`;
-  let updated = 0;
+  const updates: Array<{ id: string; category: ClipCategory; categories: ClipCategory[] }> = [];
   for (const r of rows) {
     const nextCats = classifyClipCategories({
       title: r.title,
@@ -911,16 +969,22 @@ export async function reclassifyAllClips(): Promise<{ checked: number; updated: 
     const prevKey = (r.categories && r.categories.length > 0 ? r.categories : [r.category ?? "general"]).join(",");
     const nextKey = nextCats.join(",");
     if (nextKey !== prevKey) {
-      await sql`
-        UPDATE evobio_clips
-        SET category = ${nextCats[0]!},
-            categories = ${nextCats}
-        WHERE id = ${r.id}`;
-      updated++;
+      updates.push({ id: r.id, category: nextCats[0]!, categories: nextCats });
     }
   }
-  if (updated > 0) void writeClipsSnapshotToDisk();
-  return { checked: rows.length, updated };
+  if (updates.length > 0) {
+    await sql.begin(async (tx) => {
+      for (const u of updates) {
+        await tx`
+          UPDATE evobio_clips
+          SET category = ${u.category},
+              categories = ${u.categories}
+          WHERE id = ${u.id}`;
+      }
+    });
+    void writeClipsSnapshotToDisk();
+  }
+  return { checked: rows.length, updated: updates.length };
 }
 
 const ClipClassifyBatchSchema = z.object({

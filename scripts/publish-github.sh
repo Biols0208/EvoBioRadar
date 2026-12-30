@@ -168,10 +168,11 @@ fi
 
 echo ""
 echo "==> [4/6] 同步最新脱敏代码到 ${PUBLISH_DIR}（保留 .git）..."
-# 安全检查：防止误操作清空根目录或 HOME
+# 安全检查：防止误操作清空根目录、HOME 或当前开发目录
 RESOLVED_PUBLISH="$(cd "$PUBLISH_DIR" && pwd)"
-if [[ -z "$RESOLVED_PUBLISH" || "$RESOLVED_PUBLISH" == "/" || "$RESOLVED_PUBLISH" == "$HOME" ]]; then
-  echo "错误：发布目录路径不安全（${RESOLVED_PUBLISH}），已中止。" >&2
+RESOLVED_ROOT="$(cd "$ROOT_DIR" && pwd)"
+if [[ -z "$RESOLVED_PUBLISH" || "$RESOLVED_PUBLISH" == "/" || "$RESOLVED_PUBLISH" == "$HOME" || "$RESOLVED_PUBLISH" == "$RESOLVED_ROOT" || "$RESOLVED_ROOT" == "$RESOLVED_PUBLISH/"* ]]; then
+  echo "错误：发布目录路径不安全（${RESOLVED_PUBLISH}），严禁指向根目录、HOME 或当前开发目录，已中止。" >&2
   exit 1
 fi
 find "$RESOLVED_PUBLISH" -mindepth 1 -maxdepth 1 ! -name '.git' -exec rm -rf {} +

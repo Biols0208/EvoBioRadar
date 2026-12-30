@@ -395,6 +395,12 @@ export function Timeline({ initial, filters }: { initial: TimelineResponse; filt
     setPreviewItem((cur) => (cur?.id === item.id ? null : cur));
   }, []);
 
+  useEffect(() => {
+    if (!lastArchived) return;
+    const timer = setTimeout(() => setLastArchived(null), 6500);
+    return () => clearTimeout(timer);
+  }, [lastArchived]);
+
   const undoArchive = useCallback(() => {
     if (!lastArchived) return;
     const { item } = lastArchived;
@@ -481,24 +487,27 @@ export function Timeline({ initial, filters }: { initial: TimelineResponse; filt
   return (
     <div className={`relative transition-opacity ${switching ? "opacity-55 delay-150" : ""}`}>
       {lastArchived && (
-        <div role="status" className="mb-3 flex flex-wrap items-center gap-2 rounded-tile border border-line bg-surface px-3.5 py-2 text-ui-caption text-ink-2">
+        <div
+          role="status"
+          className="fixed inset-x-3 bottom-[calc(62px+env(safe-area-inset-bottom))] z-40 mx-auto flex max-w-lg items-center gap-2.5 rounded-full border border-line-strong bg-ink px-4 py-2.5 text-ui-caption text-bg shadow-xl lg:bottom-6"
+        >
           <span className="min-w-0 flex-1 truncate">
-            已将《{lastArchived.item.title}》归档（{lastArchived.label === "noise" ? "噪声" : "一般"}），不再在精选与全部中显示。
+            已归档（{lastArchived.label === "noise" ? "噪声" : "一般"}）：{lastArchived.item.title}
           </span>
           <button
             type="button"
             onClick={undoArchive}
-            className="shrink-0 font-medium text-accent hover:underline"
+            className="shrink-0 rounded-full bg-accent px-3 py-1 font-semibold text-white hover:opacity-90"
           >
-            撤销放回
+            撤销
           </button>
-          <Link to="/archive" className="shrink-0 text-ink-3 hover:text-ink">
-            去归档箱 →
+          <Link to="/archive" className="hidden shrink-0 opacity-80 hover:opacity-100 sm:inline">
+            归档中心 →
           </Link>
           <button
             type="button"
             onClick={() => setLastArchived(null)}
-            className="shrink-0 text-ink-4 hover:text-ink"
+            className="shrink-0 px-1 opacity-75 hover:opacity-100"
             aria-label="关闭提示"
           >
             ×

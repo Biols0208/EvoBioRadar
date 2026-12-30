@@ -14,16 +14,6 @@ export const CLIP_CATEGORY_KEYS: readonly ClipCategory[] = [
   "general",
 ];
 
-export const CLIP_CATEGORY_META: Record<ClipCategory, { label: string; shortLabel: string }> = {
-  paper_reading: { label: "文献解读", shortLabel: "文献解读" },
-  evobio_genomics: { label: "进化与基因组", shortLabel: "进化基因组" },
-  bioinfo_methods: { label: "生信与生统方法", shortLabel: "生信方法" },
-  ai_coding: { label: "AI 与编程工具", shortLabel: "AI/编程" },
-  grant_writing: { label: "科研写作与基金", shortLabel: "写作/基金" },
-  cross_science: { label: "跨学科与科普", shortLabel: "跨学科" },
-  general: { label: "通用与生活杂记", shortLabel: "通用杂记" },
-};
-
 export function normalizeClipCategory(raw?: string | null): ClipCategory | null {
   if (!raw) return null;
   const s = raw.trim();
@@ -124,18 +114,6 @@ export function classifyClipCategories(input: {
   const topScore = scored[0]!.score;
   const picked = scored.filter((s, idx) => idx === 0 || s.score >= Math.max(3, Math.floor(topScore * 0.25))).slice(0, 3);
   return picked.map((s) => s.cat);
-}
-
-/** Compatibility single-label helper returning the primary category. */
-export function classifyClipCategory(input: {
-  title?: string | null;
-  sourceName?: string | null;
-  summary?: string | null;
-  contentMd?: string | null;
-  tags?: readonly string[] | null;
-  url?: string | null;
-}): ClipCategory {
-  return classifyClipCategories(input)[0]!;
 }
 
 const WECHAT_DROP_PARAMS = new Set([

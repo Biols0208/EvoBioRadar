@@ -5,7 +5,7 @@ import path from "node:path";
 import type { FeedItemSummary } from "@aihot/contracts/site";
 import { REPO_ROOT } from "@aihot/backend/config";
 import { sql } from "@aihot/backend/db";
-import { isCacheNotifyConnected, matchesCacheScope, registerLocalCacheInvalidator } from "@aihot/backend/lib/cache-notify";
+import { matchesCacheScope, registerLocalCacheInvalidator } from "@aihot/backend/lib/cache-notify";
 import { ITEM_COLUMNS, ITEM_FROM, toFeedItemSummary, type ItemRow } from "@aihot/backend/publication/items";
 import { listedCondition, notArchivedByReader } from "@aihot/backend/publication/scope";
 import { findTopic, TOPICS, type Topic } from "@aihot/backend/publication/topics";
@@ -296,9 +296,4 @@ export async function loadTopicPoolItems(
     pageCount,
     items,
   };
-}
-
-// Keep unused import check happy when listen mode is referenced elsewhere.
-export function topicsEnrichmentCacheHealthy(): boolean {
-  return isCacheNotifyConnected();
 }

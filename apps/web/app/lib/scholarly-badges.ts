@@ -64,7 +64,7 @@ async function flushBatch() {
 }
 
 function requestBadge(id: string) {
-  if (!canSyncLocalServer() || badgeCache.has(id) || pendingIds.has(id)) return;
+  if (!id || !id.trim() || !canSyncLocalServer() || badgeCache.has(id) || pendingIds.has(id)) return;
   pendingIds.add(id);
   if (flushTimer === null) {
     flushTimer = setTimeout(() => {

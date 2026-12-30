@@ -608,6 +608,8 @@ export interface FocalLabItem {
   domain: FocalLabDomain;
   orcid: string | null;
   openalexAuthorId: string | null;
+  extraOpenalexIds?: string[];
+  googleScholarId?: string | null;
   institutionRor: string | null;
   focusAreas: string[];
   relevanceToMe: string | null;
@@ -639,12 +641,45 @@ export interface FocalLabDetail extends FocalLabItem {
   }>;
 }
 
+export interface RecommendedPiCandidate {
+  piName: string;
+  institution: string | null;
+  country: string | null;
+  orcid: string | null;
+  institutionRor: string | null;
+  domain: FocalLabDomain;
+  mustReadCount: number;
+  highRelCount: number;
+  sampleArticleId: string;
+  sampleTitle: string;
+}
+
+export interface ResolvedPiCandidate {
+  piName: string;
+  institution: string | null;
+  country: string | null;
+  orcid: string | null;
+  openalexAuthorId: string | null;
+  institutionRor: string | null;
+  worksCount?: number;
+  citedByCount?: number;
+  source: "enrichment" | "openalex_work" | "crossref" | "europepmc" | "openalex_search" | "article_author";
+}
+
+export interface ResolveArticlePiResponse {
+  articleId: string;
+  inferredDomain: FocalLabDomain;
+  primary: ResolvedPiCandidate | null;
+  candidates: ResolvedPiCandidate[];
+}
+
 export interface FocalLabsResponse {
   domain: FocalLabDomain | "all";
   domains: Array<{ key: FocalLabDomain; label: string; count: number }>;
   selectedLab: FocalLabDetail | null;
   items: FocalLabItem[];
   hiddenLabs?: Array<{ slug: string; piName: string; institution: string }>;
+  recommendedPis?: RecommendedPiCandidate[];
   recent30dWorks?: number;
   recent90dWorks?: number;
 }
@@ -872,31 +907,6 @@ export interface TrackedJournalCatalogResponse {
   customCount: number;
   groups: Array<{ key: TrackedJournalGroup; label: string; count: number }>;
   items: TrackedJournalEntry[];
-}
-
-export interface ArchivedFeedbackItem {
-  articleId: string;
-  title: string;
-  summary: string | null;
-  url: string | null;
-  journal: string | null;
-  sourceName: string;
-  publishedAt: string | null;
-  label: "neutral" | "noise";
-  note: string | null;
-  scientificScore: number | null;
-  relevanceScore: number | null;
-  updatedAt: string;
-}
-
-export interface ArchivedFeedbackResponse {
-  filterLabel: "all" | "neutral" | "noise";
-  counts: { total: number; neutral: number; noise: number };
-  items: ArchivedFeedbackItem[];
-  total?: number;
-  limit?: number;
-  offset?: number;
-  hasMore?: boolean;
 }
 
 export type ArchiveBucket = "filtered" | "completed" | "shelved";
@@ -1289,4 +1299,51 @@ export interface ClipsListResponse {
   limit?: number;
   offset?: number;
   hasMore?: boolean;
+}
+
+export type CalendarReminderCategory = "paper" | "grant" | "meeting" | "experiment" | "reminder";
+export type CalendarReminderPriority = "high" | "normal";
+
+export interface CalendarEventItem {
+  id: string;
+  source: "project" | "custom";
+  title: string;
+  dueDate: string;
+  rawDateLabel: string;
+  daysLeft: number;
+  category: CalendarReminderCategory;
+  priority: CalendarReminderPriority;
+  done: boolean;
+  projectId: string | null;
+  projectKind?: ResearchProjectKind | null;
+  projectStatus?: ResearchProjectStatus | null;
+  subtitle?: string | null;
+  note?: string | null;
+  href?: string | null;
+}
+
+export interface CalendarOverviewResponse {
+  today: string;
+  month: string;
+  events: CalendarEventItem[];
+  urgentCount: number;
+  upcomingCount: number;
+}
+
+export interface WechatDigestPreviewResponse {
+  ok: boolean;
+  date: string;
+  channel: string | null;
+  title: string;
+  markdown: string;
+  byteLength: number;
+  wouldSkipQuietDay: boolean;
+  counts: {
+    deadlines: number;
+    piAndUpgrades: number;
+    mustRead: number;
+    hotAlerts: number;
+    updates: number;
+    risingTrends: number;
+  };
 }

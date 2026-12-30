@@ -1,4 +1,5 @@
-// Seeds and syncs curated focal labs / PIs from OpenAlex into evobio_focal_labs.
+// Seeds and syncs curated focal labs / PIs from OpenAlex + ORCID Works (+ Europe PMC fallback)
+// while preserving already-bound author IDs, manual Scholar BibTeX entries, and Chinese titles.
 // Uses guardedFetch exclusively (never bare fetch) and respects shutdownSignal.
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -13,11 +14,17 @@ import type { LabEraItem, LabWorkItem } from "../shared/types.ts";
 import {
   buildLabTrajectory,
   computeLabMetricsFromWorks,
+  describeFetchError,
   loadFocalLabsConfig,
+  mergeMultiSourceLabWorks,
   mergePreservedTitleZh,
+  normalizeOpenAlexAuthorId,
+  normalizeOrcid,
   parseEuropePmcLabWork,
+  parseExtraOpenAlexIds,
   parseOpenAlexAuthorCandidate,
   parseOpenAlexLabWork,
+  parseOrcidWorksPayload,
 } from "./labs-math.ts";
 
 function sleepMs(ms: number): Promise<void> {
@@ -30,12 +37,113 @@ function appendOpenAlexParams(qs: URLSearchParams, mailto?: string): void {
   if (apiKey) qs.set("api_key", apiKey);
 }
 
+function stripPrefix(raw: unknown, re: RegExp): string | null {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  return raw.trim().replace(re, "").replace(/\/+$/, "") || null;
+}
+
+function extractYearlyWorks(countsByYear: unknown): Record<string, number> {
+  const yearlyWorks: Record<string, number> = {};
+  if (!Array.isArray(countsByYear)) return yearlyWorks;
+  for (const c of countsByYear) {
+    if (!c || typeof c !== "object") continue;
+    const y = Number((c as { year?: unknown }).year);
+    const wc = Number((c as { works_count?: unknown }).works_count ?? 0);
+    if (Number.isInteger(y) && y >= 2000 && y <= 2100 && Number.isFinite(wc)) {
+      yearlyWorks[String(y)] = Math.max(0, Math.floor(wc));
+    }
+  }
+  return yearlyWorks;
+}
+
+function extractBibtexPreservedWorks(
+  recent: readonly LabWorkItem[] | null | undefined,
+  foundational: readonly LabWorkItem[] | null | undefined,
+  eras: readonly LabEraItem[] | null | undefined,
+): LabWorkItem[] {
+  const out: LabWorkItem[] = [];
+  const seen = new Set<string>();
+  const record = (w: LabWorkItem | null | undefined) => {
+    if (!w || !w.id || !w.id.startsWith("bib:") || seen.has(w.id)) return;
+    seen.add(w.id);
+    out.push(w);
+  };
+  for (const w of recent ?? []) record(w);
+  for (const w of foundational ?? []) record(w);
+  for (const e of eras ?? []) record(e.highlightWork);
+  return out;
+}
+
+async function fetchOpenAlexWorksForAuthorId(
+  authorId: string,
+  headers: Record<string, string>,
+  mailto?: string,
+): Promise<LabWorkItem[]> {
+  const recentQs = new URLSearchParams({
+    filter: `author.id:${authorId}`,
+    sort: "publication_date:desc",
+    per_page: "50",
+  });
+  const citedQs = new URLSearchParams({
+    filter: `author.id:${authorId}`,
+    sort: "cited_by_count:desc",
+    per_page: "15",
+  });
+  appendOpenAlexParams(recentQs, mailto);
+  appendOpenAlexParams(citedQs, mailto);
+
+  const [recentRes, citedRes] = await Promise.all([
+    guardedFetch(`https://api.openalex.org/works?${recentQs.toString()}`, { headers, route: "direct-first", timeoutMs: 20_000, maxBytes: 4 * 1024 * 1024, truncate: true }),
+    guardedFetch(`https://api.openalex.org/works?${citedQs.toString()}`, { headers, route: "direct-first", timeoutMs: 20_000, maxBytes: 4 * 1024 * 1024, truncate: true }),
+  ]);
+
+  const rawWorks: unknown[] = [];
+  if (recentRes.status >= 200 && recentRes.status < 300) {
+    const parsed = JSON.parse(recentRes.text()) as { results?: unknown[] };
+    rawWorks.push(...(parsed.results ?? []));
+  }
+  if (citedRes.status >= 200 && citedRes.status < 300) {
+    const parsed = JSON.parse(citedRes.text()) as { results?: unknown[] };
+    rawWorks.push(...(parsed.results ?? []));
+  }
+  return rawWorks.map(parseOpenAlexLabWork).filter((w): w is NonNullable<typeof w> => Boolean(w));
+}
+
+async function fetchOrcidWorks(
+  orcid: string,
+  headers: Record<string, string>,
+): Promise<LabWorkItem[]> {
+  const cleanOrcid = normalizeOrcid(orcid);
+  if (!cleanOrcid) return [];
+  try {
+    const res = await guardedFetch(`https://pub.orcid.org/v3.0/${cleanOrcid}/works`, {
+      headers: { accept: "application/json", "user-agent": headers["user-agent"] ?? "EvoBioRadar/6.0" },
+      route: "direct-first",
+      timeoutMs: 15_000,
+      maxBytes: 3 * 1024 * 1024,
+      truncate: true,
+    });
+    if (res.status < 200 || res.status >= 300) return [];
+    return parseOrcidWorksPayload(JSON.parse(res.text()));
+  } catch {
+    return [];
+  }
+}
+
 async function fetchLabWorksFromEuropePmc(
   queryName: string,
   headers: Record<string, string>,
-): Promise<{ works: ReturnType<typeof parseEuropePmcLabWork>[]; hitCount: number }> {
+  orcid?: string | null,
+  institutionHint?: string | null,
+): Promise<{ works: LabWorkItem[]; hitCount: number }> {
   const cleanName = queryName.replace(/\([^)]*\)/g, "").trim();
-  const q = encodeURIComponent(`AUTH:"${cleanName}"`);
+  const cleanOrcid = normalizeOrcid(orcid);
+  const queryExpr = cleanOrcid
+    ? `AUTHORID:"${cleanOrcid}"`
+    : institutionHint && institutionHint.trim().length >= 3 && !/unknown/i.test(institutionHint)
+      ? `AUTH:"${cleanName}" AND AFF:"${institutionHint.trim().split(/[,/]/)[0]!.trim().slice(0, 48)}"`
+      : `AUTH:"${cleanName}"`;
+  const q = encodeURIComponent(queryExpr);
   const [recentRes, citedRes] = await Promise.all([
     guardedFetch(`https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${q}&resultType=core&pageSize=35&sort=P_PDATE_D%20desc&format=json`, {
       headers,
@@ -60,10 +168,22 @@ async function fetchLabWorksFromEuropePmc(
     ? (JSON.parse(citedRes.text()) as { resultList?: { result?: unknown[] } })
     : null;
   const raw = [...(recentJson.resultList?.result ?? []), ...(citedJson?.resultList?.result ?? [])];
-  return {
-    works: raw.map(parseEuropePmcLabWork).filter((w): w is NonNullable<typeof w> => Boolean(w)),
-    hitCount: Number(recentJson.hitCount ?? 0) || 0,
-  };
+  let parsed = raw.map(parseEuropePmcLabWork).filter((w): w is NonNullable<typeof w> => Boolean(w));
+
+  // If strict affiliation filter returned 0 hits, fall back once to bare author name.
+  if (parsed.length === 0 && !cleanOrcid && queryExpr.includes(" AND AFF:")) {
+    const qLoose = encodeURIComponent(`AUTH:"${cleanName}"`);
+    const looseRes = await guardedFetch(
+      `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${qLoose}&resultType=core&pageSize=35&sort=P_PDATE_D%20desc&format=json`,
+      { headers, route: "direct-first", timeoutMs: 20_000, maxBytes: 3 * 1024 * 1024, truncate: true },
+    );
+    if (looseRes.status >= 200 && looseRes.status < 300) {
+      const lj = JSON.parse(looseRes.text()) as { hitCount?: number; resultList?: { result?: unknown[] } };
+      parsed = (lj.resultList?.result ?? []).map(parseEuropePmcLabWork).filter((w): w is NonNullable<typeof w> => Boolean(w));
+      return { works: parsed, hitCount: Number(lj.hitCount ?? 0) || 0 };
+    }
+  }
+  return { works: parsed, hitCount: Number(recentJson.hitCount ?? 0) || 0 };
 }
 
 function scholarlyHeaders(): Record<string, string> {
@@ -71,9 +191,231 @@ function scholarlyHeaders(): Record<string, string> {
   return {
     accept: "application/json",
     "user-agent": mailto
-      ? `EvoBioRadar/5.0 (mailto:${mailto})`
-      : "EvoBioRadar/5.0 (https://github.com/KKKKhazix/AIHOT)",
+      ? `EvoBioRadar/6.0 (mailto:${mailto})`
+      : "EvoBioRadar/6.0 (https://github.com/KKKKhazix/AIHOT)",
   };
+}
+
+export interface SyncLabRecordInput {
+  slug: string;
+  piName: string;
+  institution: string;
+  orcid: string | null;
+  openalexAuthorId: string | null;
+  extraOpenalexIds?: string[] | null;
+  searchQuery?: string;
+  institutionHint?: string;
+  prevRecent: LabWorkItem[] | null;
+  prevFoundational: LabWorkItem[] | null;
+  prevEvolution: LabEraItem[] | null;
+}
+
+export interface SyncLabRecordResult {
+  ok: boolean;
+  via: "openalex" | "orcid" | "epmc" | "none";
+  worksCount: number;
+  citedByCount: number;
+  error: string | null;
+}
+
+/**
+ * Precise multi-source sync for a single focal lab record:
+ * 1) Uses bound openalex_author_id directly (never overwrites with blind name search).
+ * 2) Merges extra_openalex_ids (split author profiles).
+ * 3) Merges ORCID Public API v3.0 /works when an ORCID is present.
+ * 4) Preserves manually imported Scholar BibTeX entries (`bib:*`) and existing `titleZh`.
+ * 5) Falls back to Europe PMC (preferring AUTHORID:orcid / AFF:hint) only when OpenAlex+ORCID yield 0 works.
+ */
+export async function syncLabRecord(lab: SyncLabRecordInput): Promise<SyncLabRecordResult> {
+  const mailto = process.env.SCHOLARLY_MAILTO?.trim();
+  const headers = scholarlyHeaders();
+
+  let primaryAuthorId = normalizeOpenAlexAuthorId(lab.openalexAuthorId);
+  let orcid = normalizeOrcid(lab.orcid);
+  let institutionRor: string | null = null;
+  let worksCount = 0;
+  let citedByCount = 0;
+  let hIndex: number | null = null;
+  let yearlyWorks: Record<string, number> = {};
+  const sourceErrors: string[] = [];
+
+  const hint = (lab.institutionHint ?? lab.institution ?? "").trim();
+  const query = (lab.searchQuery ?? lab.piName).trim();
+
+  // Step 1: Resolve primary OpenAlex author profile (bound ID > ORCID > name+institution).
+  try {
+    if (primaryAuthorId) {
+      const aQs = new URLSearchParams();
+      appendOpenAlexParams(aQs, mailto);
+      const aRes = await guardedFetch(
+        `https://api.openalex.org/authors/${encodeURIComponent(primaryAuthorId)}${aQs.toString() ? `?${aQs.toString()}` : ""}`,
+        { headers, route: "direct-first", timeoutMs: 15_000, maxBytes: 2 * 1024 * 1024 },
+      );
+      if (aRes.status >= 200 && aRes.status < 300) {
+        const r = JSON.parse(aRes.text()) as Record<string, unknown>;
+        worksCount = typeof r.works_count === "number" ? Math.max(0, Math.floor(r.works_count)) : 0;
+        citedByCount = typeof r.cited_by_count === "number" ? Math.max(0, Math.floor(r.cited_by_count)) : 0;
+        hIndex = typeof (r.summary_stats as { h_index?: unknown } | undefined)?.h_index === "number"
+          ? Math.max(0, Math.floor((r.summary_stats as { h_index: number }).h_index))
+          : null;
+        orcid = orcid ?? normalizeOrcid(stripPrefix(r.orcid, /^https?:\/\/orcid\.org\//i));
+        const affs = Array.isArray(r.last_known_institutions) ? r.last_known_institutions : [];
+        institutionRor = stripPrefix((affs[0] as { ror?: unknown } | undefined)?.ror, /^https?:\/\/ror\.org\//i);
+        yearlyWorks = extractYearlyWorks(r.counts_by_year);
+      } else {
+        sourceErrors.push(`OpenAlex author HTTP ${aRes.status}`);
+      }
+    } else if (orcid) {
+      const byOrcidQs = new URLSearchParams({ filter: `orcid:https://orcid.org/${orcid}`, per_page: "4" });
+      appendOpenAlexParams(byOrcidQs, mailto);
+      const oRes = await guardedFetch(`https://api.openalex.org/authors?${byOrcidQs.toString()}`, {
+        headers,
+        route: "direct-first",
+        timeoutMs: 15_000,
+        maxBytes: 2 * 1024 * 1024,
+      });
+      if (oRes.status >= 200 && oRes.status < 300) {
+        const matched = parseOpenAlexAuthorCandidate(JSON.parse(oRes.text()), hint);
+        if (matched) {
+          primaryAuthorId = matched.openalexAuthorId;
+          worksCount = matched.worksCount;
+          citedByCount = matched.citedByCount;
+          hIndex = matched.hIndex;
+          orcid = orcid ?? normalizeOrcid(matched.orcid);
+          institutionRor = matched.institutionRor;
+          yearlyWorks = matched.yearlyWorks;
+        }
+      }
+    }
+
+    if (!primaryAuthorId) {
+      const authorQs = new URLSearchParams({ search: query, per_page: "8" });
+      appendOpenAlexParams(authorQs, mailto);
+      const authorRes = await guardedFetch(`https://api.openalex.org/authors?${authorQs.toString()}`, {
+        headers,
+        route: "direct-first",
+        timeoutMs: 15_000,
+        maxBytes: 2 * 1024 * 1024,
+      });
+      if (authorRes.status < 200 || authorRes.status >= 300) {
+        sourceErrors.push(`OpenAlex search HTTP ${authorRes.status}`);
+      } else {
+        const matched = parseOpenAlexAuthorCandidate(JSON.parse(authorRes.text()), hint);
+        if (matched) {
+          primaryAuthorId = matched.openalexAuthorId;
+          worksCount = matched.worksCount;
+          citedByCount = matched.citedByCount;
+          hIndex = matched.hIndex;
+          orcid = orcid ?? normalizeOrcid(matched.orcid);
+          institutionRor = matched.institutionRor;
+          yearlyWorks = matched.yearlyWorks;
+        }
+      }
+    }
+  } catch (err) {
+    sourceErrors.push(`OpenAlex profile: ${describeFetchError(err)}`);
+  }
+
+  // Step 2: Gather works from primary + extra OpenAlex IDs.
+  const openAlexIds = [
+    ...(primaryAuthorId ? [primaryAuthorId] : []),
+    ...parseExtraOpenAlexIds(lab.extraOpenalexIds ?? [], primaryAuthorId),
+  ].slice(0, 5);
+
+  const openAlexWorksLists: LabWorkItem[][] = [];
+  for (const id of openAlexIds) {
+    try {
+      const works = await fetchOpenAlexWorksForAuthorId(id, headers, mailto);
+      if (works.length > 0) openAlexWorksLists.push(works);
+    } catch (err) {
+      sourceErrors.push(`OpenAlex works(${id}): ${describeFetchError(err)}`);
+    }
+  }
+
+  // Step 3: Merge ORCID official works list when ORCID is available.
+  const orcidWorks = orcid ? await fetchOrcidWorks(orcid, headers) : [];
+
+  // Step 4: Preserve any manually imported Scholar BibTeX works (`bib:*`).
+  const bibWorks = extractBibtexPreservedWorks(lab.prevRecent, lab.prevFoundational, lab.prevEvolution);
+
+  let via: SyncLabRecordResult["via"] = openAlexWorksLists.some((l) => l.length > 0)
+    ? "openalex"
+    : orcidWorks.length > 0
+      ? "orcid"
+      : "none";
+
+  // Step 5: Europe PMC fallback when OpenAlex + ORCID yielded no works.
+  let epmcWorks: LabWorkItem[] = [];
+  let epmcHitCount = 0;
+  if (via === "none") {
+    try {
+      const ep = await fetchLabWorksFromEuropePmc(query || lab.piName, headers, orcid, hint);
+      epmcWorks = ep.works;
+      epmcHitCount = ep.hitCount;
+      if (epmcWorks.length > 0) via = "epmc";
+    } catch (err) {
+      sourceErrors.push(`Europe PMC: ${describeFetchError(err)}`);
+    }
+  }
+
+  // Guard BEFORE merging preserved bib:* works: if all upstream providers failed,
+  // never overwrite existing OpenAlex trajectory/works with only local BibTeX stubs.
+  if (via === "none") {
+    await sql`UPDATE evobio_focal_labs SET sync_status = 'error', updated_at = now() WHERE slug = ${lab.slug}`;
+    return {
+      ok: false,
+      via: "none",
+      worksCount: 0,
+      citedByCount: 0,
+      error: `${lab.piName}: ${sourceErrors.join(" / ") || "no works found"}`.slice(0, 180),
+    };
+  }
+
+  const combined = mergeMultiSourceLabWorks([...openAlexWorksLists, orcidWorks, epmcWorks, bibWorks]);
+  if (combined.length === 0) {
+    await sql`UPDATE evobio_focal_labs SET sync_status = 'error', updated_at = now() WHERE slug = ${lab.slug}`;
+    return {
+      ok: false,
+      via: "none",
+      worksCount: 0,
+      citedByCount: 0,
+      error: `${lab.piName}: ${sourceErrors.join(" / ") || "no works found"}`.slice(0, 180),
+    };
+  }
+
+  if (via === "epmc" || via === "orcid" || worksCount === 0 || Object.keys(yearlyWorks).length === 0) {
+    const derived = computeLabMetricsFromWorks(combined, epmcHitCount);
+    if (worksCount === 0) worksCount = derived.worksCount;
+    if (citedByCount === 0) citedByCount = derived.citedByCount;
+    hIndex = hIndex ?? derived.hIndex;
+    if (Object.keys(yearlyWorks).length === 0) yearlyWorks = derived.yearlyWorks;
+  }
+
+  const merged = mergePreservedTitleZh(buildLabTrajectory(combined), {
+    recentWorks: lab.prevRecent,
+    foundationalWorks: lab.prevFoundational,
+    topicEvolution: lab.prevEvolution,
+  });
+
+  await sql`
+    UPDATE evobio_focal_labs SET
+      orcid = COALESCE(${orcid}, orcid),
+      openalex_author_id = COALESCE(${primaryAuthorId}, openalex_author_id),
+      institution_ror = COALESCE(${institutionRor}, institution_ror),
+      works_count = CASE WHEN ${worksCount} > 0 THEN GREATEST(${worksCount}, ${combined.length}) ELSE GREATEST(works_count, ${combined.length}) END,
+      cited_by_count = CASE WHEN ${citedByCount} > 0 THEN ${citedByCount} ELSE cited_by_count END,
+      h_index = COALESCE(${hIndex}, h_index),
+      yearly_works = CASE WHEN ${Object.keys(yearlyWorks).length} > 0 THEN ${sql.json(yearlyWorks as never)} ELSE yearly_works END,
+      topic_evolution = ${sql.json(merged.topicEvolution as never)},
+      foundational_works = ${sql.json(merged.foundationalWorks as never)},
+      recent_works = ${sql.json(merged.recentWorks as never)},
+      sync_status = 'synced',
+      synced_at = now(),
+      updated_at = now()
+    WHERE slug = ${lab.slug}`;
+
+  void translateLabWorksTitles(lab.slug, 1).catch(() => {});
+  return { ok: true, via, worksCount, citedByCount, error: null };
 }
 
 /** Seed or refresh focal lab definitions from config/focal_labs.json. */
@@ -106,7 +448,7 @@ export async function seedFocalLabs(): Promise<number> {
   return count;
 }
 
-/** Sync OpenAlex author profiles (with free key-less Europe PMC fallback) and chronological trajectories for focal labs. */
+/** Sync focal labs using bound OpenAlex/ORCID IDs first, merging multi-source works without clobbering manual bindings. */
 export async function syncFocalLabs(limit = 12): Promise<{
   synced: number;
   errors: number;
@@ -121,13 +463,15 @@ export async function syncFocalLabs(limit = 12): Promise<{
     slug: string;
     pi_name: string;
     institution: string;
+    orcid: string | null;
     openalex_author_id: string | null;
+    extra_openalex_ids: string[] | null;
     synced_at: Date | null;
     recent_works: LabWorkItem[] | null;
     foundational_works: LabWorkItem[] | null;
     topic_evolution: LabEraItem[] | null;
   }[]>`
-    SELECT slug, pi_name, institution, openalex_author_id, synced_at, recent_works, foundational_works, topic_evolution
+    SELECT slug, pi_name, institution, orcid, openalex_author_id, extra_openalex_ids, synced_at, recent_works, foundational_works, topic_evolution
     FROM evobio_focal_labs
     WHERE sync_status <> 'hidden'`;
   const cfgMap = new Map(cfg.labs.map((l) => [l.slug, l]));
@@ -135,11 +479,15 @@ export async function syncFocalLabs(limit = 12): Promise<{
   const targets = [...existing]
     .sort((a, b) => (a.synced_at?.getTime() ?? 0) - (b.synced_at?.getTime() ?? 0))
     .slice(0, Math.max(1, Math.min(limit, 20)))
-    .map((r) => {
+    .map((r): SyncLabRecordInput => {
       const hint = cfgMap.get(r.slug);
       return {
         slug: r.slug,
         piName: r.pi_name,
+        institution: r.institution,
+        orcid: r.orcid,
+        openalexAuthorId: r.openalex_author_id,
+        extraOpenalexIds: r.extra_openalex_ids ?? [],
         searchQuery: hint?.searchQuery ?? r.pi_name,
         institutionHint: hint?.institutionHint ?? r.institution,
         prevRecent: r.recent_works,
@@ -148,8 +496,6 @@ export async function syncFocalLabs(limit = 12): Promise<{
       };
     });
 
-  const mailto = process.env.SCHOLARLY_MAILTO?.trim();
-  const headers = scholarlyHeaders();
   let synced = 0;
   let errors = 0;
   let viaOpenAlex = 0;
@@ -158,119 +504,14 @@ export async function syncFocalLabs(limit = 12): Promise<{
 
   for (const lab of targets) {
     shutdownSignal.signal.throwIfAborted();
-    let oaErr: string | null = null;
-    try {
-      const authorQs = new URLSearchParams({ search: lab.searchQuery, per_page: "8" });
-      appendOpenAlexParams(authorQs, mailto);
-      const authorRes = await guardedFetch(`https://api.openalex.org/authors?${authorQs.toString()}`, {
-        headers,
-        route: "direct-first",
-        timeoutMs: 15_000,
-        maxBytes: 2 * 1024 * 1024,
-      });
-      if (authorRes.status < 200 || authorRes.status >= 300) {
-        throw new Error(`OpenAlex HTTP ${authorRes.status}`);
-      }
-      const author = parseOpenAlexAuthorCandidate(JSON.parse(authorRes.text()), lab.institutionHint);
-      if (!author) {
-        throw new Error("OpenAlex author not matched");
-      }
-
-      const recentQs = new URLSearchParams({
-        filter: `author.id:${author.openalexAuthorId}`,
-        sort: "publication_date:desc",
-        per_page: "50",
-      });
-      const citedQs = new URLSearchParams({
-        filter: `author.id:${author.openalexAuthorId}`,
-        sort: "cited_by_count:desc",
-        per_page: "15",
-      });
-      appendOpenAlexParams(recentQs, mailto);
-      appendOpenAlexParams(citedQs, mailto);
-
-      const [recentRes, citedRes] = await Promise.all([
-        guardedFetch(`https://api.openalex.org/works?${recentQs.toString()}`, { headers, route: "direct-first", timeoutMs: 20_000, maxBytes: 4 * 1024 * 1024, truncate: true }),
-        guardedFetch(`https://api.openalex.org/works?${citedQs.toString()}`, { headers, route: "direct-first", timeoutMs: 20_000, maxBytes: 4 * 1024 * 1024, truncate: true }),
-      ]);
-
-      const rawWorks: unknown[] = [];
-      if (recentRes.status >= 200 && recentRes.status < 300) {
-        const parsed = JSON.parse(recentRes.text()) as { results?: unknown[] };
-        rawWorks.push(...(parsed.results ?? []));
-      }
-      if (citedRes.status >= 200 && citedRes.status < 300) {
-        const parsed = JSON.parse(citedRes.text()) as { results?: unknown[] };
-        rawWorks.push(...(parsed.results ?? []));
-      }
-
-      const works = rawWorks.map(parseOpenAlexLabWork).filter((w): w is NonNullable<typeof w> => Boolean(w));
-      const merged = mergePreservedTitleZh(buildLabTrajectory(works), {
-        recentWorks: lab.prevRecent,
-        foundationalWorks: lab.prevFoundational,
-        topicEvolution: lab.prevEvolution,
-      });
-
-      await sql`
-        UPDATE evobio_focal_labs SET
-          orcid = COALESCE(${author.orcid}, orcid),
-          openalex_author_id = ${author.openalexAuthorId},
-          institution_ror = COALESCE(${author.institutionRor}, institution_ror),
-          works_count = ${author.worksCount},
-          cited_by_count = ${author.citedByCount},
-          h_index = ${author.hIndex},
-          yearly_works = ${sql.json(author.yearlyWorks as never)},
-          topic_evolution = ${sql.json(merged.topicEvolution as never)},
-          foundational_works = ${sql.json(merged.foundationalWorks as never)},
-          recent_works = ${sql.json(merged.recentWorks as never)},
-          sync_status = 'synced',
-          synced_at = now(),
-          updated_at = now()
-        WHERE slug = ${lab.slug}`;
+    const res = await syncLabRecord(lab);
+    if (res.ok) {
       synced++;
-      viaOpenAlex++;
-      void translateLabWorksTitles(lab.slug, 1).catch(() => {});
-      await sleepMs(150);
-      continue;
-    } catch (err) {
-      oaErr = err instanceof Error ? err.message : String(err);
-    }
-
-    // Automatic key-less Europe PMC fallback when OpenAlex returns 401/403/429 or proxy fails.
-    try {
-      const { works, hitCount } = await fetchLabWorksFromEuropePmc(lab.searchQuery || lab.piName, headers);
-      if (works.length === 0) throw new Error("Europe PMC returned 0 works");
-      const validWorks = works.filter((w): w is NonNullable<typeof w> => Boolean(w));
-      const merged = mergePreservedTitleZh(buildLabTrajectory(validWorks), {
-        recentWorks: lab.prevRecent,
-        foundationalWorks: lab.prevFoundational,
-        topicEvolution: lab.prevEvolution,
-      });
-      const metrics = computeLabMetricsFromWorks(validWorks, hitCount);
-
-      await sql`
-        UPDATE evobio_focal_labs SET
-          works_count = ${metrics.worksCount},
-          cited_by_count = ${metrics.citedByCount},
-          h_index = COALESCE(${metrics.hIndex}, h_index),
-          yearly_works = ${sql.json(metrics.yearlyWorks as never)},
-          topic_evolution = ${sql.json(merged.topicEvolution as never)},
-          foundational_works = ${sql.json(merged.foundationalWorks as never)},
-          recent_works = ${sql.json(merged.recentWorks as never)},
-          sync_status = 'synced',
-          synced_at = now(),
-          updated_at = now()
-        WHERE slug = ${lab.slug}`;
-      synced++;
-      viaEpmc++;
-      void translateLabWorksTitles(lab.slug, 1).catch(() => {});
-    } catch (epErr) {
+      if (res.via === "openalex" || res.via === "orcid") viaOpenAlex++;
+      else if (res.via === "epmc") viaEpmc++;
+    } else {
       errors++;
-      if (!sampleError) {
-        const msg = epErr instanceof Error ? epErr.message : String(epErr);
-        sampleError = `${lab.piName}: ${oaErr ?? ""} / ${msg}`.slice(0, 180);
-      }
-      await sql`UPDATE evobio_focal_labs SET sync_status = 'error', updated_at = now() WHERE slug = ${lab.slug}`;
+      if (!sampleError && res.error) sampleError = res.error;
     }
     await sleepMs(150);
   }

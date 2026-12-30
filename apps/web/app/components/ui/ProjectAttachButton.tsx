@@ -122,14 +122,16 @@ export function ProjectAttachButton({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setOpen(false);
     };
-    const onDown = (e: MouseEvent) => {
+    const onDown = (e: MouseEvent | TouchEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
     };
     window.addEventListener("keydown", onKey);
     window.addEventListener("mousedown", onDown);
+    window.addEventListener("touchstart", onDown, { passive: true });
     return () => {
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("touchstart", onDown);
     };
   }, [open, choices.length, memberships.length]);
 
@@ -230,17 +232,34 @@ export function ProjectAttachButton({
       </button>
 
       {open && (
-        <div
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-          }}
-          className="absolute right-0 top-full z-50 mt-1.5 w-[290px] max-w-[calc(100vw-2rem)] space-y-2.5 rounded-xl border border-line bg-surface p-3 text-left text-ui-caption shadow-xl"
-        >
-          <div className="flex items-center justify-between">
-            <span className="font-semibold text-ink">归入项目 / 基金</span>
-            <button type="button" onClick={() => setOpen(false)} className="text-ink-4 hover:text-ink">×</button>
-          </div>
+        <>
+          <div
+            aria-hidden="true"
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setOpen(false);
+            }}
+            className="fixed inset-0 z-[55] bg-black/35 sm:hidden"
+          />
+          <div
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            className="fixed inset-x-3 bottom-[max(16px,env(safe-area-inset-bottom))] z-[60] max-h-[78dvh] space-y-2.5 overflow-y-auto rounded-2xl border border-line bg-surface p-3.5 text-left text-ui-caption shadow-2xl sm:absolute sm:inset-x-auto sm:bottom-auto sm:right-0 sm:top-full sm:z-50 sm:mt-1.5 sm:max-h-none sm:w-[290px] sm:max-w-[calc(100vw-2rem)] sm:rounded-xl sm:p-3 sm:shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-ink">归入项目 / 基金</span>
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                className="inline-flex size-7 items-center justify-center rounded-full text-ui-body text-ink-4 hover:bg-bg-sunk hover:text-ink"
+                aria-label="关闭"
+              >
+                ×
+              </button>
+            </div>
 
           {memberships.length > 0 && (
             <div className="space-y-1.5 rounded-lg border border-emerald-500/25 bg-emerald-500/[0.06] p-2">
@@ -314,13 +333,14 @@ export function ProjectAttachButton({
                 type="button"
                 disabled={busy || !selectedId}
                 onClick={() => void submit()}
-                className="w-full rounded-lg bg-accent px-3 py-1.5 font-medium text-white hover:opacity-90 disabled:opacity-50"
+                className="w-full rounded-lg bg-accent px-3 py-2 font-medium text-white hover:opacity-90 disabled:opacity-50 sm:py-1.5"
               >
                 {busy ? "保存中..." : (joinedProjectIds.has(selectedId) ? "更新角色/要点" : "确认归入")}
               </button>
             </>
           )}
-        </div>
+          </div>
+        </>
       )}
     </span>
   );

@@ -110,7 +110,7 @@ registerArchiveAdapter({
       LEFT JOIN evobio_paper_metadata m ON m.article_id = fb.article_id
       WHERE fb.label IN ('neutral', 'noise')
       ORDER BY fb.updated_at DESC
-      LIMIT 400`;
+      LIMIT 1000`;
     return rows.map((r) => ({
       uid: makeArchiveUid("paper", r.article_id),
       entityType: "paper",
@@ -714,6 +714,7 @@ export async function queryUnifiedArchive(opts: {
 
   // Also include any dynamically stored future entity types in evobio_archive_entries
   const registeredKeys = new Set(registered.map((a) => a.type));
+  const registeredArr = [...registeredKeys];
   const extraRows = await sql<{
     uid: string;
     entity_type: string;
@@ -733,10 +734,10 @@ export async function queryUnifiedArchive(opts: {
     SELECT uid, entity_type, entity_id, bucket, reason, title, subtitle, url, source_name, summary, note, tags, payload, archived_at
     FROM evobio_archive_entries
     WHERE restored_at IS NULL
+      AND NOT (entity_type = ANY(${registeredArr}::text[]))
     ORDER BY archived_at DESC
     LIMIT 300`.catch(() => []);
   const extraEntries: ArchiveUnifiedEntry[] = extraRows
-    .filter((r) => !registeredKeys.has(r.entity_type))
     .map((r) => ({
       uid: r.uid,
       entityType: r.entity_type,

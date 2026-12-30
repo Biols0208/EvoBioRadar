@@ -97,6 +97,27 @@ function brokenHandshake(error: unknown): boolean {
   return false;
 }
 
+const DIRECT_FIRST_FALLBACK_CODES = new Set([
+  "UND_ERR_CONNECT_TIMEOUT",
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "ECONNREFUSED",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "EAI_AGAIN",
+  "UND_ERR_SOCKET",
+]);
+
+function isDirectFirstFallbackError(error: unknown): boolean {
+  let cause: unknown = error;
+  for (let depth = 0; depth < 4 && cause; depth++) {
+    const code = (cause as { code?: string }).code;
+    if (code && (DIRECT_FIRST_FALLBACK_CODES.has(code) || code.startsWith("ERR_SSL_"))) return true;
+    cause = (cause as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
 export interface GuardedFetchOptions {
   method?: string;
   headers?: Record<string, string>;
@@ -329,10 +350,9 @@ export async function guardedFetch(input: string, opts: GuardedFetchOptions = {}
         signal,
       });
       const res = await send(primary).catch(async (error: unknown) => {
-        const cause = (error as { cause?: { code?: string } })?.cause;
         // Fetch itself can try a new connection after a response (421). The dispatcher records
         // that the first request started, even if the caller only sees the later connection error.
-        if (canSwitch && !requestStarted && !signal.aborted && cause?.code === "UND_ERR_CONNECT_TIMEOUT") {
+        if (canSwitch && !requestStarted && !signal.aborted && isDirectFirstFallbackError(error)) {
           route = "egress";
           url = await check(url.href);
           return send(dispatcherFor(true, false));

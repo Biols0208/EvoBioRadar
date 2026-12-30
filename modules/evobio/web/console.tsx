@@ -1,13 +1,15 @@
 // Unified EvoBioRadar V8.0 Console: Token Governance & Budgets, Sources Control, WeChat Push, and Grant/Gap Synthesis.
 import { useMemo, useState } from "react";
 import { useLoaderData, useSearchParams } from "react-router";
-import { apiGet, cachedPage } from "@aihot/web/lib/api.server";
+import { apiGet, clientReusePage } from "@aihot/web/lib/api.server";
 import { copyText } from "@aihot/web/lib/clipboard";
 import { Link } from "@aihot/web/lib/link";
 import { L } from "@aihot/web/lib/i18n";
 import { PhoneBar } from "@aihot/web/components/shell/PhoneBar";
 import type { Screen } from "@aihot/web/components/shell/screens";
-import type { ConsoleOverviewResponse, SynthesisResponse } from "../shared/types";
+import type { ConsoleOverviewResponse, SynthesisResponse, WechatDigestPreviewResponse } from "../shared/types";
+import { MarkdownPreview } from "./MarkdownPreview";
+import { downloadTextFile, fmtTokens, readJsonSafe } from "./client-utils";
 
 export const handle: Screen = { tab: "me", name: L("运维控制台", "Console") };
 export { pageHeaders as headers } from "@aihot/web/lib/api.server";
@@ -17,18 +19,11 @@ export async function loader({ request }: { request: Request }) {
   const daysRaw = Number.parseInt(url.searchParams.get("days") ?? "7", 10);
   const days = daysRaw === 1 || daysRaw === 30 ? daysRaw : 7;
   const data = await apiGet<ConsoleOverviewResponse>(`/api/site/evobio/console?days=${days}`, { signal: request.signal });
-  return cachedPage(10, data);
+  return clientReusePage(30, data);
 }
 
 export function meta() {
   return [{ title: "运维控制台 · EvoBioRadar" }];
-}
-
-function fmtTokens(n: number): string {
-  if (!Number.isFinite(n) || n <= 0) return "0";
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
-  return String(Math.round(n));
 }
 
 const TAB_KEYS = ["tokens", "sources", "wechat", "synthesis"] as const;
@@ -68,6 +63,8 @@ export default function ConsolePage() {
   const [wechatState, setWechatState] = useState(initial.wechat);
   const [wechatBusy, setWechatBusy] = useState(false);
   const [wechatResult, setWechatResult] = useState<string | null>(null);
+  const [wechatPreview, setWechatPreview] = useState<WechatDigestPreviewResponse | null>(null);
+  const [wechatPreviewBusy, setWechatPreviewBusy] = useState(false);
 
   const [synSourceType, setSynSourceType] = useState<"bookmark_tag" | "trend_topic">("bookmark_tag");
   const [synSourceValue, setSynSourceValue] = useState<string>(initial.availableBookmarkTags[0]?.tag ?? "__all__");
@@ -178,7 +175,11 @@ export default function ConsolePage() {
     setSourceMsg(`正在抓取「${name}」...`);
     try {
       const res = await fetch(`/api/site/evobio/console/sources/${encodeURIComponent(id)}/fetch`, { method: "POST" });
-      const data = (await res.json()) as { ok: boolean; status: string; found: number; created: number; error?: string };
+      const data = await readJsonSafe<{ ok: boolean; status: string; found: number; created: number; error?: string }>(res);
+      if (!res.ok || !data) {
+        setSourceMsg(`「${name}」失败（HTTP ${res.status}）`);
+        return;
+      }
       setSourceMsg(data.ok ? `「${name}」完成：发现 ${data.found} 条，新入库 ${data.created} 条。` : `「${name}」失败：${data.error ?? data.status}`);
       if (data.ok) {
         setSources((prev) => prev.map((s) => (s.id === id ? { ...s, health: "ok", failCount: 0, lastError: null, lastOkAt: new Date().toISOString() } : s)));
@@ -262,6 +263,25 @@ export default function ConsolePage() {
     }
   };
 
+  const loadWechatPreview = async (includeWeekly = false) => {
+    setWechatPreviewBusy(true);
+    try {
+      const qs = includeWeekly ? "?weekly=1" : "";
+      const res = await fetch(`/api/site/evobio/notify/wechat/preview${qs}`, {
+        headers: { Accept: "application/json" },
+      });
+      if (res.ok) {
+        setWechatPreview((await res.json()) as WechatDigestPreviewResponse);
+      } else {
+        setWechatResult(`预览生成失败（HTTP ${res.status}）`);
+      }
+    } catch {
+      setWechatResult("网络异常，无法加载早报预览。");
+    } finally {
+      setWechatPreviewBusy(false);
+    }
+  };
+
   const testWechat = async () => {
     setWechatBusy(true);
     setWechatResult(null);
@@ -291,7 +311,11 @@ export default function ConsolePage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ mode: synMode, sourceType: synSourceType, sourceValue: synSourceValue, limit: 15 }),
       });
-      const json = (await res.json()) as SynthesisResponse;
+      const json = await readJsonSafe<SynthesisResponse>(res);
+      if (!res.ok || !json) {
+        setSynMsg(`合成失败（HTTP ${res.status}）`);
+        return;
+      }
       setSynResult(json);
       if (json.error) setSynMsg(json.error);
       else setSynMsg(`合成完成：纳入 ${json.paperCount} 篇，消耗约 ${json.tokensUsed} tokens。`);
@@ -304,12 +328,7 @@ export default function ConsolePage() {
 
   const downloadSynthesis = () => {
     if (!synResult) return;
-    const blob = new Blob([synResult.markdown], { type: "text/markdown;charset=utf-8" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `evobioradar-synthesis-${new Date().toISOString().slice(0, 10)}.md`;
-    a.click();
-    URL.revokeObjectURL(a.href);
+    downloadTextFile(`evobioradar-synthesis-${new Date().toISOString().slice(0, 10)}.md`, synResult.markdown);
   };
 
   const maxDailyTokens = Math.max(1, ...initial.tokenUsage.dailySeries.map((d) => d.tokens));
@@ -734,22 +753,75 @@ export default function ConsolePage() {
         <div className="card space-y-4 p-5 text-ui-caption-lg">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-ui-body-sm font-semibold text-ink">微信每日早报推送（每天北京时间 08:10）</h2>
+              <h2 className="text-ui-body-sm font-semibold text-ink">微信每日科研早报 2.0（每天北京时间 08:10 · 14 天去重）</h2>
               <p className="mt-1 text-ink-3">
                 当前状态：{wechatState.configured ? `已配置（通道：${wechatState.channel}）` : "未配置"} · 最近发送：{wechatState.lastPushedDate ?? "暂无"}
               </p>
+              <p className="mt-0.5 text-ui-caption text-ink-4">
+                编排顺序：⏰ 14 天内截止/提醒 → 🎯 大佬 PI 新作与预印本转正 → 🔥 近 36h 高分必读双语论文 → 📡 近 24h 热点快讯 → 🧬 近 7d 真实软件发版与新数据集 → 📈 周一趋势与额度周报（自动排除已归档/噪声与已推历史）。
+              </p>
             </div>
-            <button
-              type="button"
-              disabled={wechatBusy || !wechatState.configured}
-              onClick={() => void testWechat()}
-              className="rounded-lg bg-accent px-4 py-2 text-ui-caption font-medium text-white hover:opacity-90 disabled:opacity-50"
-            >
-              {wechatBusy ? "发送中..." : "立即发送测试早报"}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={wechatPreviewBusy}
+                onClick={() => void loadWechatPreview(false)}
+                className="rounded-lg border border-line bg-surface px-3.5 py-2 text-ui-caption font-medium text-ink-2 hover:border-accent hover:text-accent disabled:opacity-50"
+              >
+                {wechatPreviewBusy ? "生成中..." : "预览今日早报（不发送）"}
+              </button>
+              <button
+                type="button"
+                disabled={wechatPreviewBusy}
+                onClick={() => void loadWechatPreview(true)}
+                className="rounded-lg border border-line bg-surface px-3 py-2 text-ui-caption text-ink-3 hover:border-accent hover:text-accent disabled:opacity-50"
+              >
+                预览含周一周报
+              </button>
+              <button
+                type="button"
+                disabled={wechatBusy || !wechatState.configured}
+                onClick={() => void testWechat()}
+                className="rounded-lg bg-accent px-4 py-2 text-ui-caption font-medium text-white hover:opacity-90 disabled:opacity-50"
+              >
+                {wechatBusy ? "发送中..." : "立即发送测试早报"}
+              </button>
+            </div>
           </div>
           {wechatResult && (
             <pre className="overflow-x-auto rounded-lg bg-bg-sunk p-3 text-ui-caption text-ink-2">{wechatResult}</pre>
+          )}
+          {wechatPreview && (
+            <div className="space-y-3 rounded-xl border border-line bg-bg-sunk/45 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-soft pb-2.5 text-ui-caption">
+                <div className="flex flex-wrap items-center gap-2 text-ink-3">
+                  <span className="font-semibold text-ink">{wechatPreview.title}</span>
+                  <span className="num rounded-full border border-line bg-surface px-2 py-0.5 text-[11px]">
+                    {wechatPreview.byteLength} UTF-8 字节
+                  </span>
+                  {wechatPreview.wouldSkipQuietDay && (
+                    <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-700 dark:text-amber-300">
+                      今日无增量（定时任务将静默免打扰）
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] text-ink-4">
+                    节点 {wechatPreview.counts.deadlines} · PI/转正 {wechatPreview.counts.piAndUpgrades} · 必读 {wechatPreview.counts.mustRead} · 热点 {wechatPreview.counts.hotAlerts} · 软/数 {wechatPreview.counts.updates}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void copyText(wechatPreview.markdown).then(() => setWechatResult("已复制早报 Markdown。"))}
+                    className="rounded border border-line bg-surface px-2 py-0.5 text-[11px] text-ink-2 hover:border-accent hover:text-accent"
+                  >
+                    复制 MD
+                  </button>
+                </div>
+              </div>
+              <div className="rounded-lg border border-line-soft bg-surface p-4">
+                <MarkdownPreview content={wechatPreview.markdown} />
+              </div>
+            </div>
           )}
           <p className="text-ui-caption text-ink-4">
             支持三种通道（在 .env 任填一种并重启 api/worker）：WECHAT_WEBHOOK_URL（企业微信群机器人）、WECHAT_SERVERCHAN_SENDKEY（Server酱 / Server酱³）、WECHAT_PUSHPLUS_TOKEN（PushPlus）。

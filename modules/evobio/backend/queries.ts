@@ -5,10 +5,8 @@ import { REPO_ROOT } from "@aihot/backend/config";
 import { sql } from "@aihot/backend/db";
 import { TOPICS } from "@aihot/backend/publication/topics";
 import { loadPersonalProfile, loadWatchlistConfig } from "./extractors.ts";
-import { translatePendingDatasetTitles } from "./datasets-figshare.ts";
-import { listGithubStarAccounts, translatePendingSoftwareTexts } from "./github-stars.ts";
-import { computePiOverlapWithProfile, loadFocalLabsConfig, matchArticleToPi } from "./labs-math.ts";
-import { translateLabWorksTitles } from "./labs-sync.ts";
+import { listGithubStarAccounts } from "./github-stars.ts";
+import { computePiOverlapWithProfile, extractCorrespondingAuthorName, inferLabDomainFromTopics, loadFocalLabsConfig, matchArticleToPi } from "./labs-math.ts";
 import { makePiWorkBookmarkId } from "../shared/labs-id.ts";
 import { computeMultiHorizonMetrics } from "./trends-math.ts";
 import { normalizeNoteType } from "./workspace-math.ts";
@@ -29,6 +27,7 @@ import type {
   MethodDiffusionItem,
   MyResearchResponse,
   PaperVersionsResponse,
+  RecommendedPiCandidate,
   RelevanceStrategy,
   ResearchInsights,
   ResearchNoteItem,
@@ -172,8 +171,6 @@ export async function queryMyResearch(opts: { strategy?: string; limit?: number;
     })),
   };
 }
-
-let lastSoftwareTranslateTriggerAt = 0;
 
 function isMissingSoftwareV925ColError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
@@ -412,18 +409,6 @@ export async function querySoftware(opts: {
     mappedRows = core.slice(safeOffset, safeOffset + limit);
   }
 
-  const hasUntranslatedSw = bundle.rows.some((r) =>
-    (r.description && (!r.description_zh || !r.description_zh.trim()) && !/[\u4e00-\u9fff]/.test(r.description))
-    || (r.latest_release_summary && (!r.latest_release_summary_zh || !r.latest_release_summary_zh.trim()) && !/[\u4e00-\u9fff]/.test(r.latest_release_summary)),
-  );
-  if (hasUntranslatedSw && process.env.MODEL_CALLS_ENABLED === "true") {
-    const now = Date.now();
-    if (now - lastSoftwareTranslateTriggerAt > 60_000) {
-      lastSoftwareTranslateTriggerAt = now;
-      void translatePendingSoftwareTexts(20).catch(() => {});
-    }
-  }
-
   const githubAccounts = await listGithubStarAccounts().catch(() => []);
 
   return {
@@ -440,8 +425,6 @@ export async function querySoftware(opts: {
     items: mappedRows,
   };
 }
-
-let lastDatasetTranslateTriggerAt = 0;
 
 export async function queryDataResources(opts: {
   repository?: string;
@@ -533,9 +516,12 @@ export async function queryDataResources(opts: {
       article_title: string | null;
     }[]>`
       SELECT
-        d.id, d.article_id, d.accession, d.repository, d.resource_type, d.title, d.title_zh,
+        d.id,
+        CASE WHEN p.visibility = 'public' THEN p.article_id ELSE NULL END AS article_id,
+        d.accession, d.repository, d.resource_type, d.title, d.title_zh,
         d.organism, d.taxon_group, d.url, d.summary, d.relevance_note, d.published_at, d.first_seen_at,
-        rr.relevance_score, rr.scientific_score, p.title AS article_title
+        rr.relevance_score, rr.scientific_score,
+        CASE WHEN p.visibility = 'public' THEN p.title ELSE NULL END AS article_title
       FROM evobio_data_resources d
       LEFT JOIN publications p ON p.article_id = d.article_id
       LEFT JOIN evobio_research_relevance rr ON rr.article_id = d.article_id
@@ -556,15 +542,6 @@ export async function queryDataResources(opts: {
   for (const r of repoRows) byRepo[r.repository] = r.n;
   const byType: Record<string, number> = {};
   for (const t of typeRows) byType[t.resource_type] = t.n;
-
-  const hasUntranslated = rows.some((r) => (!r.title_zh || !r.title_zh.trim()) && !/[\u4e00-\u9fff]/.test(r.title));
-  if (hasUntranslated && process.env.MODEL_CALLS_ENABLED === "true") {
-    const now = Date.now();
-    if (now - lastDatasetTranslateTriggerAt > 60_000) {
-      lastDatasetTranslateTriggerAt = now;
-      void translatePendingDatasetTitles(25).catch(() => {});
-    }
-  }
 
   return {
     repository,
@@ -1060,6 +1037,39 @@ const HORIZON_BLOCK_META: Record<TrendHorizonKey, { label: string; windowLabel: 
   "2y": { label: "每两年对比（2Y）", windowLabel: "近 2 年 vs 前 2 年" },
 };
 
+const TREND_DAILY_CACHE_TTL_MS = 180_000;
+let trendDailyCache: { at: number; map: Map<string, Array<{ day: string; count: number }>> } | null = null;
+let trendDailyInflight: Promise<Map<string, Array<{ day: string; count: number }>>> | null = null;
+
+async function loadTrendDailyCountsMap(): Promise<Map<string, Array<{ day: string; count: number }>>> {
+  const now = Date.now();
+  if (trendDailyCache && now - trendDailyCache.at < TREND_DAILY_CACHE_TTL_MS) return trendDailyCache.map;
+  if (!trendDailyInflight) {
+    trendDailyInflight = sql<{ topic_slug: string; day: string; n: number }[]>`
+      SELECT
+        topic_slug,
+        ((observed_at AT TIME ZONE 'UTC')::date)::text AS day,
+        count(*)::int AS n
+      FROM evobio_article_topics
+      WHERE observed_at >= now() - interval '4 years'
+      GROUP BY 1, 2`
+      .then((rows) => {
+        const map = new Map<string, Array<{ day: string; count: number }>>();
+        for (const r of rows) {
+          const arr = map.get(r.topic_slug) ?? [];
+          arr.push({ day: r.day, count: r.n });
+          map.set(r.topic_slug, arr);
+        }
+        trendDailyCache = { at: Date.now(), map };
+        return map;
+      })
+      .finally(() => {
+        trendDailyInflight = null;
+      });
+  }
+  return trendDailyInflight;
+}
+
 export async function queryTrends(opts: {
   status?: string;
   source?: string;
@@ -1111,10 +1121,7 @@ export async function queryTrends(opts: {
       yearly_counts: Record<string, number> | null;
       monthly_counts: Record<string, number> | null;
     }[]>`SELECT topic_slug, yearly_counts, monthly_counts FROM evobio_topic_baselines`,
-    sql<{ topic_slug: string; observed_at: Date }[]>`
-      SELECT topic_slug, observed_at
-      FROM evobio_article_topics
-      WHERE observed_at >= now() - interval '4 years'`,
+    loadTrendDailyCountsMap(),
   ]);
 
   const counts: Record<TrendStatus, number> = {
@@ -1129,19 +1136,13 @@ export async function queryTrends(opts: {
   for (const c of countRows) counts[c.status] = c.n;
 
   const baseMap = new Map(baselineRows.map((b) => [b.topic_slug, b]));
-  const localMap = new Map<string, Date[]>();
-  for (const ld of localDateRows) {
-    const arr = localMap.get(ld.topic_slug) ?? [];
-    arr.push(ld.observed_at);
-    localMap.set(ld.topic_slug, arr);
-  }
 
   const now = new Date();
   const items: ResearchTrendItem[] = rows.map((r) => {
     const mapped = mapTrendRow(r);
     const base = baseMap.get(r.slug);
     const mh = computeMultiHorizonMetrics({
-      localDates: localMap.get(r.slug) ?? [],
+      localDailyCounts: localDateRows.get(r.slug) ?? [],
       baselineMonthlyCounts: base?.monthly_counts ?? null,
       baselineYearlyCounts: base?.yearly_counts ?? null,
       now,
@@ -1210,7 +1211,7 @@ export async function queryTrends(opts: {
       selectedTopic = mapTrendRow(selRow);
       const base = baseMap.get(selRow.slug);
       const mh = computeMultiHorizonMetrics({
-        localDates: localMap.get(selRow.slug) ?? [],
+        localDailyCounts: localDateRows.get(selRow.slug) ?? [],
         baselineMonthlyCounts: base?.monthly_counts ?? null,
         baselineYearlyCounts: base?.yearly_counts ?? null,
         now,
@@ -1372,6 +1373,8 @@ interface LabRow {
   domain: FocalLabDomain;
   orcid: string | null;
   openalex_author_id: string | null;
+  extra_openalex_ids: string[] | null;
+  google_scholar_id: string | null;
   institution_ror: string | null;
   focus_areas: string[];
   relevance_to_me: string | null;
@@ -1380,11 +1383,19 @@ interface LabRow {
   cited_by_count: number;
   h_index: number | null;
   yearly_works: Record<string, number> | null;
-  topic_evolution: LabEraItem[] | null;
-  foundational_works: LabWorkItem[] | null;
+  topic_evolution?: LabEraItem[] | null;
+  foundational_works?: LabWorkItem[] | null;
   recent_works: LabWorkItem[] | null;
   sync_status: string;
   synced_at: Date | null;
+}
+
+const LAB_PREVIEW_WORKS_LIMIT = 4;
+const LAB_PREVIEW_SNIPPET_CHARS = 180;
+
+function trimPreviewWork(w: LabWorkItem): LabWorkItem {
+  if (!w.abstractSnippet || w.abstractSnippet.length <= LAB_PREVIEW_SNIPPET_CHARS) return w;
+  return { ...w, abstractSnippet: `${w.abstractSnippet.slice(0, LAB_PREVIEW_SNIPPET_CHARS)}…` };
 }
 
 function sortWorksNewest(works: readonly LabWorkItem[]): LabWorkItem[] {
@@ -1406,6 +1417,8 @@ function mapLabRow(r: LabRow): FocalLabItem {
     domain: r.domain,
     orcid: r.orcid,
     openalexAuthorId: r.openalex_author_id,
+    extraOpenalexIds: r.extra_openalex_ids ?? [],
+    googleScholarId: r.google_scholar_id ?? null,
     institutionRor: r.institution_ror,
     focusAreas: r.focus_areas ?? [],
     relevanceToMe: r.relevance_to_me,
@@ -1416,10 +1429,23 @@ function mapLabRow(r: LabRow): FocalLabItem {
     yearlyWorks: r.yearly_works ?? {},
     syncStatus: r.sync_status,
     syncedAt: r.synced_at?.toISOString() ?? null,
-    latestWork: recent[0] ?? null,
-    recentWorksPreview: recent.slice(0, 6),
+    latestWork: recent[0] ? trimPreviewWork(recent[0]) : null,
+    recentWorksPreview: recent.slice(0, LAB_PREVIEW_WORKS_LIMIT).map(trimPreviewWork),
   };
 }
+
+interface FocalLabsBaseCache {
+  domains: Array<{ key: FocalLabDomain; label: string; count: number }>;
+  items: FocalLabItem[];
+  hiddenLabs: Array<{ slug: string; piName: string; institution: string }>;
+  recommendedPis: RecommendedPiCandidate[];
+  recent30dWorks: number;
+  recent90dWorks: number;
+}
+
+const FOCAL_LABS_CACHE_TTL_MS = 180_000;
+let focalLabsBaseCache: { at: number; data: FocalLabsBaseCache } | null = null;
+let focalLabsBaseInflight: Promise<FocalLabsBaseCache> | null = null;
 
 interface PiMatcherEntry {
   slug: string;
@@ -1434,6 +1460,7 @@ let piMatcherInflight: Promise<PiMatcherEntry[]> | null = null;
 
 export function invalidatePiMatcherCache(): void {
   piMatcherCache = null;
+  focalLabsBaseCache = null;
 }
 
 function normWorkDoi(raw: string | null | undefined): string {
@@ -1517,99 +1544,55 @@ function loadTrendSlugByTag(): Record<string, string> {
   return map;
 }
 
-const lastLabTranslateAttempt = new Map<string, number>();
-
-export async function queryFocalLabs(opts: { domain?: string; lab?: string } = {}): Promise<FocalLabsResponse> {
-  const cfg = loadFocalLabsConfig(REPO_ROOT);
-  const validDomains = new Set<string>(cfg.domains.map((d) => d.key));
-  const domain: FocalLabDomain | "all" = opts.domain && validDomains.has(opts.domain) ? (opts.domain as FocalLabDomain) : "all";
-
-  const [rows, hiddenRows, swRows] = await Promise.all([
-    sql<LabRow[]>`
-      SELECT
-        slug, pi_name, lab_name, institution, country, domain, orcid, openalex_author_id,
-        institution_ror, focus_areas, relevance_to_me, key_tools, works_count, cited_by_count,
-        h_index, yearly_works, topic_evolution, foundational_works, recent_works, sync_status, synced_at
-      FROM evobio_focal_labs
-      WHERE sync_status <> 'hidden'
-      ORDER BY cited_by_count DESC, pi_name ASC`,
-    sql<{ slug: string; pi_name: string; institution: string }[]>`
-      SELECT slug, pi_name, institution
-      FROM evobio_focal_labs
-      WHERE sync_status = 'hidden'
-      ORDER BY pi_name ASC`.catch(() => []),
-    sql<{ slug: string; name: string; latest_version: string | null }[]>`
-      SELECT slug, name, latest_version FROM evobio_software_packages`.catch(() => []),
-  ]);
-
-  const domainCounts = new Map<FocalLabDomain, number>();
-  for (const r of rows) domainCounts.set(r.domain, (domainCounts.get(r.domain) ?? 0) + 1);
-
-  const filtered = domain === "all" ? rows : rows.filter((r) => r.domain === domain);
-  const profile = loadPersonalProfile(REPO_ROOT);
-  const industryTopicsLite = TOPICS.map((t) => ({ slug: t.slug, name: t.name, tags: t.tags }));
-  const trendSlugByTag = loadTrendSlugByTag();
-  const normKey = (s: string) => s.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, "");
-  const swByKey = new Map<string, { slug: string; name: string; latestVersion: string | null }>();
-  for (const sw of swRows) {
-    swByKey.set(normKey(sw.slug), { slug: sw.slug, name: sw.name, latestVersion: sw.latest_version });
-    swByKey.set(normKey(sw.name), { slug: sw.slug, name: sw.name, latestVersion: sw.latest_version });
-  }
-  const topicByKey = new Map<string, string>();
-  for (const t of TOPICS) {
-    topicByKey.set(normKey(t.slug), t.slug);
-    topicByKey.set(normKey(t.name), t.slug);
-  }
-
-  // Batch-match all visible preview works + selectedLab works against local library and bookmarks
-  const selectedRow = opts.lab ? rows.find((r) => r.slug === opts.lab) ?? null : null;
-  const worksToEnrich: LabWorkItem[] = [];
-  const mappedItems = filtered.map(mapLabRow);
-  for (const it of mappedItems) {
-    if (it.recentWorksPreview) worksToEnrich.push(...it.recentWorksPreview);
-  }
-  if (selectedRow) {
-    worksToEnrich.push(...(selectedRow.foundational_works ?? []), ...(selectedRow.recent_works ?? []));
-  }
-
-  const workDois = [...new Set(worksToEnrich.map((w) => normWorkDoi(w.doi)).filter(Boolean))];
-  const workUrls = [...new Set(worksToEnrich.map((w) => (w.url ?? "").trim()).filter(Boolean))];
-  const workLegacyBmIds = [...new Set(worksToEnrich.map((w) => makePiWorkBookmarkId(w)))];
+async function buildWorkEnricher(works: readonly LabWorkItem[]): Promise<(w: LabWorkItem) => LabWorkItem> {
+  const workDois = [...new Set(works.map((w) => normWorkDoi(w.doi)).filter(Boolean))];
+  const workUrls = [...new Set(works.map((w) => (w.url ?? "").trim()).filter(Boolean))];
+  const workLegacyBmIds = [...new Set(works.map((w) => makePiWorkBookmarkId(w)))];
 
   const matchByDoi = new Map<string, { articleId: string; hasInsights: boolean; note: string | null }>();
   const matchByUrl = new Map<string, { articleId: string; hasInsights: boolean; note: string | null }>();
   const legacyBmNoteMap = new Map<string, string>();
 
   if (workDois.length > 0 || workUrls.length > 0 || workLegacyBmIds.length > 0) {
+    const unionParts = [
+      ...(workDois.length > 0
+        ? [
+            sql`SELECT article_id FROM evobio_paper_metadata WHERE doi = ANY(${workDois}::text[])`,
+            sql`SELECT article_id FROM evobio_paper_metadata WHERE lower(doi) = ANY(${workDois}::text[])`,
+            sql`SELECT article_id FROM evobio_paper_metadata WHERE lower(published_doi) = ANY(${workDois}::text[])`,
+            sql`SELECT article_id FROM evobio_paper_metadata WHERE lower(preprint_doi) = ANY(${workDois}::text[])`,
+          ]
+        : []),
+      ...(workUrls.length > 0 ? [sql`SELECT id AS article_id FROM articles WHERE url = ANY(${workUrls}::text[])`] : []),
+    ];
     const [matched, legacyBms] = await Promise.all([
-      (workDois.length > 0 || workUrls.length > 0)
-        ? sql<{
-            article_id: string;
-            doi: string | null;
-            published_doi: string | null;
-            preprint_doi: string | null;
-            url: string;
-            has_insights: boolean;
-            note: string | null;
-          }[]>`
-            SELECT
-              a.id AS article_id,
-              lower(m.doi) AS doi,
-              lower(m.published_doi) AS published_doi,
-              lower(m.preprint_doi) AS preprint_doi,
-              a.url,
-              (m.insights IS NOT NULL) AS has_insights,
-              COALESCE(NULLIF(btrim(f.note), ''), NULLIF(btrim(bm.note), '')) AS note
-            FROM articles a
-            LEFT JOIN evobio_paper_metadata m ON m.article_id = a.id
-            LEFT JOIN evobio_reading_feedback f ON f.article_id = a.id
-            LEFT JOIN evobio_bookmarks bm ON bm.article_id = a.id
-            WHERE (${workDois.length > 0} AND (
-                  lower(coalesce(m.doi, '')) = ANY(${workDois}::text[])
-                  OR lower(coalesce(m.published_doi, '')) = ANY(${workDois}::text[])
-                  OR lower(coalesce(m.preprint_doi, '')) = ANY(${workDois}::text[])
-                ))
-               OR (${workUrls.length > 0} AND a.url = ANY(${workUrls}::text[]))`.catch(() => [])
+      unionParts.length > 0
+        ? (() => {
+            const unionQuery = unionParts.reduce((acc, part, idx) => (idx === 0 ? part : sql`${acc} UNION ${part}`));
+            return sql<{
+              article_id: string;
+              doi: string | null;
+              published_doi: string | null;
+              preprint_doi: string | null;
+              url: string;
+              has_insights: boolean;
+              note: string | null;
+            }[]>`
+              WITH matched_ids AS (${unionQuery})
+              SELECT
+                a.id AS article_id,
+                lower(m.doi) AS doi,
+                lower(m.published_doi) AS published_doi,
+                lower(m.preprint_doi) AS preprint_doi,
+                a.url,
+                (m.insights IS NOT NULL) AS has_insights,
+                COALESCE(NULLIF(btrim(f.note), ''), NULLIF(btrim(bm.note), '')) AS note
+              FROM matched_ids mi
+              JOIN articles a ON a.id = mi.article_id
+              LEFT JOIN evobio_paper_metadata m ON m.article_id = a.id
+              LEFT JOIN evobio_reading_feedback f ON f.article_id = a.id
+              LEFT JOIN evobio_bookmarks bm ON bm.article_id = a.id`.catch(() => []);
+          })()
         : Promise.resolve([]),
       workLegacyBmIds.length > 0
         ? sql<{ article_id: string; note: string | null }[]>`
@@ -1629,7 +1612,7 @@ export async function queryFocalLabs(opts: { domain?: string; lab?: string } = {
     }
   }
 
-  const enrichWork = (w: LabWorkItem): LabWorkItem => {
+  return (w: LabWorkItem): LabWorkItem => {
     const d = normWorkDoi(w.doi);
     const hit = (d ? matchByDoi.get(d) : undefined) ?? (w.url ? matchByUrl.get(w.url.trim()) : undefined);
     const legacyNote = legacyBmNoteMap.get(makePiWorkBookmarkId(w)) ?? null;
@@ -1643,152 +1626,350 @@ export async function queryFocalLabs(opts: { domain?: string; lab?: string } = {
     }
     return legacyNote ? { ...w, note: legacyNote } : w;
   };
+}
 
-  const nowMs = Date.now();
-  const d30Cutoff = new Date(nowMs - 30 * 86_400_000).toISOString().slice(0, 10);
-  const d90Cutoff = new Date(nowMs - 90 * 86_400_000).toISOString().slice(0, 10);
-  const seen30 = new Set<string>();
-  const seen90 = new Set<string>();
+async function loadFocalLabsBase(): Promise<FocalLabsBaseCache> {
+  const now = Date.now();
+  if (focalLabsBaseCache && now - focalLabsBaseCache.at < FOCAL_LABS_CACHE_TTL_MS) {
+    return focalLabsBaseCache.data;
+  }
+  if (!focalLabsBaseInflight) {
+    focalLabsBaseInflight = (async (): Promise<FocalLabsBaseCache> => {
+      const cfg = loadFocalLabsConfig(REPO_ROOT);
+      // Omit topic_evolution & foundational_works JSONB blobs from the list scan to keep SSR & API fast.
+      const [rows, hiddenRows, swRows, recRows] = await Promise.all([
+        sql<LabRow[]>`
+          SELECT
+            slug, pi_name, lab_name, institution, country, domain, orcid, openalex_author_id,
+            extra_openalex_ids, google_scholar_id,
+            institution_ror, focus_areas, relevance_to_me, key_tools, works_count, cited_by_count,
+            h_index, yearly_works, recent_works, sync_status, synced_at
+          FROM evobio_focal_labs
+          WHERE sync_status <> 'hidden'
+          ORDER BY cited_by_count DESC, pi_name ASC`,
+        sql<{ slug: string; pi_name: string; institution: string }[]>`
+          SELECT slug, pi_name, institution
+          FROM evobio_focal_labs
+          WHERE sync_status = 'hidden'
+          ORDER BY pi_name ASC`.catch(() => []),
+        sql<{ slug: string; name: string; latest_version: string | null }[]>`
+          SELECT slug, name, latest_version FROM evobio_software_packages`.catch(() => []),
+        // 2B: Recommend frequent high-relevance / must-read corresponding authors not yet followed or hidden.
+        sql<{
+          article_id: string;
+          title: string;
+          author: string | null;
+          corresponding_orcid: string | null;
+          institution_name: string | null;
+          institution_country: string | null;
+          institution_ror: string | null;
+          doi: string | null;
+          is_must_read: boolean;
+          relevance_score: number | null;
+          matched_topics: string[] | null;
+        }[]>`
+          SELECT
+            a.id AS article_id,
+            p.title,
+            a.author,
+            e.corresponding_orcid,
+            e.institution_name,
+            e.institution_country,
+            e.institution_ror,
+            COALESCE(m.doi, m.published_doi, m.preprint_doi) AS doi,
+            COALESCE(f.label = 'must_read', false) AS is_must_read,
+            r.relevance_score,
+            r.matched_topics
+          FROM articles a
+          JOIN publications p ON p.article_id = a.id
+          LEFT JOIN evobio_paper_metadata m ON m.article_id = a.id
+          LEFT JOIN evobio_paper_enrichment e ON e.article_id = a.id
+          LEFT JOIN evobio_reading_feedback f ON f.article_id = a.id
+          LEFT JOIN evobio_research_relevance r ON r.article_id = a.id
+          WHERE p.visibility = 'public'
+            AND (f.label = 'must_read' OR COALESCE(r.relevance_score, 0) >= 70)
+            AND (a.author IS NOT NULL OR e.corresponding_orcid IS NOT NULL)
+          ORDER BY COALESCE(f.label = 'must_read', false) DESC, p.timeline_at DESC NULLS LAST
+          LIMIT 400`.catch(() => []),
+      ]);
 
-  const enrichedItems: FocalLabItem[] = mappedItems.map((it) => {
-    const preview = (it.recentWorksPreview ?? []).map(enrichWork);
-    let r30 = 0;
-    for (const w of preview) {
-      const dt = w.publishedDate ? w.publishedDate.slice(0, 10) : "";
-      if (!dt) continue;
-      const k = normWorkDoi(w.doi) || w.title.trim().toLowerCase();
-      if (dt >= d30Cutoff) {
-        r30++;
-        seen30.add(k);
+      const domainCounts = new Map<FocalLabDomain, number>();
+      for (const r of rows) domainCounts.set(r.domain, (domainCounts.get(r.domain) ?? 0) + 1);
+
+      const profile = loadPersonalProfile(REPO_ROOT);
+      const industryTopicsLite = TOPICS.map((t) => ({ slug: t.slug, name: t.name, tags: t.tags }));
+      const trendSlugByTag = loadTrendSlugByTag();
+      const normKey = (s: string) => s.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, "");
+      const swByKey = new Map<string, { slug: string; name: string; latestVersion: string | null }>();
+      for (const sw of swRows) {
+        swByKey.set(normKey(sw.slug), { slug: sw.slug, name: sw.name, latestVersion: sw.latest_version });
+        swByKey.set(normKey(sw.name), { slug: sw.slug, name: sw.name, latestVersion: sw.latest_version });
       }
-      if (dt >= d90Cutoff) seen90.add(k);
-    }
-    const matchedTools: LabMatchedTool[] = (it.keyTools ?? []).map((name) => {
-      const nk = normKey(name);
-      const sw = swByKey.get(nk) ?? null;
-      return {
-        name,
-        softwareSlug: sw?.slug ?? null,
-        latestVersion: sw?.latestVersion ?? null,
-        topicSlug: topicByKey.get(nk) ?? (sw ? topicByKey.get(normKey(sw.slug)) ?? null : null),
+      const topicByKey = new Map<string, string>();
+      for (const t of TOPICS) {
+        topicByKey.set(normKey(t.slug), t.slug);
+        topicByKey.set(normKey(t.name), t.slug);
+      }
+
+      const mappedItems = rows.map(mapLabRow);
+      const worksToEnrich: LabWorkItem[] = [];
+      for (const it of mappedItems) {
+        if (it.recentWorksPreview) worksToEnrich.push(...it.recentWorksPreview);
+      }
+      const enrichWork = await buildWorkEnricher(worksToEnrich);
+
+      const nowMs = Date.now();
+      const d30Cutoff = new Date(nowMs - 30 * 86_400_000).toISOString().slice(0, 10);
+      const d90Cutoff = new Date(nowMs - 90 * 86_400_000).toISOString().slice(0, 10);
+      const seen30 = new Set<string>();
+      const seen90 = new Set<string>();
+
+      const enrichedItems: FocalLabItem[] = mappedItems.map((it) => {
+        const preview = (it.recentWorksPreview ?? []).map(enrichWork);
+        let r30 = 0;
+        for (const w of preview) {
+          const dt = w.publishedDate ? w.publishedDate.slice(0, 10) : "";
+          if (!dt) continue;
+          const k = normWorkDoi(w.doi) || w.title.trim().toLowerCase();
+          if (dt >= d30Cutoff) {
+            r30++;
+            seen30.add(k);
+          }
+          if (dt >= d90Cutoff) seen90.add(k);
+        }
+        const matchedTools: LabMatchedTool[] = (it.keyTools ?? []).map((name) => {
+          const nk = normKey(name);
+          const sw = swByKey.get(nk) ?? null;
+          return {
+            name,
+            softwareSlug: sw?.slug ?? null,
+            latestVersion: sw?.latestVersion ?? null,
+            topicSlug: topicByKey.get(nk) ?? (sw ? topicByKey.get(normKey(sw.slug)) ?? null : null),
+          };
+        });
+        const overlap = computePiOverlapWithProfile(
+          { domain: it.domain, focusAreas: it.focusAreas, relevanceToMe: it.relevanceToMe, keyTools: it.keyTools },
+          profile.topics,
+          profile.focalTaxa.keywords,
+          industryTopicsLite,
+          trendSlugByTag,
+        );
+        return {
+          ...it,
+          latestWork: preview[0] ?? it.latestWork ?? null,
+          recentWorksPreview: preview,
+          matchedTools,
+          overlap,
+          recent30dCount: r30,
+        };
+      });
+
+      const allKnownPis = [
+        ...rows.map((r) => ({
+          piName: r.pi_name,
+          orcid: r.orcid,
+          knownDois: new Set(
+            (r.recent_works ?? [])
+              .map((w) => normWorkDoi(w.doi))
+              .filter(Boolean),
+          ),
+        })),
+        ...hiddenRows.map((h) => ({ piName: h.pi_name, orcid: null, knownDois: new Set<string>() })),
+      ];
+
+      const recMap = new Map<string, {
+        piName: string;
+        institution: string | null;
+        country: string | null;
+        orcid: string | null;
+        institutionRor: string | null;
+        topics: string[];
+        mustReadCount: number;
+        highRelCount: number;
+        sampleArticleId: string;
+        sampleTitle: string;
+      }>();
+
+      for (const rr of recRows) {
+        const matchedAlready = allKnownPis.some((pi) =>
+          matchArticleToPi({ author: rr.author, correspondingOrcid: rr.corresponding_orcid, doi: rr.doi }, pi),
+        );
+        if (matchedAlready) continue;
+        const piName = extractCorrespondingAuthorName(rr.author);
+        if (!piName) continue;
+        const key = rr.corresponding_orcid
+          ? `orcid:${rr.corresponding_orcid.toLowerCase()}`
+          : `name:${piName.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, "")}`;
+        if (!key || key === "name:") continue;
+        const prev = recMap.get(key);
+        if (prev) {
+          if (rr.is_must_read) prev.mustReadCount++;
+          if ((rr.relevance_score ?? 0) >= 70) prev.highRelCount++;
+          if (!prev.institution && rr.institution_name) prev.institution = rr.institution_name;
+          if (!prev.country && rr.institution_country) prev.country = rr.institution_country;
+          if (!prev.orcid && rr.corresponding_orcid) prev.orcid = rr.corresponding_orcid;
+          if (!prev.institutionRor && rr.institution_ror) prev.institutionRor = rr.institution_ror;
+          if (rr.matched_topics?.length) prev.topics.push(...rr.matched_topics);
+        } else {
+          recMap.set(key, {
+            piName,
+            institution: rr.institution_name ?? null,
+            country: rr.institution_country ?? null,
+            orcid: rr.corresponding_orcid ?? null,
+            institutionRor: rr.institution_ror ?? null,
+            topics: [...(rr.matched_topics ?? [])],
+            mustReadCount: rr.is_must_read ? 1 : 0,
+            highRelCount: (rr.relevance_score ?? 0) >= 70 ? 1 : 0,
+            sampleArticleId: rr.article_id,
+            sampleTitle: rr.title,
+          });
+        }
+      }
+
+      const recommendedPis: RecommendedPiCandidate[] = [...recMap.values()]
+        .filter((c) => c.mustReadCount >= 2 || c.highRelCount >= 3)
+        .sort((a, b) => (b.mustReadCount * 3 + b.highRelCount) - (a.mustReadCount * 3 + a.highRelCount))
+        .slice(0, 8)
+        .map((c) => ({
+          piName: c.piName,
+          institution: c.institution,
+          country: c.country,
+          orcid: c.orcid,
+          institutionRor: c.institutionRor,
+          domain: inferLabDomainFromTopics(c.topics, c.sampleTitle),
+          mustReadCount: c.mustReadCount,
+          highRelCount: c.highRelCount,
+          sampleArticleId: c.sampleArticleId,
+          sampleTitle: c.sampleTitle,
+        }));
+
+      const data: FocalLabsBaseCache = {
+        domains: cfg.domains.map((d) => ({ key: d.key, label: d.label, count: domainCounts.get(d.key) ?? 0 })),
+        items: enrichedItems,
+        hiddenLabs: hiddenRows.map((h) => ({ slug: h.slug, piName: h.pi_name, institution: h.institution })),
+        recommendedPis,
+        recent30dWorks: seen30.size,
+        recent90dWorks: seen90.size,
       };
+      focalLabsBaseCache = { at: Date.now(), data };
+      return data;
+    })().finally(() => {
+      focalLabsBaseInflight = null;
     });
-    const overlap = computePiOverlapWithProfile(
-      { domain: it.domain, focusAreas: it.focusAreas, relevanceToMe: it.relevanceToMe, keyTools: it.keyTools },
-      profile.topics,
-      profile.focalTaxa.keywords,
-      industryTopicsLite,
-      trendSlugByTag,
-    );
-    return {
-      ...it,
-      latestWork: preview[0] ?? it.latestWork ?? null,
-      recentWorksPreview: preview,
-      matchedTools,
-      overlap,
-      recent30dCount: r30,
-    };
-  });
+  }
+  return focalLabsBaseInflight;
+}
+
+export async function queryFocalLabs(opts: { domain?: string; lab?: string } = {}): Promise<FocalLabsResponse> {
+  const base = await loadFocalLabsBase();
+  const validDomains = new Set<string>(base.domains.map((d) => d.key));
+  const domain: FocalLabDomain | "all" = opts.domain && validDomains.has(opts.domain) ? (opts.domain as FocalLabDomain) : "all";
+  const items = domain === "all" ? base.items : base.items.filter((it) => it.domain === domain);
 
   let selectedLab: FocalLabDetail | null = null;
-  if (selectedRow) {
-    const row = selectedRow;
-    const piKnownDois = new Set(
-      [...(row.foundational_works ?? []), ...(row.recent_works ?? [])]
-        .map((w) => normWorkDoi(w.doi))
-        .filter(Boolean),
-    );
-    const piDoisArr = [...piKnownDois];
-    const surname = (row.pi_name.replace(/\([^)]*\)/g, "").split(/\s+/).filter(Boolean).pop() ?? row.pi_name).trim();
-    const escRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const authorFilter = surname.length <= 2
-      ? sql`a.author ILIKE ${`%${row.pi_name.trim()}%`}`
-      : sql`a.author ~* ${`\\m${escRegex(surname)}\\M`}`;
-
-    const candidateRows = await sql<{
-      article_id: string;
-      title: string;
-      url: string;
-      timeline_at: Date | null;
-      journal: string | null;
-      is_preprint: boolean;
-      author: string | null;
-      corresponding_orcid: string | null;
-      doi: string | null;
+  if (opts.lab) {
+    const [row] = await sql<{
+      slug: string;
+      pi_name: string;
+      orcid: string | null;
+      topic_evolution: LabEraItem[] | null;
+      foundational_works: LabWorkItem[] | null;
+      recent_works: LabWorkItem[] | null;
     }[]>`
-      SELECT
-        p.article_id,
-        p.title,
-        p.url,
-        p.timeline_at,
-        m.journal,
-        coalesce(m.is_preprint, false) AS is_preprint,
-        a.author,
-        e.corresponding_orcid,
-        m.doi
-      FROM articles a
-      JOIN publications p ON p.article_id = a.id
-      LEFT JOIN evobio_paper_metadata m ON m.article_id = a.id
-      LEFT JOIN evobio_paper_enrichment e ON e.article_id = a.id
-      WHERE p.visibility = 'public'
-        AND (
-          (${row.orcid ?? null}::text IS NOT NULL AND e.corresponding_orcid = ${row.orcid ?? null})
-          OR (${piDoisArr.length > 0} AND lower(coalesce(m.doi, '')) = ANY(${piDoisArr}::text[]))
-          OR ${authorFilter}
+      SELECT slug, pi_name, orcid, topic_evolution, foundational_works, recent_works
+      FROM evobio_focal_labs
+      WHERE slug = ${opts.lab} AND sync_status <> 'hidden'
+      LIMIT 1`;
+    if (row) {
+      const foundational = row.foundational_works ?? [];
+      const recent = row.recent_works ?? [];
+      const piKnownDois = new Set(
+        [...foundational, ...recent]
+          .map((w) => normWorkDoi(w.doi))
+          .filter(Boolean),
+      );
+      const piDoisArr = [...piKnownDois];
+      const surname = (row.pi_name.replace(/\([^)]*\)/g, "").split(/\s+/).filter(Boolean).pop() ?? row.pi_name).trim();
+      const escRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const authorFilter = surname.length <= 2
+        ? sql`a.author ILIKE ${`%${row.pi_name.trim()}%`}`
+        : sql`a.author ~* ${`\\m${escRegex(surname)}\\M`}`;
+
+      const [enrichWork, candidateRows] = await Promise.all([
+        buildWorkEnricher([...foundational, ...recent]),
+        sql<{
+          article_id: string;
+          title: string;
+          url: string;
+          timeline_at: Date | null;
+          journal: string | null;
+          is_preprint: boolean;
+          author: string | null;
+          corresponding_orcid: string | null;
+          doi: string | null;
+        }[]>`
+          SELECT
+            p.article_id,
+            p.title,
+            p.url,
+            p.timeline_at,
+            m.journal,
+            coalesce(m.is_preprint, false) AS is_preprint,
+            a.author,
+            e.corresponding_orcid,
+            m.doi
+          FROM articles a
+          JOIN publications p ON p.article_id = a.id
+          LEFT JOIN evobio_paper_metadata m ON m.article_id = a.id
+          LEFT JOIN evobio_paper_enrichment e ON e.article_id = a.id
+          WHERE p.visibility = 'public'
+            AND (
+              (${row.orcid ?? null}::text IS NOT NULL AND e.corresponding_orcid = ${row.orcid ?? null})
+              OR (${piDoisArr.length > 0} AND lower(coalesce(m.doi, '')) = ANY(${piDoisArr}::text[]))
+              OR ${authorFilter}
+            )
+          ORDER BY p.timeline_at DESC NULLS LAST
+          LIMIT 60`,
+      ]);
+
+      const strictLocal = candidateRows
+        .filter((a) =>
+          matchArticleToPi(
+            { author: a.author, correspondingOrcid: a.corresponding_orcid, doi: a.doi },
+            { piName: row.pi_name, orcid: row.orcid, knownDois: piKnownDois },
+          ),
         )
-      ORDER BY p.timeline_at DESC NULLS LAST
-      LIMIT 60`;
+        .slice(0, 15);
 
-    const strictLocal = candidateRows
-      .filter((a) =>
-        matchArticleToPi(
-          { author: a.author, correspondingOrcid: a.corresponding_orcid, doi: a.doi },
-          { piName: row.pi_name, orcid: row.orcid, knownDois: piKnownDois },
-        ),
-      )
-      .slice(0, 15);
-
-    const hasUntranslated = [...(row.foundational_works ?? []), ...(row.recent_works ?? [])].some(
-      (w) => w.title && (!w.titleZh || !w.titleZh.trim()) && !/[\u4e00-\u9fff]/.test(w.title),
-    );
-    if (hasUntranslated && process.env.MODEL_CALLS_ENABLED === "true") {
-      const prev = lastLabTranslateAttempt.get(row.slug) ?? 0;
-      if (nowMs - prev > 10 * 60_000) {
-        if (lastLabTranslateAttempt.size > 200) {
-          for (const [k, ts] of lastLabTranslateAttempt) {
-            if (nowMs - ts > 60 * 60_000) lastLabTranslateAttempt.delete(k);
-          }
-        }
-        lastLabTranslateAttempt.set(row.slug, nowMs);
-        void translateLabWorksTitles(row.slug, 1).catch(() => {});
+      const baseEnriched = base.items.find((x) => x.slug === row.slug);
+      if (baseEnriched) {
+        selectedLab = {
+          ...baseEnriched,
+          topicEvolution: row.topic_evolution ?? [],
+          foundationalWorks: foundational.map(enrichWork),
+          recentWorks: sortWorksNewest(recent).map(enrichWork),
+          localArticles: strictLocal.map((a) => ({
+            articleId: a.article_id,
+            title: a.title,
+            url: a.url,
+            publishedAt: a.timeline_at?.toISOString() ?? null,
+            journal: a.journal,
+            isPreprint: a.is_preprint,
+          })),
+        };
       }
     }
-
-    const baseEnriched = enrichedItems.find((x) => x.slug === row.slug) ?? mapLabRow(row);
-    selectedLab = {
-      ...baseEnriched,
-      topicEvolution: row.topic_evolution ?? [],
-      foundationalWorks: (row.foundational_works ?? []).map(enrichWork),
-      recentWorks: sortWorksNewest(row.recent_works ?? []).map(enrichWork),
-      localArticles: strictLocal.map((a) => ({
-        articleId: a.article_id,
-        title: a.title,
-        url: a.url,
-        publishedAt: a.timeline_at?.toISOString() ?? null,
-        journal: a.journal,
-        isPreprint: a.is_preprint,
-      })),
-    };
   }
 
   return {
     domain,
-    domains: cfg.domains.map((d) => ({ key: d.key, label: d.label, count: domainCounts.get(d.key) ?? 0 })),
+    domains: base.domains,
     selectedLab,
-    items: enrichedItems,
-    hiddenLabs: hiddenRows.map((h) => ({ slug: h.slug, piName: h.pi_name, institution: h.institution })),
-    recent30dWorks: seen30.size,
-    recent90dWorks: seen90.size,
+    items,
+    hiddenLabs: base.hiddenLabs,
+    recommendedPis: base.recommendedPis,
+    recent30dWorks: base.recent30dWorks,
+    recent90dWorks: base.recent90dWorks,
   };
 }
 

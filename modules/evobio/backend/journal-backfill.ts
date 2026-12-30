@@ -559,12 +559,12 @@ function pruneBackfillJobs(): void {
       backfillJobs.delete(k);
     }
   }
-  while (backfillJobs.size >= JOB_MAX_ENTRIES) {
-    const oldest = backfillJobs.keys().next().value;
-    if (!oldest) break;
-    const j = backfillJobs.get(oldest);
-    if (j?.status === "running") break;
-    backfillJobs.delete(oldest);
+  if (backfillJobs.size >= JOB_MAX_ENTRIES) {
+    for (const [k, v] of backfillJobs) {
+      if (backfillJobs.size < JOB_MAX_ENTRIES) break;
+      if (v.status === "running") continue;
+      backfillJobs.delete(k);
+    }
   }
 }
 

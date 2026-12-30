@@ -23,6 +23,7 @@ export interface LocalBookmark {
   tags: string[];
   note: string | null;
   readingStatus: BookmarkReadingStatus;
+  archivedAt?: string | null;
 }
 
 export interface BookmarksDiskSnapshot {
@@ -89,8 +90,22 @@ export function normalizeBookmarkInput(raw: unknown): LocalBookmark | null {
   const tags = normalizeBookmarkTags(o.tags);
   const note = normalizeBookmarkNote(o.note);
   const readingStatus = normalizeBookmarkStatus(o.readingStatus ?? o.reading_status);
+  const archivedAt = toIsoOrNull(o.archivedAt ?? o.archived_at);
 
-  return { id, title, summary, sourceName, savedAt, publishedAt, score, aiSelected, tags, note, readingStatus };
+  return {
+    id,
+    title,
+    summary,
+    sourceName,
+    savedAt,
+    publishedAt,
+    score,
+    aiSelected,
+    tags,
+    note,
+    readingStatus,
+    ...(archivedAt !== null ? { archivedAt } : {}),
+  };
 }
 
 function preferBookmark(existing: LocalBookmark, incoming: LocalBookmark): LocalBookmark {
@@ -110,6 +125,7 @@ function preferBookmark(existing: LocalBookmark, incoming: LocalBookmark): Local
     tags: normalizeBookmarkTags([...older.tags, ...newer.tags]),
     note: newer.note ?? older.note,
     readingStatus: newer.readingStatus !== "to_read" ? newer.readingStatus : older.readingStatus,
+    archivedAt: newer.archivedAt !== undefined ? newer.archivedAt : older.archivedAt,
   };
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "@aihot/web/lib/link";
 import { copyText } from "@aihot/web/lib/clipboard";
 import { clearArchivedFeedbackId, patchCachedFeedbackLabel, patchCachedFeedbackNote } from "@aihot/web/lib/scholarly-badges";
@@ -14,83 +14,88 @@ import type {
   ResearchInsights,
   ResearchNoteItem,
   ResearchNoteType,
+  ResolveArticlePiResponse,
+  ResolvedPiCandidate,
 } from "../shared/types";
 import { buildBibtexEntry, buildMarkdownNote, makeCiteKey, type CitationInput } from "../shared/citation";
 import { extractCorrespondingAuthorName } from "../shared/labs-id";
+import { buildInsightStages } from "../shared/insights-stages";
+import { downloadTextFile } from "./client-utils";
 import { NOTE_TYPE_META } from "../backend/workspace-math";
 
 export function InsightLogicChain({
   insights,
   compact = false,
+  expanded = false,
   onSelectStep,
 }: {
   insights: ResearchInsights;
   compact?: boolean;
+  expanded?: boolean;
   onSelectStep?: () => void;
 }) {
-  const steps = [
-    {
-      num: "01",
-      title: "科学问题",
-      badge: "问题",
-      cls: "border-sky-500/30 bg-sky-500/[0.05]",
-      badgeCls: "bg-sky-500/15 text-sky-700 dark:text-sky-300",
-      text: insights.coreQuestion || insights.theoryBackground,
-    },
-    {
-      num: "02",
-      title: "假说设计",
-      badge: "设计",
-      cls: "border-indigo-500/30 bg-indigo-500/[0.05]",
-      badgeCls: "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300",
-      text: insights.keyHypothesis || insights.studyDesign,
-    },
-    {
-      num: "03",
-      title: "实证发现",
-      badge: "实证",
-      cls: "border-emerald-500/30 bg-emerald-500/[0.05]",
-      badgeCls: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
-      text: insights.coreFindings || insights.innovation,
-    },
-    {
-      num: "04",
-      title: "证据边界",
-      badge: "边界",
-      cls: "border-amber-500/30 bg-amber-500/[0.05]",
-      badgeCls: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
-      text: insights.evidenceBoundary || insights.limitations,
-    },
-    {
-      num: "05",
-      title: "迁移启发",
-      badge: "迁移",
-      cls: "border-accent/35 bg-accent/[0.05]",
-      badgeCls: "bg-accent/15 text-accent",
-      text: insights.methodTransfer || insights.openQuestions,
-    },
-  ].filter((s) => Boolean(s.text && s.text.trim()));
+  const stages = buildInsightStages(insights);
+  if (stages.length === 0) return null;
 
-  if (steps.length < 2) return null;
+  if (expanded) {
+    return (
+      <div
+        className={compact ? "space-y-2" : "grid gap-2.5 md:grid-cols-2"}
+        aria-label="科研逻辑五阶段拆解"
+      >
+        {stages.map((stage, idx) => {
+          const spanFull = !compact && stages.length % 2 === 1 && idx === stages.length - 1;
+          return (
+            <div
+              key={stage.num}
+              className={`rounded-lg border p-3 ${stage.cls} ${spanFull ? "md:col-span-2" : ""}`}
+            >
+              <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
+                <span className="num font-semibold text-ink-2">
+                  {stage.num} {stage.title}
+                </span>
+                <span className={`rounded px-1.5 py-0 text-[10px] font-medium ${stage.badgeCls}`}>
+                  {stage.primaryLabel}
+                </span>
+              </div>
+              <p className={`${compact ? "text-ui-caption" : "text-ui-caption-lg"} leading-relaxed text-ink`}>
+                {stage.primaryText}
+              </p>
+              {stage.secondaryText && stage.secondaryLabel && (
+                <div className="mt-2 border-t border-line-soft/80 pt-2">
+                  <div className={`text-[11px] font-semibold ${stage.accentCls}`}>
+                    {stage.secondaryLabel}
+                  </div>
+                  <p className={`mt-0.5 ${compact ? "text-ui-caption" : "text-ui-caption-lg"} leading-relaxed text-ink-2`}>
+                    {stage.secondaryText}
+                  </p>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
 
   return (
     <div className={compact ? "grid grid-cols-2 gap-1.5 sm:grid-cols-5" : "grid gap-2 md:grid-cols-5"} aria-label="科研逻辑链图">
-      {steps.map((step, idx) => (
+      {stages.map((step, idx) => (
         <button
           key={step.num}
           type="button"
           onClick={onSelectStep}
           className={`relative flex flex-col gap-1 rounded-lg border p-2 text-left transition-colors hover:border-accent ${step.cls}`}
-          title={`${step.title}：${step.text}`}
+          title={`${step.title}：${step.primaryText}`}
         >
           <div className="flex items-center justify-between gap-1 text-[11px]">
             <span className="num font-semibold text-ink-3">{step.num} {step.title}</span>
             <span className={`rounded px-1 py-0 text-[10px] font-medium ${step.badgeCls}`}>{step.badge}</span>
           </div>
           <p className={`${compact ? "line-clamp-2 text-[11px]" : "line-clamp-3 text-ui-caption"} leading-snug text-ink-2`}>
-            {step.text}
+            {step.primaryText}
           </p>
-          {idx < steps.length - 1 && (
+          {idx < stages.length - 1 && (
             <span className="pointer-events-none hidden text-ink-4 md:block md:absolute md:-right-2 md:top-1/2 md:-translate-y-1/2 md:text-xs" aria-hidden="true">
               ›
             </span>
@@ -155,14 +160,23 @@ export function ItemIntelligencePanel({ data, article }: { data: ItemIntelligenc
   const [showFollowPi, setShowFollowPi] = useState(false);
   const [followPiName, setFollowPiName] = useState(() => extractCorrespondingAuthorName(article?.author) ?? "");
   const [followPiInst, setFollowPiInst] = useState(data.enrichment?.institutionName ?? "");
+  const [followPiCountry, setFollowPiCountry] = useState<string | null>(data.enrichment?.institutionCountry ?? null);
+  const [followPiOrcid, setFollowPiOrcid] = useState<string | null>(data.enrichment?.correspondingOrcid ?? null);
+  const [followPiOaId, setFollowPiOaId] = useState<string | null>(null);
+  const [followPiRor, setFollowPiRor] = useState<string | null>(data.enrichment?.institutionRor ?? null);
   const [followPiDomain, setFollowPiDomain] = useState<FocalLabDomain>("wgd_fish");
+  const [followPiResolving, setFollowPiResolving] = useState(false);
+  const [followPiCandidates, setFollowPiCandidates] = useState<ResolvedPiCandidate[]>([]);
+  const [followPiResolvedOnce, setFollowPiResolvedOnce] = useState(false);
   const [followPiBusy, setFollowPiBusy] = useState(false);
   const [followPiMsg, setFollowPiMsg] = useState<string | null>(null);
+  const activeArticleIdRef = useRef(data.articleId);
+  const resolveAbortRef = useRef<AbortController | null>(null);
   const [fbSaving, setFbSaving] = useState(false);
   const [fbMsg, setFbMsg] = useState<string | null>(null);
   const [exportMsg, setExportMsg] = useState<string | null>(null);
   const [localInsights, setLocalInsights] = useState(insights);
-  const [showAllInsights, setShowAllInsights] = useState(false);
+  const [showAllInsights, setShowAllInsights] = useState(true);
   const [genBusy, setGenBusy] = useState(false);
   const [genMsg, setGenMsg] = useState<string | null>(null);
 
@@ -183,13 +197,88 @@ export function ItemIntelligencePanel({ data, article }: { data: ItemIntelligenc
   const [editNoteContent, setEditNoteContent] = useState("");
 
   useEffect(() => {
+    activeArticleIdRef.current = data.articleId;
+    resolveAbortRef.current?.abort();
+    resolveAbortRef.current = null;
+    setLocalInsights(insights);
+    setShowAllInsights(true);
     setArticleNotes(data.notes ?? []);
     setMatchedPis(data.matchedPis ?? []);
     setShowFollowPi(false);
+    setFollowPiResolving(false);
     setFollowPiMsg(null);
+    setFollowPiCandidates([]);
+    setFollowPiResolvedOnce(false);
+    setFollowPiDomain("wgd_fish");
     setFollowPiName(extractCorrespondingAuthorName(article?.author) ?? "");
     setFollowPiInst(data.enrichment?.institutionName ?? "");
-  }, [data.articleId, data.notes, data.matchedPis]);
+    setFollowPiCountry(data.enrichment?.institutionCountry ?? null);
+    setFollowPiOrcid(data.enrichment?.correspondingOrcid ?? null);
+    setFollowPiOaId(null);
+    setFollowPiRor(data.enrichment?.institutionRor ?? null);
+    return () => {
+      resolveAbortRef.current?.abort();
+    };
+  }, [data.articleId, insights, data.notes, data.matchedPis]);
+
+  const applyPiCandidate = (c: ResolvedPiCandidate) => {
+    if (c.piName) setFollowPiName(c.piName);
+    if (c.institution) setFollowPiInst(c.institution);
+    setFollowPiCountry(c.country ?? null);
+    setFollowPiOrcid(c.orcid ?? null);
+    setFollowPiOaId(c.openalexAuthorId ?? null);
+    setFollowPiRor(c.institutionRor ?? null);
+  };
+
+  const resolvePiInfo = async () => {
+    const reqArticleId = data.articleId;
+    resolveAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    resolveAbortRef.current = ctrl;
+    setFollowPiResolving(true);
+    setFollowPiMsg(null);
+    try {
+      const res = await fetch(`/api/site/evobio/items/${encodeURIComponent(reqArticleId)}/resolve-pi`, {
+        headers: { Accept: "application/json" },
+        signal: ctrl.signal,
+      });
+      if (ctrl.signal.aborted || activeArticleIdRef.current !== reqArticleId) return;
+      if (!res.ok) {
+        setFollowPiMsg("自动识别暂不可用，可手动填写机构后关注。");
+        return;
+      }
+      const json = (await res.json()) as ResolveArticlePiResponse;
+      if (ctrl.signal.aborted || activeArticleIdRef.current !== reqArticleId) return;
+      setFollowPiResolvedOnce(true);
+      setFollowPiDomain(json.inferredDomain);
+      setFollowPiCandidates(json.candidates ?? []);
+      if (json.primary) {
+        applyPiCandidate(json.primary);
+        setFollowPiMsg(
+          json.primary.institution
+            ? `已自动识别：${json.primary.piName} · ${json.primary.institution}`
+            : "已识别作者姓名，暂未检索到机构，请手动补充。",
+        );
+      } else {
+        setFollowPiMsg("暂未自动匹配到单位，可手动填写机构后关注。");
+      }
+    } catch {
+      if (ctrl.signal.aborted || activeArticleIdRef.current !== reqArticleId) return;
+      setFollowPiMsg("自动识别网络异常，请手动补充。");
+    } finally {
+      if (activeArticleIdRef.current === reqArticleId && !ctrl.signal.aborted) {
+        setFollowPiResolving(false);
+      }
+    }
+  };
+
+  const openFollowPiPanel = () => {
+    const next = !showFollowPi;
+    setShowFollowPi(next);
+    if (next && !followPiResolvedOnce) {
+      void resolvePiInfo();
+    }
+  };
 
   const submitFollowPi = async () => {
     if (!followPiName.trim() || !followPiInst.trim()) {
@@ -205,10 +294,11 @@ export function ItemIntelligencePanel({ data, article }: { data: ItemIntelligenc
         body: JSON.stringify({
           piName: followPiName.trim(),
           institution: followPiInst.trim(),
-          country: enrichment?.institutionCountry ?? null,
+          country: followPiCountry ?? enrichment?.institutionCountry ?? null,
           domain: followPiDomain,
-          orcid: enrichment?.correspondingOrcid ?? null,
-          institutionRor: enrichment?.institutionRor ?? null,
+          orcid: followPiOrcid ?? enrichment?.correspondingOrcid ?? null,
+          openalexAuthorId: followPiOaId ?? null,
+          institutionRor: followPiRor ?? enrichment?.institutionRor ?? null,
           relevanceToMe: `从精读论文《${citationInput.title.slice(0, 60)}》一键关注`,
         }),
       });
@@ -223,7 +313,7 @@ export function ItemIntelligencePanel({ data, article }: { data: ItemIntelligenc
       ]);
       invalidatePageReuse("/labs");
       setShowFollowPi(false);
-      setFollowPiMsg(created.synced ? "已关注并完成 OpenAlex 脉络同步。" : "已关注，后续将自动同步最新发文。");
+      setFollowPiMsg(created.synced ? "已关注并完成多源研究脉络同步。" : "已关注，后续将自动同步最新发文。");
     } catch {
       setFollowPiMsg("网络异常，请重试。");
     } finally {
@@ -397,12 +487,7 @@ export function ItemIntelligencePanel({ data, article }: { data: ItemIntelligenc
   const handleDownloadMarkdown = () => {
     const md = buildMarkdownNote(citationInput);
     const key = makeCiteKey(citationInput);
-    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `${key}.md`;
-    a.click();
-    URL.revokeObjectURL(a.href);
+    downloadTextFile(`${key}.md`, md);
     setExportMsg(`已下载 ${key}.md`);
   };
 
@@ -473,23 +558,20 @@ export function ItemIntelligencePanel({ data, article }: { data: ItemIntelligenc
       setFbSaving(false);
     }
   };
-  const insightRows = localInsights
-    ? ([
-        ["核心科学问题", localInsights.coreQuestion],
-        ["理论背景", localInsights.theoryBackground],
-        ["关键假设", localInsights.keyHypothesis],
-        ["研究设计", localInsights.studyDesign],
-        ["核心发现", localInsights.coreFindings],
-        ["创新之处", localInsights.innovation],
-        ["证据边界", localInsights.evidenceBoundary],
-        ["潜在局限", localInsights.limitations],
-        ["方法迁移", localInsights.methodTransfer],
-        ["后续问题", localInsights.openQuestions],
-      ] as Array<[string, string]>).filter(([, v]) => Boolean(v && v.trim()))
-    : [];
-  const HIGHLIGHT_LABELS = new Set(["核心科学问题", "创新之处", "证据边界", "方法迁移"]);
-  const primaryInsightRows = insightRows.filter(([label]) => HIGHLIGHT_LABELS.has(label));
-  const extraInsightRows = insightRows.filter(([label]) => !HIGHLIGHT_LABELS.has(label));
+  const insightFieldCount = localInsights
+    ? [
+        localInsights.coreQuestion,
+        localInsights.theoryBackground,
+        localInsights.keyHypothesis,
+        localInsights.studyDesign,
+        localInsights.coreFindings,
+        localInsights.innovation,
+        localInsights.evidenceBoundary,
+        localInsights.limitations,
+        localInsights.methodTransfer,
+        localInsights.openQuestions,
+      ].filter((v) => Boolean(v && v.trim())).length
+    : 0;
 
   return (
     <section className="mt-7 space-y-4 rounded-xl border border-line bg-surface p-4 lg:p-5">
@@ -597,47 +679,30 @@ export function ItemIntelligencePanel({ data, article }: { data: ItemIntelligenc
         </div>
       )}
 
-      {insightRows.length > 0 ? (
+      {insightFieldCount > 0 && localInsights ? (
         <div className="space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-ui-caption font-semibold text-ink-3">创新思路拆解</h3>
-              {localInsights?.abstractOnly && (
+              <h3 className="text-ui-caption font-semibold text-ink-3">研究逻辑 5 阶段拆解</h3>
+              {localInsights.abstractOnly && (
                 <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-ui-caption text-amber-700 dark:text-amber-300">
                   仅基于摘要初步判断，实验对照与局限需核查全文
                 </span>
               )}
             </div>
-            {extraInsightRows.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setShowAllInsights((v) => !v)}
-                className="text-ui-caption text-accent hover:underline"
-              >
-                {showAllInsights ? "收起其余拆解 ▴" : `展开其余 ${extraInsightRows.length} 项深度拆解 ▾`}
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setShowAllInsights((v) => !v)}
+              className="text-ui-caption text-accent hover:underline"
+            >
+              {showAllInsights ? "精简为 5 步核心 ▴" : "展开完整 5 阶段 ▾"}
+            </button>
           </div>
-          {localInsights && (
-            <InsightLogicChain
-              insights={localInsights}
-              onSelectStep={() => setShowAllInsights(true)}
-            />
-          )}
-          <dl className="grid gap-2.5 md:grid-cols-2">
-            {primaryInsightRows.map(([label, value]) => (
-              <div key={label} className="rounded-lg border border-accent/25 bg-accent/5 p-3">
-                <dt className="text-ui-caption font-semibold text-accent">{label}</dt>
-                <dd className="mt-1 text-ui-caption-lg leading-relaxed text-ink">{value}</dd>
-              </div>
-            ))}
-            {showAllInsights && extraInsightRows.map(([label, value]) => (
-              <div key={label} className="rounded-lg border border-line-soft p-3">
-                <dt className="text-ui-caption font-semibold text-ink-3">{label}</dt>
-                <dd className="mt-1 text-ui-caption-lg leading-relaxed text-ink-2">{value}</dd>
-              </div>
-            ))}
-          </dl>
+          <InsightLogicChain
+            insights={localInsights}
+            expanded={showAllInsights}
+            onSelectStep={() => setShowAllInsights(true)}
+          />
         </div>
       ) : (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-line px-3 py-2.5 text-ui-caption">
@@ -688,10 +753,13 @@ export function ItemIntelligencePanel({ data, article }: { data: ItemIntelligenc
               </>
             ) : (
               <>
-                <span className="text-ink-3">作者未在已关注 PI 列表中</span>
+                <span className="text-ink-3">
+                  作者未在已关注 PI 列表中
+                  {followPiName && followPiInst ? ` · 识别：${followPiName}（${followPiInst}）` : ""}
+                </span>
                 <button
                   type="button"
-                  onClick={() => setShowFollowPi((v) => !v)}
+                  onClick={openFollowPiPanel}
                   className="rounded-full border border-indigo-400/40 bg-surface px-2.5 py-0.5 text-ui-caption font-medium text-indigo-700 hover:bg-indigo-500/10 dark:text-indigo-300"
                 >
                   {showFollowPi ? "收起 ▴" : "+ 关注该 PI"}
@@ -701,40 +769,78 @@ export function ItemIntelligencePanel({ data, article }: { data: ItemIntelligenc
             {followPiMsg && <span className="text-ui-caption text-emerald-700 dark:text-emerald-300">{followPiMsg}</span>}
           </div>
           {showFollowPi && (
-            <div className="flex flex-wrap items-center gap-2 border-t border-indigo-400/20 pt-2 text-ui-caption">
-              <input
-                type="text"
-                value={followPiName}
-                onChange={(e) => setFollowPiName(e.target.value)}
-                placeholder="PI 姓名（建议末位通讯作者）"
-                className="min-w-[140px] flex-1 rounded-md border border-line bg-surface px-2 py-1 text-ink"
-              />
-              <input
-                type="text"
-                value={followPiInst}
-                onChange={(e) => setFollowPiInst(e.target.value)}
-                placeholder="所在机构*"
-                className="min-w-[150px] flex-1 rounded-md border border-line bg-surface px-2 py-1 text-ink"
-              />
-              <select
-                value={followPiDomain}
-                onChange={(e) => setFollowPiDomain(e.target.value as FocalLabDomain)}
-                className="rounded-md border border-line bg-surface px-2 py-1 text-ink"
-              >
-                <option value="wgd_fish">鲑科 / 鱼类 WGD</option>
-                <option value="sex_evolution">性别与性染色体演化</option>
-                <option value="assembly_methods">组装与生信算法</option>
-                <option value="regulatory_singlecell">调控与跨物种单细胞</option>
-                <option value="te_polyploidy_cross">TE / 多倍体 / 跨界方法</option>
-              </select>
-              <button
-                type="button"
-                disabled={followPiBusy}
-                onClick={() => void submitFollowPi()}
-                className="rounded-md bg-indigo-600 px-3 py-1 font-medium text-white hover:opacity-90 disabled:opacity-50"
-              >
-                {followPiBusy ? "关注中..." : "确认关注"}
-              </button>
+            <div className="space-y-2 border-t border-indigo-400/20 pt-2 text-ui-caption">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={followPiName}
+                  onChange={(e) => setFollowPiName(e.target.value)}
+                  placeholder="PI 姓名（建议末位通讯作者）"
+                  className="min-w-[140px] flex-1 rounded-md border border-line bg-surface px-2 py-1 text-ink"
+                />
+                <input
+                  type="text"
+                  value={followPiInst}
+                  onChange={(e) => setFollowPiInst(e.target.value)}
+                  placeholder="所在机构*"
+                  className="min-w-[150px] flex-1 rounded-md border border-line bg-surface px-2 py-1 text-ink"
+                />
+                <select
+                  value={followPiDomain}
+                  onChange={(e) => setFollowPiDomain(e.target.value as FocalLabDomain)}
+                  className="rounded-md border border-line bg-surface px-2 py-1 text-ink"
+                >
+                  <option value="wgd_fish">鲑科 / 鱼类 WGD</option>
+                  <option value="sex_evolution">性别与性染色体演化</option>
+                  <option value="assembly_methods">组装与生信算法</option>
+                  <option value="regulatory_singlecell">调控与跨物种单细胞</option>
+                  <option value="te_polyploidy_cross">TE / 多倍体 / 跨界方法</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={followPiResolving}
+                  onClick={() => void resolvePiInfo()}
+                  className="rounded-md border border-indigo-400/40 bg-surface px-2.5 py-1 text-indigo-700 hover:bg-indigo-500/10 disabled:opacity-50 dark:text-indigo-300"
+                >
+                  {followPiResolving ? "识别中..." : "自动识别单位"}
+                </button>
+                <button
+                  type="button"
+                  disabled={followPiBusy}
+                  onClick={() => void submitFollowPi()}
+                  className="rounded-md bg-indigo-600 px-3 py-1 font-medium text-white hover:opacity-90 disabled:opacity-50"
+                >
+                  {followPiBusy ? "关注中..." : "确认关注"}
+                </button>
+              </div>
+              {followPiCandidates.length > 1 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-ink-4">同名候选：</span>
+                  {followPiCandidates.map((cand, idx) => (
+                    <button
+                      key={`${cand.openalexAuthorId ?? cand.orcid ?? cand.piName}-${idx}`}
+                      type="button"
+                      onClick={() => applyPiCandidate(cand)}
+                      className={`rounded-full border px-2 py-0.5 transition-colors ${
+                        (cand.openalexAuthorId && cand.openalexAuthorId === followPiOaId)
+                          || (!followPiOaId && cand.institution && cand.institution === followPiInst)
+                          ? "border-indigo-500 bg-indigo-500/15 text-indigo-700 dark:text-indigo-300"
+                          : "border-line bg-surface text-ink-2 hover:border-indigo-400"
+                      }`}
+                    >
+                      {cand.piName}
+                      {cand.institution ? ` · ${cand.institution}` : ""}
+                      {cand.worksCount ? ` (${cand.worksCount}篇)` : ""}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {(followPiOrcid || followPiOaId) && (
+                <div className="flex flex-wrap gap-3 text-[11px] text-ink-4">
+                  {followPiOaId && <span className="mono">OpenAlex: {followPiOaId}</span>}
+                  {followPiOrcid && <span className="mono">ORCID: {followPiOrcid}</span>}
+                </div>
+              )}
             </div>
           )}
         </div>

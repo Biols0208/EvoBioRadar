@@ -142,6 +142,7 @@ export function MarkdownPreview({
   let bKey = 0;
 
   while (i < lines.length) {
+    const loopStart = i;
     const line = lines[i]!;
     const trimmed = line.trim();
     if (!trimmed) {
@@ -149,13 +150,16 @@ export function MarkdownPreview({
       continue;
     }
 
-    // Fenced code block
-    const fence = /^```([A-Za-z0-9_+#.-]*)\s*$/.exec(trimmed);
+    // Fenced code block (supports ```{r, fig.width=6}, ```python title="demo", ````, etc.)
+    const fence = /^(`{3,})(.*)$/.exec(trimmed);
     if (fence) {
-      const lang = fence[1] ?? "";
+      const fenceTicks = fence[1]!;
+      const rawInfo = (fence[2] ?? "").trim();
+      const lang = /^[{\s.]*([A-Za-z0-9_+#.-]+)/.exec(rawInfo)?.[1] ?? "";
+      const closeFenceRe = new RegExp(`^\`{${fenceTicks.length},}\\s*$`);
       i++;
       const buf: string[] = [];
-      while (i < lines.length && !/^```\s*$/.test(lines[i]!.trim())) {
+      while (i < lines.length && !closeFenceRe.test(lines[i]!.trim())) {
         buf.push(lines[i++]!);
       }
       if (i < lines.length) i++;
@@ -406,6 +410,10 @@ export function MarkdownPreview({
       ) {
         break;
       }
+      para.push(lines[i++]!.trim());
+    }
+    // Invariant safety guard: guarantee forward progress even on unexpected syntax edge cases.
+    if (para.length === 0 && i === loopStart) {
       para.push(lines[i++]!.trim());
     }
     const k = `b-${bKey++}`;

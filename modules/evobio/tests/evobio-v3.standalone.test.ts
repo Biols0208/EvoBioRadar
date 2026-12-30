@@ -26,9 +26,9 @@ test("all 15 evobio SQL migrations (V2.0 + V3.0) pass online migration safety an
   }
 });
 
-test("config/research_topics.json has 15 unique curated topics", () => {
+test("config/research_topics.json has unique curated topics with keywords", () => {
   const cfg = loadResearchTopicsConfig(REPO_ROOT);
-  assert.equal(cfg.topics.length, 15);
+  assert.ok(cfg.topics.length >= 15);
   const slugs = new Set<string>();
   for (const t of cfg.topics) {
     assert.ok(t.slug && t.name, `missing slug/name`);

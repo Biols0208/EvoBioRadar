@@ -12,6 +12,7 @@ import type { Screen } from "../components/shell/screens";
 import { Timeline } from "../features/feed/Timeline";
 import { HotTopics } from "../features/feed/HotTopics";
 import { MorningBriefingView } from "../features/feed/MorningBriefingView";
+import { ResearchCalendarStrip } from "../features/feed/ResearchCalendarStrip";
 import { TodayBriefingBar } from "../components/ui/TodayBriefingBar";
 import { ActiveFilters, CategoryTabs, FeedBar, SearchField, TagClear } from "../features/feed/Filters";
 import { apiIn, L, localeOf, localizePath, translator, useLocale, useT } from "../lib/i18n";
@@ -122,6 +123,8 @@ export default function Home() {
         <CategoryTabs base="/" category={filters.category} channel={filters.channel} layoutId="home-cat-desk" className="min-w-0" />
         <SearchField keep={filterKeep(filters)} />
       </div>
+
+      {unfiltered && <ResearchCalendarStrip />}
 
       {unfiltered && homeMode === "briefing" ? (
         <MorningBriefingView

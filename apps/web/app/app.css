@@ -814,3 +814,12 @@ details.disclosure[data-closing="1"] > summary .while-closed {
 :root:not([data-theme="dark"]) body:has(.report-shell) {
   background: color-mix(in srgb, var(--bg) 60%, var(--surface));
 }
+
+/* Prevent iOS Safari from auto-zooming the viewport when tapping compact (<16px) form fields on phones. */
+@media (hover: none) and (max-width: 699px) {
+  input,
+  textarea,
+  select {
+    font-size: max(16px, 1em);
+  }
+}
