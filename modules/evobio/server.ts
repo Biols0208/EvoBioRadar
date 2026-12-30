@@ -228,6 +228,7 @@ const PatchLabSchema = z.object({
 
 const ImportLabBibtexSchema = z.object({
   bibtex: z.string().min(10).max(400_000),
+  replace: z.boolean().optional(),
 });
 
 const AddJournalSchema = z.object({
@@ -606,14 +607,15 @@ export const evobioServerModule = defineServerModule({
     const handleLabs = async (req: { query: unknown }, reply: { header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
       const q = (req.query ?? {}) as Record<string, string | undefined>;
       const data = await queryFocalLabs({ domain: q.domain, lab: q.lab });
-      reply.header("Cache-Control", CACHE_CONTROL);
+      // Mutable view backed by in-process focalLabsBaseCache: never hold stale copies in HTTP origin-cache.
+      reply.header("Cache-Control", "private, no-store");
       return reply.send(data);
     };
     const handleLabDetail = async (req: { params: unknown }, reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
       const { slug } = req.params as { slug: string };
       const data = await queryFocalLabs({ lab: slug });
       if (!data.selectedLab) return reply.code(404).send({ code: "lab_not_found" });
-      reply.header("Cache-Control", CACHE_CONTROL);
+      reply.header("Cache-Control", "private, no-store");
       return reply.send(data.selectedLab);
     };
     const handleTrendNetwork = async (req: { query: unknown }, reply: { header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
@@ -1451,7 +1453,7 @@ export const evobioServerModule = defineServerModule({
       const parsed = ImportLabBibtexSchema.safeParse(req.body ?? {});
       if (!parsed.success) return reply.code(400).send({ code: "invalid_bibtex", detail: parsed.error.issues });
       const { slug } = req.params as { slug: string };
-      return reply.send(await importLabBibtex(slug, parsed.data.bibtex));
+      return reply.send(await importLabBibtex(slug, parsed.data.bibtex, { replace: Boolean(parsed.data.replace) }));
     };
     const handleRestoreLab = async (req: { params: unknown; headers: Record<string, unknown>; ip?: string }, reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
       reply.header("Cache-Control", "no-store");

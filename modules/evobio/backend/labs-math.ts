@@ -289,9 +289,56 @@ export function computeLabMetricsFromWorks(
   return { worksCount, citedByCount: citedSum, hIndex: list.length > 0 ? h : null, yearlyWorks };
 }
 
+const TITLE_TOPIC_RULES: ReadonlyArray<{ re: RegExp; topic: string }> = [
+  { re: /\bsex\s+chromosom|\b[wz]w\b|\b[xy]y\b|\bneo-sex\b|性染色体/i, topic: "Sex chromosomes" },
+  { re: /\bsex\s+determin|\bsexual\s+system|\bsex\s+reversal|性别决定/i, topic: "Sex determination" },
+  { re: /\bdosage\s+compensation\b/i, topic: "Dosage compensation" },
+  { re: /\bwhole[- ]genome\s+duplicat|\bwgd\b|\brediploidiz|\bpolyploid|多倍体/i, topic: "Genome duplication" },
+  { re: /\btranspos(?:able\s+element|on|ition)|\bretrovirus|\brepeat\s+sequence|转座子/i, topic: "Transposable elements" },
+  { re: /\b3d\s+genome|\bnuclear\s+architect|\bchromatin|\bheterochromatin|\bhi-c\b|空间构象|染色质/i, topic: "3D genome & chromatin" },
+  { re: /\bgenome\s+assembl|\bt2t\b|\btelomere-to-telomere|\bchromosome-level|基因组组装/i, topic: "Genome assembly" },
+  { re: /\bpangenom|\bpan-genom|泛基因组/i, topic: "Pangenome" },
+  { re: /\bphylogen(?:y|etic|omic)|tree\s+of\s+life|系统发育/i, topic: "Phylogenomics" },
+  { re: /\bsingle[- ]cell|\bscrna|\bscatac|\bspatial\s+transcriptom|单细胞/i, topic: "Single-cell genomics" },
+  { re: /\bcis[- ]regulat|\benhancer|\bregulatory\s+evolution|调控/i, topic: "Gene regulation" },
+  { re: /\bcomparative\s+genomic|比较基因组/i, topic: "Comparative genomics" },
+  { re: /\bspeciat|\bhybridiz|\bintrogression|物种形成/i, topic: "Speciation" },
+  { re: /\bnew\s+gene|\bgene\s+duplicat|\bduplicate\s+gene/i, topic: "Gene duplication" },
+];
+
+/** Zero-token fallback to derive concise topic labels from a paper title when OpenAlex topics are absent. */
+export function inferTopicsFromTitle(title: string): string[] {
+  const out: string[] = [];
+  for (const rule of TITLE_TOPIC_RULES) {
+    if (rule.re.test(title) && !out.includes(rule.topic)) {
+      out.push(rule.topic);
+      if (out.length >= 3) break;
+    }
+  }
+  return out;
+}
+
+/** Lightweight top-journal tie-breaker used ONLY when citedByCount values are equal (e.g., both 0). */
+export function journalPrestigeScore(journal: string | null | undefined): number {
+  const j = (journal ?? "").trim().toLowerCase();
+  if (!j) return 0;
+  if (/^(?:nature|science|cell)$/.test(j)) return 10;
+  if (/nature\s+reviews|nature\s+genetics|nature\s+ecology|nature\s+biotechnology|nature\s+methods/.test(j)) return 9;
+  if (/nature\s+communications|science\s+advances|\bpnas\b|proceedings\s+of\s+the\s+national\s+academy/.test(j)) return 8;
+  if (/molecular\s+biology\s+and\s+evolution|genome\s+research|genome\s+biology(?!\s+and\s+evolution)|systematic\s+biology|plos\s+biology|current\s+biology|national\s+science\s+review|natl\.?\s*sci\.?\s*rev/.test(j)) return 7;
+  if (/genome\s+biology\s+and\s+evolution|gigascience|molecular\s+ecology\s+resources|plos\s+genetics|molecular\s+systems\s+biology|journal\s+of\s+genetics\s+and\s+genomics/.test(j)) return 6;
+  return 0;
+}
+
+function compareFoundationalWork(a: LabWorkItem, b: LabWorkItem): number {
+  return (b.citedByCount - a.citedByCount)
+    || (journalPrestigeScore(b.journal) - journalPrestigeScore(a.journal))
+    || ((b.year ?? 0) - (a.year ?? 0));
+}
+
 /**
  * Build a 3-era chronological research trajectory timeline from a lab's works
- * (早期奠基 2017–2019 / 中期拓展 2020–2022 / 近期前沿 2023–当前) plus foundational & recent lists.
+ * (早期奠基 <=2019 / 中期拓展 2020–2022 / 近期前沿 2023–当前) plus foundational & recent lists.
  */
 export function buildLabTrajectory(works: readonly LabWorkItem[]): {
   topicEvolution: LabEraItem[];
@@ -303,26 +350,32 @@ export function buildLabTrajectory(works: readonly LabWorkItem[]): {
   const list = Array.from(unique.values());
 
   const eras: Array<{ era: string; label: string; yearRange: string; min: number; max: number }> = [
-    { era: "early", label: "早期奠基", yearRange: "2017–2019", min: 2017, max: 2019 },
+    { era: "early", label: "早期奠基", yearRange: "2017–2019", min: 1900, max: 2019 },
     { era: "mid", label: "中期拓展", yearRange: "2020–2022", min: 2020, max: 2022 },
     { era: "recent", label: "近期前沿", yearRange: "2023–至今", min: 2023, max: 2100 },
   ];
 
   const topicEvolution: LabEraItem[] = eras.map((e) => {
     const inEra = list.filter((w) => w.year !== null && w.year >= e.min && w.year <= e.max);
+    let yearRange = e.yearRange;
+    if (e.era === "early" && inEra.length > 0) {
+      const minYear = Math.min(...inEra.map((w) => w.year!));
+      if (minYear < 2017) yearRange = `${minYear}–2019`;
+    }
     const freq = new Map<string, number>();
     for (const w of inEra) {
-      for (const t of w.topics) freq.set(t, (freq.get(t) ?? 0) + 1);
+      const topics = w.topics && w.topics.length > 0 ? w.topics : inferTopicsFromTitle(w.title);
+      for (const t of topics) freq.set(t, (freq.get(t) ?? 0) + 1);
     }
     const topTopics = Array.from(freq.entries())
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
       .slice(0, 5)
       .map(([name]) => name);
-    const highlightWork = [...inEra].sort((a, b) => b.citedByCount - a.citedByCount)[0] ?? null;
+    const highlightWork = [...inEra].sort(compareFoundationalWork)[0] ?? null;
     return {
       era: e.era,
       label: e.label,
-      yearRange: e.yearRange,
+      yearRange,
       worksCount: inEra.length,
       topTopics,
       highlightWork,
@@ -330,13 +383,135 @@ export function buildLabTrajectory(works: readonly LabWorkItem[]): {
   });
 
   const foundationalWorks = [...list]
-    .sort((a, b) => b.citedByCount - a.citedByCount)
+    .sort(compareFoundationalWork)
     .slice(0, 8);
   const recentWorks = [...list]
-    .sort((a, b) => (b.publishedDate || `${b.year ?? 0}-00-00`).localeCompare(a.publishedDate || `${a.year ?? 0}-00-00`) || b.citedByCount - a.citedByCount)
+    .sort((a, b) => (b.publishedDate || `${b.year ?? 0}-00-00`).localeCompare(a.publishedDate || `${a.year ?? 0}-00-00`) || compareFoundationalWork(a, b))
     .slice(0, 10);
 
   return { topicEvolution, foundationalWorks, recentWorks };
+}
+
+const BIO_DOMAIN_RE = /\b(?:genom\w*|chromosom\w*|gene|genes|genetic\w*|evolut\w*|phylogen\w*|transcriptom\w*|single[- ]cell|chromatin|epigen\w*|transpos\w*|retrotranspos\w*|dna|rna|protein\w*|species|speciation|biodiversity|ecolog\w*|fish|fishes|teleost|salmonid|avian|bird|birds|reptil\w*|snake|insect|drosophila|mammal\w*|vertebrate\w*|chordat\w*|biolog\w*|bioinformatic\w*|sequenc\w*|assembl\w*|annotat\w*|selection|mutation\w*|population\w*|hybrid\w*|introgress\w*|polyploid\w*|sex\s+determin\w*|dosage\s+compensation|allele|ortholog\w*|synteny|enhancer|regulatory|proteom\w*|metabolom\w*|microbiom\w*|pathogen|virolog\w*|embryo\w*|spermatogen\w*|mitochondr\w*)\b|遗传|基因|进化|演化|染色体|物种|鱼类|动物|植物|细胞|生物|转录组|测序|组装|系统发育|转座子/i;
+
+const OFF_TOPIC_DOMAIN_RE = /\b(?:semiconductor\w*|lithium[- ]ion|photocataly\w*|concrete|asphalt|bridge\s+engineering|power\s+grid|stock\s+market|portfolio\s+optimiz\w*|wireless\s+sensor|antenna\w*|blockchain|autonomous\s+driving|facial\s+recognition|steel\s+corrosion|nursing\s+care|dental\s+implant|orthopedic\s+surgery|laparoscopic|anesthesia|chemotherapy\s+nursing|transformer\s+winding|photovoltaic|catalyst\s+electrode|supercapacitor|concrete\s+beam)\b/i;
+
+const ANCHOR_STOPWORDS = new Set([
+  "the", "and", "for", "with", "from", "that", "this", "into", "over", "under", "across", "during", "between",
+  "through", "using", "based", "analysis", "study", "studies", "review", "new", "role", "roles", "effect",
+  "effects", "reveal", "reveals", "revealed", "insights", "insight", "landscape", "mechanism", "mechanisms",
+  "perspective", "brief", "diverse", "dynamic", "evolution", "evolutionary", "genome", "genomes", "genomic",
+  "genomics", "gene", "genes", "biology", "biological", "science", "nature", "research",
+]);
+
+/**
+ * Zero-token off-topic homonym filter for supplementary works (OpenAlex / Europe PMC).
+ * Always preserves Google Scholar (`bib:*`), ORCID-trusted IDs, and works matching the Scholar anchor set.
+ */
+export function filterLabWorksByDomain(
+  works: readonly LabWorkItem[],
+  ctx: {
+    focusAreas?: readonly string[] | null;
+    anchorWorks?: readonly LabWorkItem[] | null;
+    trustedIds?: ReadonlySet<string>;
+  } = {},
+): { kept: LabWorkItem[]; droppedCount: number } {
+  const anchors = ctx.anchorWorks ?? [];
+  const focus = ctx.focusAreas ?? [];
+  const anchorDois = new Set(anchors.map((w) => normDoiKey(w.doi)).filter(Boolean));
+  const anchorTitles = new Set(anchors.map((w) => normTitleMatchKey(w.title)).filter((t) => t.length >= 16));
+
+  const anchorKeywords = new Set<string>();
+  const collectTokens = (text: string) => {
+    for (const tok of text.toLowerCase().split(/[^a-z0-9\u4e00-\u9fff]+/)) {
+      if (tok.length >= 5 && !ANCHOR_STOPWORDS.has(tok) && !/^\d+$/.test(tok)) {
+        anchorKeywords.add(tok);
+      } else if (/[\u4e00-\u9fff]{2,}/.test(tok)) {
+        anchorKeywords.add(tok);
+      }
+    }
+  };
+  for (const fa of focus) collectTokens(fa);
+  for (const aw of anchors) {
+    collectTokens(aw.title);
+    for (const tp of aw.topics ?? []) collectTokens(tp);
+  }
+
+  const strictAnchorMode = anchors.length >= 3 || focus.length > 0;
+  const kept: LabWorkItem[] = [];
+  let droppedCount = 0;
+
+  for (const w of works) {
+    const doiKey = normDoiKey(w.doi);
+    const titleKey = normTitleMatchKey(w.title);
+    if (
+      w.id.startsWith("bib:")
+      || ctx.trustedIds?.has(w.id)
+      || (doiKey && anchorDois.has(doiKey))
+      || (titleKey.length >= 16 && anchorTitles.has(titleKey))
+    ) {
+      kept.push(w);
+      continue;
+    }
+
+    const haystack = `${w.title} ${w.journal ?? ""} ${(w.topics ?? []).join(" ")} ${w.abstractSnippet ?? ""}`;
+    const bioHit = BIO_DOMAIN_RE.test(haystack);
+    const offTopicHit = OFF_TOPIC_DOMAIN_RE.test(haystack);
+    let anchorKwHit = false;
+    if (anchorKeywords.size > 0) {
+      const lower = haystack.toLowerCase();
+      for (const kw of anchorKeywords) {
+        if (lower.includes(kw)) {
+          anchorKwHit = true;
+          break;
+        }
+      }
+    }
+
+    if (offTopicHit && !bioHit && !anchorKwHit) {
+      droppedCount++;
+      continue;
+    }
+    if (strictAnchorMode && !bioHit && !anchorKwHit) {
+      droppedCount++;
+      continue;
+    }
+    kept.push(w);
+  }
+
+  return { kept, droppedCount };
+}
+
+/**
+ * Cross-verify an OpenAlex author profile against a PI's imported Google Scholar skeleton.
+ * Rejects mega-homonym aggregated profiles (e.g. 3,600+ works for common Chinese names) or profiles with <2 overlapping works.
+ */
+export function isOpenAlexProfileTrustedByScholar(opts: {
+  scholarWorks: readonly LabWorkItem[];
+  openAlexWorks: readonly LabWorkItem[];
+  openAlexTotalWorksCount: number;
+  hasOrcid: boolean;
+}): { trusted: boolean; overlapCount: number; reason?: string } {
+  if (opts.scholarWorks.length < 5) {
+    return { trusted: true, overlapCount: 0 };
+  }
+  const scholarDois = new Set(opts.scholarWorks.map((w) => normDoiKey(w.doi)).filter(Boolean));
+  const scholarTitles = new Set(opts.scholarWorks.map((w) => normTitleMatchKey(w.title)).filter((t) => t.length >= 16));
+  let overlapCount = 0;
+  for (const w of opts.openAlexWorks) {
+    const d = normDoiKey(w.doi);
+    const t = normTitleMatchKey(w.title);
+    if ((d && scholarDois.has(d)) || (t.length >= 16 && scholarTitles.has(t))) {
+      overlapCount++;
+    }
+  }
+  if (opts.openAlexTotalWorksCount > 1000 && !opts.hasOrcid) {
+    return { trusted: false, overlapCount, reason: "mega_homonym_count" };
+  }
+  if (opts.openAlexWorks.length > 0 && overlapCount < 2) {
+    return { trusted: false, overlapCount, reason: "low_scholar_overlap" };
+  }
+  return { trusted: true, overlapCount };
 }
 
 function normDoiKey(raw: string | null | undefined): string {
@@ -519,41 +694,55 @@ export function mergeBibtexIntoLabData(
     topicEvolution: readonly LabEraItem[];
   },
   incoming: readonly LabWorkItem[],
+  opts: { replace?: boolean; focusAreas?: readonly string[] | null } = {},
 ): {
   added: number;
   updated: number;
   stored: number;
   worksCount: number;
+  citedByCount: number;
+  hIndex: number | null;
+  yearlyWorks: Record<string, number>;
   recentWorks: LabWorkItem[];
   foundationalWorks: LabWorkItem[];
   topicEvolution: LabEraItem[];
 } {
-  const prevExisting = mergeMultiSourceLabWorks([
-    existing.recentWorks,
-    existing.foundationalWorks,
-    existing.topicEvolution.map((e) => e.highlightWork).filter((w): w is LabWorkItem => Boolean(w)),
-  ]);
+  const replace = Boolean(opts.replace);
+  const rawPrev = replace
+    ? []
+    : mergeMultiSourceLabWorks([
+        existing.recentWorks,
+        existing.foundationalWorks,
+        existing.topicEvolution.map((e) => e.highlightWork).filter((w): w is LabWorkItem => Boolean(w)),
+      ]);
+  // When pasting a real Scholar list (>=3 works), automatically drop previously stored off-topic homonyms.
+  const prevExisting = !replace && incoming.length >= 3
+    ? filterLabWorksByDomain(rawPrev, { focusAreas: opts.focusAreas, anchorWorks: incoming }).kept
+    : rawPrev;
   const prevByKey = new Set(prevExisting.map((w) => normDoiKey(w.doi) || normTitleMatchKey(w.title)).filter(Boolean));
-  const combined = mergeMultiSourceLabWorks([prevExisting, incoming]);
-  const added = Math.max(0, combined.length - prevExisting.length);
-  const updated = Math.max(0, incoming.length - added);
+  const combined = replace
+    ? mergeMultiSourceLabWorks([incoming])
+    : mergeMultiSourceLabWorks([prevExisting, incoming]);
+  const added = replace ? combined.length : Math.max(0, combined.length - prevExisting.length);
+  const updated = replace ? 0 : Math.max(0, incoming.length - added);
 
   const newlyAddedKeys = new Set<string>();
   for (const w of incoming) {
     const k = normDoiKey(w.doi) || normTitleMatchKey(w.title);
-    if (k && !prevByKey.has(k)) newlyAddedKeys.add(k);
+    if (k && (replace || !prevByKey.has(k))) newlyAddedKeys.add(k);
   }
 
   const rebuilt = buildLabTrajectory(combined);
+  const derivedMetrics = computeLabMetricsFromWorks(combined);
   const existingEraTotal = existing.topicEvolution.reduce((acc, e) => acc + Math.max(0, e.worksCount), 0);
 
   let topicEvolution: LabEraItem[];
-  if (existing.topicEvolution.length === 0 || existingEraTotal < prevExisting.length) {
+  if (replace || existing.topicEvolution.length === 0 || existingEraTotal < prevExisting.length) {
     topicEvolution = rebuilt.topicEvolution;
   } else {
-    // Keep OpenAlex-derived era counts & topTopics intact; increment only for newly added BibTeX items.
+    // Preserve OpenAlex-derived era counts & topTopics while updating yearRange, new topics, and highlightWork.
     const eraRanges: Record<string, [number, number]> = {
-      early: [2017, 2019],
+      early: [1900, 2019],
       mid: [2020, 2022],
       recent: [2023, 2100],
     };
@@ -561,15 +750,30 @@ export function mergeBibtexIntoLabData(
       const k = normDoiKey(w.doi) || normTitleMatchKey(w.title);
       return k && newlyAddedKeys.has(k);
     });
+    const rebuiltByEra = new Map(rebuilt.topicEvolution.map((e) => [e.era, e]));
     topicEvolution = existing.topicEvolution.map((era) => {
       const range = eraRanges[era.era];
+      const rebuiltEra = rebuiltByEra.get(era.era);
       if (!range) return era;
       const inEra = newItems.filter((w) => w.year !== null && w.year >= range[0] && w.year <= range[1]);
-      if (inEra.length === 0) return era;
+      const incomingTopics = inEra.flatMap((w) => w.topics ?? []);
+      const nextTopTopics = era.topTopics.length > 0
+        ? [...new Set([...era.topTopics, ...incomingTopics])].slice(0, 5)
+        : (rebuiltEra?.topTopics ?? []);
+      const nextHighlight = !era.highlightWork
+        ? (rebuiltEra?.highlightWork ?? inEra[0] ?? null)
+        : (rebuiltEra?.highlightWork && compareFoundationalWork(rebuiltEra.highlightWork, era.highlightWork) < 0
+          ? rebuiltEra.highlightWork
+          : era.highlightWork);
+      const nextYearRange = era.era === "early" && rebuiltEra?.yearRange && rebuiltEra.yearRange < era.yearRange
+        ? rebuiltEra.yearRange
+        : era.yearRange;
       return {
         ...era,
-        worksCount: era.worksCount + inEra.length,
-        highlightWork: era.highlightWork ?? inEra[0] ?? null,
+        yearRange: nextYearRange,
+        worksCount: Math.max(era.worksCount + inEra.length, rebuiltEra?.worksCount ?? 0),
+        topTopics: nextTopTopics,
+        highlightWork: nextHighlight,
       };
     });
   }
@@ -590,7 +794,7 @@ export function mergeBibtexIntoLabData(
       return w.id.startsWith("bib:") || newlyAddedKeys.has(k);
     }),
   );
-  const recentWorks = sortNewest([...baseRecent, ...extraBibWorks]).slice(0, 25);
+  const recentWorks = sortNewest([...baseRecent, ...extraBibWorks]).slice(0, 120);
 
   const merged = mergePreservedTitleZh(
     { topicEvolution, foundationalWorks: rebuilt.foundationalWorks, recentWorks },
@@ -614,7 +818,10 @@ export function mergeBibtexIntoLabData(
     added,
     updated,
     stored,
-    worksCount: Math.max(existing.worksCount + added, combined.length),
+    worksCount: replace ? combined.length : Math.max(existing.worksCount + added, combined.length),
+    citedByCount: derivedMetrics.citedByCount,
+    hIndex: derivedMetrics.hIndex,
+    yearlyWorks: derivedMetrics.yearlyWorks,
     recentWorks: merged.recentWorks,
     foundationalWorks: merged.foundationalWorks,
     topicEvolution: merged.topicEvolution,
@@ -827,7 +1034,209 @@ function parseBibtexFields(body: string): Record<string, string> {
   return fields;
 }
 
-/** Parse Google Scholar (or general) BibTeX text into LabWorkItem records. */
+function cleanScholarTitle(raw: string): string {
+  return raw
+    .replace(/<\s*\/?\s*[a-z][^>]*>/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function extractDoiFromUrl(rawUrl: string): string | null {
+  let decoded = rawUrl.trim();
+  if (!decoded) return null;
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch {
+    // Keep original if percent-encoding is malformed
+  }
+  const idMatch = /[?&]id=(10\.\d{4,9}\/[^&\s#]+)/i.exec(decoded);
+  if (idMatch?.[1]) {
+    return normDoiKey(idMatch[1].replace(/(?:\.(?:pdf|full|html?))+$/i, "")) || null;
+  }
+  const natureMatch = /nature\.com\/articles\/((?:s\d+-\d+-\d+-[\w-]+|ncomms\d+))(?:\.pdf)?/i.exec(decoded);
+  if (natureMatch?.[1]) {
+    return normDoiKey(`10.1038/${natureMatch[1]}`) || null;
+  }
+  const doiMatch = /(10\.\d{4,9}\/[^\s"'<>?#]+)/i.exec(decoded);
+  if (!doiMatch?.[1]) return null;
+  let doi = doiMatch[1].replace(/[.,;:)\]]+$/, "");
+  // Strip OUP trailing asset id / pdf filename (e.g. 10.1093/gbe/evag254/74495358/evag254.pdf -> 10.1093/gbe/evag254)
+  doi = doi.replace(/\/\d{5,}(?:\/[^/]+\.pdf)?$/i, "");
+  // Strip common publisher path suffixes
+  doi = doi.replace(/\/(?:full|pdf|abstract|meta|epdf|fulltext|html)$/i, "");
+  doi = doi.replace(/(?:\.(?:pdf|full\.html|full|html?))+$/i, "");
+  return normDoiKey(doi) || null;
+}
+
+function parseScholarVenueLine(line: string): { journal: string | null; year: number | null } {
+  const cleaned = line.replace(/\s+/g, " ").trim();
+  if (!cleaned) return { journal: null, year: null };
+  const yearMatch = /(?:,\s*|\s+)((?:19|20)\d{2})\s*$/.exec(cleaned);
+  const yearNum = yearMatch ? Number.parseInt(yearMatch[1]!, 10) : NaN;
+  const year = Number.isInteger(yearNum) && yearNum >= 1900 && yearNum <= 2100 ? yearNum : null;
+  let venue = yearMatch ? cleaned.slice(0, yearMatch.index).trim() : cleaned;
+  // Strip trailing volume/issue/page/article tokens (e.g. "18 (12), evag254", "376 …", "47 (2), 183-199")
+  venue = venue
+    .replace(/[,\s]+\d+\s*(?:\([^)]*\))?(?:[,\s]+[\w–—-]+)?(?:\s*…|\s*\.\.\.)?\s*$/u, "")
+    .replace(/[,\s…]+$/u, "")
+    .trim();
+  return { journal: venue || null, year };
+}
+
+const PUBLIC_ACCESS_BOILERPLATE_RE = /^(?:public\s+access|view\s+all|\d+\s+articles?|available|not\s+available|based\s+on\s+funding\s+mandates|articles\s+with\s+public\s+access\s+mandates|not\s+available\s+anywhere\b.*|articles\s+and\s+availability\s+status\s+on\s+this\s+page\b.*)$/i;
+
+function makeBibWorkId(title: string, year: number | null, doi: string | null): string {
+  if (doi) return `bib:${doi}`;
+  const digest = createHash("sha1").update(`${title.toLowerCase()}|${year ?? ""}`).digest("hex").slice(0, 12);
+  return `bib:${digest}`;
+}
+
+/** Parse Google Scholar "Public access → View all" copy-pasted plain text into LabWorkItem records. */
+export function parseScholarPublicAccessWorks(text: string): LabWorkItem[] {
+  const lines = text.replace(/\r/g, "").split("\n").map((l) => l.trim());
+  const works: LabWorkItem[] = [];
+  let buf: string[] = [];
+
+  const flushBlock = (url: string | null) => {
+    const cleaned = buf.filter((l) => l && !PUBLIC_ACCESS_BOILERPLATE_RE.test(l));
+    buf = [];
+    if (cleaned.length < 2) return;
+    // Skip trailing header name line like "Qi Zhou (周琦)" left right before the first real paper block
+    const venueIdx = cleaned.length - 1;
+    let titleIdx = 0;
+    if (cleaned.length >= 4 && /\([^)]*[\u4e00-\u9fff]+[^)]*\)$/.test(cleaned[0]!) && cleaned[0]!.length < 40) {
+      titleIdx = 1;
+    }
+    const content = cleaned.slice(titleIdx, venueIdx + 1);
+    if (content.length < 2) return;
+    const rawTitle = content[0]!;
+    const title = cleanScholarTitle(rawTitle);
+    if (!title || title.length < 5) return;
+    const venueLine = content[content.length - 1]!;
+    const { journal, year } = parseScholarVenueLine(venueLine);
+    const authorsLine = content.length >= 3 ? content.slice(1, -1).join(", ") : "";
+    const authors = authorsLine ? trimSnippet(authorsLine.replace(/\s+/g, " ").trim(), 140) : null;
+    const doi = url ? extractDoiFromUrl(url) : null;
+    const finalUrl = url || (doi ? `https://doi.org/${doi}` : null);
+    works.push({
+      id: makeBibWorkId(title, year, doi),
+      title,
+      year,
+      doi,
+      url: finalUrl,
+      journal,
+      citedByCount: 0,
+      topics: [],
+      publishedDate: year ? `${year}-01-01` : null,
+      authors,
+      abstractSnippet: null,
+      pubType: "article",
+      isOpenAccess: Boolean(url),
+    });
+  };
+
+  for (const line of lines) {
+    if (!line) continue;
+    const availMatch = /^Available\s+at:\s*(https?:\/\/\S+)/i.exec(line);
+    if (availMatch?.[1]) {
+      flushBlock(availMatch[1].trim());
+      continue;
+    }
+    if (/^Not\s+available\b/i.test(line)) {
+      if (buf.length >= 3 && !PUBLIC_ACCESS_BOILERPLATE_RE.test(line)) {
+        flushBlock(null);
+      }
+      continue;
+    }
+    if (PUBLIC_ACCESS_BOILERPLATE_RE.test(line)) {
+      if (buf.length > 0 && /^Articles\s+and\s+availability/i.test(line)) buf = [];
+      continue;
+    }
+    buf.push(line);
+  }
+  return works;
+}
+
+const SCHOLAR_LIST_BOILERPLATE_RE = /^(?:title|cited\s+by|year|follow|show\s+more|verified\s+email\b.*|co-authors|view\s+all|public\s+access|articles|citations|h-index|i10-index|all|since\s+\d{4})$/i;
+
+/** Parse Google Scholar homepage publication table copy-paste (title / authors / venue / cited / year). */
+export function parseScholarProfileListWorks(text: string): LabWorkItem[] {
+  const lines = text
+    .replace(/\r/g, "")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l && !SCHOLAR_LIST_BOILERPLATE_RE.test(l));
+  const works: LabWorkItem[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i]!;
+    // Match trailing "cited\tyear" or separate numeric cited + year lines after a 3-line [title, authors, venue] block
+    const tabMatch = /^(\d[\d,]*)\t+((?:19|20)\d{2})$/.exec(line);
+    if (tabMatch && i >= 3) {
+      const title = cleanScholarTitle(lines[i - 3]!);
+      const authors = trimSnippet(lines[i - 2]!, 140) || null;
+      const venueInfo = parseScholarVenueLine(lines[i - 1]!);
+      const citedByCount = Number.parseInt(tabMatch[1]!.replace(/,/g, ""), 10) || 0;
+      const year = venueInfo.year ?? (Number.parseInt(tabMatch[2]!, 10) || null);
+      if (title.length >= 6 && !/^\d/.test(title)) {
+        works.push({
+          id: makeBibWorkId(title, year, null),
+          title,
+          year,
+          doi: null,
+          url: null,
+          journal: venueInfo.journal,
+          citedByCount,
+          topics: [],
+          publishedDate: year ? `${year}-01-01` : null,
+          authors,
+          abstractSnippet: null,
+          pubType: "article",
+          isOpenAccess: false,
+        });
+      }
+      i++;
+      continue;
+    }
+    if (/^((?:19|20)\d{2})$/.test(line) && i >= 3) {
+      const prevLine = lines[i - 1]!;
+      const maybeCited = /^\d[\d,]*$/.test(prevLine) && i >= 4;
+      const venueIdx = maybeCited ? i - 2 : i - 1;
+      const authorsIdx = venueIdx - 1;
+      const titleIdx = authorsIdx - 1;
+      const title = cleanScholarTitle(lines[titleIdx]!);
+      const venueLine = lines[venueIdx]!;
+      if (title.length >= 8 && !/^\d/.test(title) && !/^((?:19|20)\d{2})$/.test(venueLine)) {
+        const authors = trimSnippet(lines[authorsIdx]!, 140) || null;
+        const venueInfo = parseScholarVenueLine(venueLine);
+        const year = Number.parseInt(line, 10);
+        const citedByCount = maybeCited ? (Number.parseInt(prevLine.replace(/,/g, ""), 10) || 0) : 0;
+        works.push({
+          id: makeBibWorkId(title, year, null),
+          title,
+          year,
+          doi: null,
+          url: null,
+          journal: venueInfo.journal,
+          citedByCount,
+          topics: [],
+          publishedDate: `${year}-01-01`,
+          authors,
+          abstractSnippet: null,
+          pubType: "article",
+          isOpenAccess: false,
+        });
+        i++;
+        continue;
+      }
+    }
+    i++;
+  }
+  return works;
+}
+
+/** Parse Google Scholar BibTeX, "Public access → View all" text, or profile list paste into LabWorkItem records. */
 export function parseScholarBibtexWorks(bibtex: string): LabWorkItem[] {
   const src = bibtex.trim();
   if (!src) return [];
@@ -835,74 +1244,80 @@ export function parseScholarBibtexWorks(bibtex: string): LabWorkItem[] {
   let i = 0;
   const n = src.length;
 
-  while (i < n) {
-    const at = src.indexOf("@", i);
-    if (at === -1) break;
-    i = at + 1;
-    let type = "";
-    while (i < n && /[A-Za-z]/.test(src[i]!)) {
-      type += src[i]!;
-      i++;
-    }
-    const lowerType = type.toLowerCase();
-    while (i < n && /\s/.test(src[i]!)) i++;
-    if (i >= n || (src[i] !== "{" && src[i] !== "(")) continue;
-    const openCh = src[i]!;
-    const closeCh = openCh === "{" ? "}" : ")";
-    i++;
-    let depth = 0;
-    const bodyStart = i;
+  if (/@[A-Za-z]+\s*[{(]/.test(src)) {
     while (i < n) {
-      const ch = src[i]!;
-      if (ch === "\\" && i + 1 < n) {
-        i += 2;
-        continue;
+      const at = src.indexOf("@", i);
+      if (at === -1) break;
+      i = at + 1;
+      let type = "";
+      while (i < n && /[A-Za-z]/.test(src[i]!)) {
+        type += src[i]!;
+        i++;
       }
-      if (ch === openCh) depth++;
-      else if (ch === closeCh) {
-        if (depth === 0) break;
-        depth--;
-      }
+      const lowerType = type.toLowerCase();
+      while (i < n && /\s/.test(src[i]!)) i++;
+      if (i >= n || (src[i] !== "{" && src[i] !== "(")) continue;
+      const openCh = src[i]!;
+      const closeCh = openCh === "{" ? "}" : ")";
       i++;
+      let depth = 0;
+      const bodyStart = i;
+      while (i < n) {
+        const ch = src[i]!;
+        if (ch === "\\" && i + 1 < n) {
+          i += 2;
+          continue;
+        }
+        if (ch === openCh) depth++;
+        else if (ch === closeCh) {
+          if (depth === 0) break;
+          depth--;
+        }
+        i++;
+      }
+      const rawEntry = src.slice(bodyStart, i);
+      i++;
+
+      if (!lowerType || lowerType === "comment" || lowerType === "preamble" || lowerType === "string") continue;
+      const firstComma = rawEntry.indexOf(",");
+      if (firstComma === -1) continue;
+      const fields = parseBibtexFields(rawEntry.slice(firstComma + 1));
+      const title = cleanScholarTitle(fields.title ?? "");
+      if (!title) continue;
+
+      const yearRaw = fields.year ? Number.parseInt(fields.year, 10) : NaN;
+      const year = Number.isInteger(yearRaw) && yearRaw >= 1900 && yearRaw <= 2100 ? yearRaw : null;
+      const doi = normDoiKey(fields.doi) || (fields.url ? extractDoiFromUrl(fields.url) : null) || null;
+      const rawUrl = fields.url && /^https?:\/\//i.test(fields.url) ? fields.url : null;
+      const url = doi ? `https://doi.org/${doi}` : rawUrl;
+      const journal = (fields.journal || fields.booktitle || fields.publisher || fields.school || "").trim() || null;
+      const rawAuthors = (fields.author || "").replace(/\s+and\s+/gi, ", ").trim();
+      const authors = rawAuthors ? trimSnippet(rawAuthors, 140) : null;
+      const id = makeBibWorkId(title, year, doi);
+
+      entries.push({
+        id,
+        title,
+        year,
+        doi,
+        url,
+        journal,
+        citedByCount: 0,
+        topics: [],
+        publishedDate: year ? `${year}-01-01` : null,
+        authors,
+        abstractSnippet: fields.abstract ? trimSnippet(fields.abstract, 280) : null,
+        pubType: lowerType === "article" ? "article" : lowerType,
+        isOpenAccess: false,
+      });
     }
-    const rawEntry = src.slice(bodyStart, i);
-    i++;
-
-    if (!lowerType || lowerType === "comment" || lowerType === "preamble" || lowerType === "string") continue;
-    const firstComma = rawEntry.indexOf(",");
-    if (firstComma === -1) continue;
-    const fields = parseBibtexFields(rawEntry.slice(firstComma + 1));
-    const title = (fields.title ?? "").trim();
-    if (!title) continue;
-
-    const yearRaw = fields.year ? Number.parseInt(fields.year, 10) : NaN;
-    const year = Number.isInteger(yearRaw) && yearRaw >= 1900 && yearRaw <= 2100 ? yearRaw : null;
-    const doi = normDoiKey(fields.doi) || null;
-    const rawUrl = fields.url && /^https?:\/\//i.test(fields.url) ? fields.url : null;
-    const url = doi ? `https://doi.org/${doi}` : rawUrl;
-    const journal = (fields.journal || fields.booktitle || fields.publisher || fields.school || "").trim() || null;
-    const rawAuthors = (fields.author || "").replace(/\s+and\s+/gi, ", ").trim();
-    const authors = rawAuthors ? trimSnippet(rawAuthors, 140) : null;
-    const digest = createHash("sha1").update(`${title.toLowerCase()}|${year ?? ""}`).digest("hex").slice(0, 12);
-    const id = doi ? `bib:${doi}` : `bib:${digest}`;
-
-    entries.push({
-      id,
-      title,
-      year,
-      doi,
-      url,
-      journal,
-      citedByCount: 0,
-      topics: [],
-      publishedDate: year ? `${year}-01-01` : null,
-      authors,
-      abstractSnippet: fields.abstract ? trimSnippet(fields.abstract, 280) : null,
-      pubType: lowerType === "article" ? "article" : lowerType,
-      isOpenAccess: false,
-    });
   }
-  return entries;
+
+  const publicAccess = /Available\s+at:\s*https?:\/\//i.test(src) ? parseScholarPublicAccessWorks(src) : [];
+  if (entries.length > 0 || publicAccess.length > 0) {
+    return mergeMultiSourceLabWorks([entries, publicAccess]);
+  }
+  return mergeMultiSourceLabWorks([parseScholarProfileListWorks(src)]);
 }
 
 function normTitleMatchKey(title: string): string {

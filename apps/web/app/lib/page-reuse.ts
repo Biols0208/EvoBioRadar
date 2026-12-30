@@ -11,13 +11,14 @@ export function hasFreshPage(url: URL): boolean {
   return deadlineOf(pages.get(addressOf(url))) > Date.now();
 }
 
-export function invalidatePageReuse(pathnamePrefix?: string): void {
+export function invalidatePageReuse(pathnamePrefix?: string | readonly string[]): void {
   if (!pathnamePrefix) {
     pages.clear();
     return;
   }
+  const prefixes = Array.isArray(pathnamePrefix) ? pathnamePrefix : [pathnamePrefix];
   for (const k of [...pages.keys()]) {
-    if (k === pathnamePrefix || k.startsWith(`${pathnamePrefix}?`) || k.startsWith(`${pathnamePrefix}/`)) {
+    if (prefixes.some((p) => k === p || k.startsWith(`${p}?`) || k.startsWith(`${p}/`))) {
       pages.delete(k);
     }
   }

@@ -18,7 +18,7 @@ import {
   parseScholarBibtexWorks,
 } from "./labs-math.ts";
 import { parseCrossrefWork, parseEuropePmcSearch, parseOpenAlexWork } from "./enrichment-parsers.ts";
-import { syncLabRecord, translateLabWorksTitles } from "./labs-sync.ts";
+import { enrichLabWorksByDoiViaOpenAlex, syncLabRecord, translateLabWorksTitles } from "./labs-sync.ts";
 import { invalidatePiMatcherCache } from "./queries.ts";
 import {
   buildCustomJournalSourceConfig,
@@ -340,11 +340,12 @@ export async function syncSingleFocalLab(slug: string): Promise<{ ok: boolean; w
     orcid: string | null;
     openalex_author_id: string | null;
     extra_openalex_ids: string[] | null;
+    focus_areas: string[] | null;
     recent_works: LabWorkItem[] | null;
     foundational_works: LabWorkItem[] | null;
     topic_evolution: LabEraItem[] | null;
   }[]>`
-    SELECT slug, pi_name, institution, orcid, openalex_author_id, extra_openalex_ids, recent_works, foundational_works, topic_evolution
+    SELECT slug, pi_name, institution, orcid, openalex_author_id, extra_openalex_ids, focus_areas, recent_works, foundational_works, topic_evolution
     FROM evobio_focal_labs WHERE slug = ${slug}`;
   if (!lab) return { ok: false, worksCount: 0, citedByCount: 0 };
 
@@ -356,6 +357,7 @@ export async function syncSingleFocalLab(slug: string): Promise<{ ok: boolean; w
     orcid: lab.orcid,
     openalexAuthorId: lab.openalex_author_id,
     extraOpenalexIds: lab.extra_openalex_ids ?? [],
+    focusAreas: lab.focus_areas ?? cfgHint?.focusAreas ?? [],
     searchQuery: cfgHint?.searchQuery ?? lab.pi_name,
     institutionHint: cfgHint?.institutionHint ?? lab.institution,
     prevRecent: lab.recent_works,
@@ -595,22 +597,31 @@ export async function resolveArticlePi(articleId: string): Promise<ResolveArticl
 export async function importLabBibtex(
   slug: string,
   bibtex: string,
-): Promise<{ ok: boolean; parsed: number; added: number; updated: number; stored: number; totalWorks: number }> {
+  opts: { replace?: boolean } = {},
+): Promise<{ ok: boolean; parsed: number; added: number; updated: number; stored: number; totalWorks: number; enrichedCount?: number }> {
   const [lab] = await sql<{
     slug: string;
     works_count: number;
+    cited_by_count: number;
+    h_index: number | null;
+    focus_areas: string[] | null;
+    yearly_works: Record<string, number> | null;
     recent_works: LabWorkItem[] | null;
     foundational_works: LabWorkItem[] | null;
     topic_evolution: LabEraItem[] | null;
   }[]>`
-    SELECT slug, works_count, recent_works, foundational_works, topic_evolution
+    SELECT slug, works_count, cited_by_count, h_index, focus_areas, yearly_works, recent_works, foundational_works, topic_evolution
     FROM evobio_focal_labs WHERE slug = ${slug}`;
   if (!lab) return { ok: false, parsed: 0, added: 0, updated: 0, stored: 0, totalWorks: 0 };
 
-  const incoming = parseScholarBibtexWorks(bibtex);
-  if (incoming.length === 0) {
+  const parsed = parseScholarBibtexWorks(bibtex);
+  if (parsed.length === 0) {
     return { ok: false, parsed: 0, added: 0, updated: 0, stored: 0, totalWorks: lab.works_count };
   }
+
+  // Zero-homonym DOI batch enrichment via OpenAlex before recalculating eras/citations/representative works.
+  const { works: incoming, enrichedCount } = await enrichLabWorksByDoiViaOpenAlex(parsed);
+  const replace = Boolean(opts.replace);
 
   const merged = mergeBibtexIntoLabData(
     {
@@ -620,11 +631,26 @@ export async function importLabBibtex(
       topicEvolution: lab.topic_evolution ?? [],
     },
     incoming,
+    { replace, focusAreas: lab.focus_areas ?? [] },
   );
+
+  const nextYearly: Record<string, number> = replace ? { ...merged.yearlyWorks } : { ...(lab.yearly_works ?? {}) };
+  if (!replace) {
+    for (const [y, cnt] of Object.entries(merged.yearlyWorks)) {
+      nextYearly[y] = Math.max(nextYearly[y] ?? 0, cnt);
+    }
+  }
 
   await sql`
     UPDATE evobio_focal_labs SET
       works_count = ${merged.worksCount},
+      cited_by_count = CASE WHEN ${replace} THEN ${merged.citedByCount} ELSE GREATEST(cited_by_count, ${merged.citedByCount}) END,
+      h_index = CASE
+        WHEN ${replace} THEN ${merged.hIndex}::int
+        WHEN ${merged.hIndex}::int IS NULL THEN h_index
+        ELSE GREATEST(coalesce(h_index, 0), ${merged.hIndex}::int)
+      END,
+      yearly_works = ${sql.json(nextYearly as never)},
       topic_evolution = ${sql.json(merged.topicEvolution as never)},
       foundational_works = ${sql.json(merged.foundationalWorks as never)},
       recent_works = ${sql.json(merged.recentWorks as never)},
@@ -634,7 +660,7 @@ export async function importLabBibtex(
 
   invalidatePiMatcherCache();
   void translateLabWorksTitles(slug, 1).catch(() => {});
-  return { ok: true, parsed: incoming.length, added: merged.added, updated: merged.updated, stored: merged.stored, totalWorks: merged.worksCount };
+  return { ok: true, parsed: incoming.length, added: merged.added, updated: merged.updated, stored: merged.stored, totalWorks: merged.worksCount, enrichedCount };
 }
 
 export async function addCustomFocalLab(input: {

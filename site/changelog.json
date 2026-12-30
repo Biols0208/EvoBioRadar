@@ -1,14 +1,28 @@
 {
-  "latestVersion": "2026-12-30T21:45",
+  "latestVersion": "2026-12-30T23:39",
   "releases": [
     {
       "date": "2026-12-30",
-      "time": "21:45",
+      "time": "23:39",
+      "kind": "更新",
+      "title": "EvoBioRadar V9.30 Google Scholar 主骨架对齐：同名聚合拦截、DOI 批量补全、三阶段重算、标题分批翻译与即时刷新修复",
+      "body": [
+        "Google Scholar 主骨架 + OpenAlex DOI 精准补全（0 Token、0 同名风险）：导入 Public access / 主页列表 / BibTeX 后自动按 DOI 批量查 OpenAlex 补回真实被引数、精确发表日期、摘要与主题词，并同步更新 totalWorks / citedByCount / h-index 与年度发文分布。",
+        "Scholar 骨架交叉验证门禁（根治 3634 篇同名聚合污染）：syncLabRecord() 对比 OpenAlex 作者与已导入 Scholar 论文的重合度，当重合 <2 篇或无 ORCID 且总论文数 >1000 篇时判定为错绑档案，直接拒收其论文与异常统计并改用 Scholar + DOI 补全数据重算全部指标与代表作；worksCount > 800 时导入面板默认勾选清空重建。",
+        "修复 PI 论文标题翻译返回 0 条：translateLabWorksTitles() 由单批 30 条拆为 15 条/批（maxTokens: 2400，单次最多 2 批），增加同 slug 防重入并发锁，落库后内部立即 invalidatePiMatcherCache()，并返回 remaining 与真实 error 提示（不再静默吞错）。",
+        "同名远领域自动过滤：syncLabRecord() 对 OpenAlex / Europe PMC 增量补充论文启用 filterLabWorksByDomain()，拦截明显跨领域与偏离 Scholar 骨架的同名污染（移出通用肿瘤词 cancer/tumor），无条件保留 Scholar（bib:*）与 ORCID 验证论文；彻底移除 Europe PMC 裸姓名兜底检索。",
+        "三阶段脉络与两栏代表作自动重算 + /labs 即时刷新：早期奠基放宽至 ≤2019（动态年份区间），缺省主题词 0-Token 自动提取，代表作按真实被引数（0 被引按顶刊权重）更新；GET /api/site/evobio/labs 与 /labs/:slug 改为 private, no-store，修复 invalidatePageReuse() 数组参数失效。"
+      ]
+    },
+    {
+      "date": "2026-12-30",
+      "time": "22:40",
       "kind": "优化",
-      "title": "EvoBioRadar V9.29 日报报头更新、外部信源状态/地址与手动抓取修复、更新日志自动同步、GitHub 高星精选 422/403 修复",
+      "title": "EvoBioRadar V9.29 日报报头更新、外部信源状态/地址修复、Scholar 多格式论文导入、更新日志自动同步与 GitHub 高星精选修复",
       "body": [
         "日报/周报/月报版面报头更新：新增零外网依赖报头生成脚本 scripts/nameplates.ts，使用内置 Noto Sans SC 字体重新生成「科研日报 / 科研周报 / 科研月报 / 日报合订本」SVG 报头并增加窄屏 max-w-full 防溢出保护，彻底替换上游默认的「AI日报」。",
         "外部信源「待抓」状态与接口参数修复：POST /api/ingest/items 入库时同步写入 health='ok'、清零 fail_count/last_error 并支持空批次心跳（collectors/common.py 0 新增时亦上报心跳）；修复 EvolDir 404 地址为 /django/conferences/ 与 /django/workshops/ 并增加 McMaster 镜像回退；修复 NCBI Datasets v2 400 参数（重复 filters.assembly_level 改用 complete_genome，filters.first_release_date 改用 RFC 3339 T00:00:00Z 并透传错误详情）；运维控制台开放「立即抓取」与最近成功时间。",
+        "Google Scholar 论文多格式对齐导入（/labs）：在保留 BibTeX 导入基础上，新增直接解析「Public access → View all」全文复制（自动提取 OUP/Nature/Science/Wiley/PLOS/bioRxiv DOI、清洗残留 HTML 标签、保留中文期刊与原文直达链接）与主页论文列表复制；将近期研究与同步保留上限由 25 放宽至 120 篇并默认展示前 12 篇可展开全部。",
         "更新日志热加载与自动同步：后端 loadChangelog() 改为按文件 mtimeMs 热重读并将 /changelog 缓存由 24h 收紧至 60s；新增 scripts/sync-changelog.ts 并在 scripts/deploy-macmini.sh 与 scripts/publish-github.sh 发版前自动兜底同步，补齐 V9.23–V9.28 遗漏更新记录。",
         "GitHub 领域高星精选稳定性修复：重写 5 组 GitHub Search API 查询语句以彻底消除 topic:A OR topic:B 与括号语法引发的 HTTP 422；加入查询间温和节流（无 Token 1.2s / 有 Token 0.35s）、retry-after/x-ratelimit-reset 自动退避重试与窗口耗尽熔断，以及 3 分钟短时防连点缓存，准确区分是否已配置 GITHUB_TOKEN。"
       ]

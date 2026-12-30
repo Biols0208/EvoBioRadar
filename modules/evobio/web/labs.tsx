@@ -639,7 +639,9 @@ function LabDetailSection({
   const [editing, setEditing] = useState(false);
   const [showBibImport, setShowBibImport] = useState(false);
   const [bibText, setBibText] = useState("");
+  const [bibReplace, setBibReplace] = useState(lab.worksCount > 800);
   const [bibBusy, setBibBusy] = useState(false);
+  const [showAllRecent, setShowAllRecent] = useState(false);
   const [edInst, setEdInst] = useState(lab.institution);
   const [edDomain, setEdDomain] = useState<FocalLabDomain>(lab.domain);
   const [edOrcid, setEdOrcid] = useState(lab.orcid ?? "");
@@ -655,6 +657,8 @@ function LabDetailSection({
     setEditing(false);
     setShowBibImport(false);
     setBibText("");
+    setBibReplace(lab.worksCount > 800);
+    setShowAllRecent(false);
     setEdInst(lab.institution);
     setEdDomain(lab.domain);
     setEdOrcid(lab.orcid ?? "");
@@ -691,7 +695,7 @@ function LabDetailSection({
 
   const handleImportBibtex = async () => {
     if (bibText.trim().length < 10) {
-      onNotify("请先粘贴 Google Scholar 导出的 BibTeX 文本，或上传 .bib 文件。");
+      onNotify("请先粘贴 Google Scholar 的 Public access / 主页列表 / BibTeX 文本，或上传 .bib/.txt 文件。");
       return;
     }
     setBibBusy(true);
@@ -699,16 +703,21 @@ function LabDetailSection({
       const res = await fetch(`/api/site/evobio/labs/${encodeURIComponent(lab.slug)}/import-bibtex`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ bibtex: bibText }),
+        body: JSON.stringify({ bibtex: bibText, replace: bibReplace }),
       });
-      const json = await readJsonSafe<{ ok?: boolean; parsed?: number; added?: number; updated?: number; stored?: number; totalWorks?: number }>(res);
+      const json = await readJsonSafe<{ ok?: boolean; parsed?: number; added?: number; updated?: number; stored?: number; totalWorks?: number; enrichedCount?: number }>(res);
       if (!res.ok || !json?.ok) {
-        onNotify(`BibTeX 导入失败或未解析到有效条目（HTTP ${res.status}）。`);
+        onNotify(`Scholar 论文导入失败或未解析到有效条目（HTTP ${res.status}）。`);
         return;
       }
       setBibText("");
+      setBibReplace(false);
       setShowBibImport(false);
-      onNotify(`已导入对齐 Google Scholar BibTeX：解析 ${json.parsed ?? 0} 条，新增 ${json.added ?? 0} 篇（入库展示 ${json.stored ?? json.added ?? 0} 篇），合并更新 ${json.updated ?? 0} 篇。`);
+      onNotify(
+        `已导入对齐 Google Scholar 论文：解析 ${json.parsed ?? 0} 条，新增 ${json.added ?? 0} 篇（入库展示 ${json.stored ?? json.added ?? 0} 篇），合并更新 ${json.updated ?? 0} 篇`
+        + ((json.enrichedCount ?? 0) > 0 ? `，按 DOI 补全被引/主题/日期 ${json.enrichedCount} 篇` : "")
+        + "，并已自动重算三阶段脉络与代表作。",
+      );
       onImported();
     } catch {
       onNotify("导入请求异常，请重试。");
@@ -803,7 +812,7 @@ function LabDetailSection({
             翻译标题
           </button>
           <button type="button" onClick={() => setShowBibImport((v) => !v)} className="rounded-lg border border-indigo-400/35 bg-indigo-500/10 px-2.5 py-1 font-medium text-indigo-700 hover:bg-indigo-500/15 dark:text-indigo-300">
-            {showBibImport ? "收起导入" : "导入 Scholar BibTeX"}
+            {showBibImport ? "收起导入" : "导入 Scholar 论文"}
           </button>
           <button type="button" onClick={() => setEditing((v) => !v)} className="rounded-lg border border-line px-2.5 py-1 text-ink-2 hover:border-accent hover:text-accent">
             {editing ? "收起编辑" : "编辑信息"}
@@ -826,9 +835,9 @@ function LabDetailSection({
       {showBibImport && (
         <div className="space-y-2 rounded-lg border border-indigo-400/30 bg-indigo-500/[0.04] p-3 text-ui-caption">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-medium text-ink">Google Scholar BibTeX 对齐导入（0 反爬风险 · 自动去重并保留中文标题）</span>
+            <span className="font-medium text-ink">Google Scholar 论文对齐导入（0 反爬风险 · 自动去重并保留中文标题）</span>
             <label className="cursor-pointer rounded border border-line bg-surface px-2.5 py-0.5 text-ink-2 hover:border-accent hover:text-accent">
-              选择 .bib 文件
+              选择 .bib / .txt 文件
               <input
                 type="file"
                 accept=".bib,.bibtex,.txt"
@@ -843,20 +852,36 @@ function LabDetailSection({
             </label>
           </div>
           <p className="text-[11px] text-ink-3">
-            打开 PI 的 Google Scholar 主页 → 勾选论文 →「导出」→「BibTeX」→ 全选复制粘贴到下方，系统将按 DOI / 标题合并补全 OpenAlex 漏掉的论文与预印本。
+            支持直接粘贴：① PI 主页右侧「Public access → View all」全选复制（推荐，自带原文链接与 DOI）；② 直接在 PI 主页论文列表全选复制；③ BibTeX（.bib）。文献很多时可分批粘贴，系统自动按 DOI / 标题去重叠加。
           </p>
           <textarea
             rows={5}
             value={bibText}
             onChange={(e) => setBibText(e.target.value)}
-            placeholder="@article{macqueen2024salmon, title={...}, author={...}, journal={...}, year={2024}, doi={...}}"
+            placeholder={"直接粘贴 Public access → View all 全文、主页列表，或 BibTeX（@article{...}）"}
             className="mono w-full rounded border border-line bg-surface px-2.5 py-2 text-[11px] text-ink placeholder:text-ink-4 focus:border-accent focus:outline-none"
           />
-          <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => setShowBibImport(false)} className="rounded border border-line px-3 py-1 text-ink-3">取消</button>
-            <button type="button" disabled={bibBusy} onClick={() => void handleImportBibtex()} className="rounded bg-indigo-600 px-3 py-1 font-medium text-white hover:opacity-90 disabled:opacity-50">
-              {bibBusy ? "对齐导入中..." : "导入并去重对齐"}
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="inline-flex flex-wrap cursor-pointer items-center gap-1.5 text-[11px] text-ink-2">
+              <input
+                type="checkbox"
+                checked={bibReplace}
+                onChange={(e) => setBibReplace(e.target.checked)}
+                className="accent-indigo-600"
+              />
+              清空旧自动抓取记录，以本次 Scholar 论文重建（保留中文标题）
+              {lab.worksCount > 800 && (
+                <span className="text-amber-700 dark:text-amber-300">
+                  （当前总论文数 {lab.worksCount} 偏高，疑为同名聚合污染，已默认勾选重建）
+                </span>
+              )}
+            </label>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setShowBibImport(false)} className="rounded border border-line px-3 py-1 text-ink-3">取消</button>
+              <button type="button" disabled={bibBusy} onClick={() => void handleImportBibtex()} className="rounded bg-indigo-600 px-3 py-1 font-medium text-white hover:opacity-90 disabled:opacity-50">
+                {bibBusy ? "对齐导入中..." : "导入并去重对齐"}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -954,24 +979,37 @@ function LabDetailSection({
 
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="min-w-0 space-y-2">
-          <h3 className="text-ui-body-sm font-semibold text-ink">近期最新研究</h3>
+          <h3 className="text-ui-body-sm font-semibold text-ink">
+            近期最新研究{lab.recentWorks.length > 0 ? <span className="ml-1.5 text-ui-caption font-normal text-ink-4">（共 {lab.recentWorks.length} 篇）</span> : null}
+          </h3>
           {lab.recentWorks.length === 0 ? (
             <p className="text-ui-caption text-ink-4">待同步后填充</p>
           ) : (
-            <ul className="space-y-2.5">
-              {lab.recentWorks.map((w) => (
-                <PiWorkCard
-                  key={w.id}
-                  work={w}
-                  piName={lab.piName}
-                  labSlug={lab.slug}
-                  variant="recent"
-                  isStarred={starredIds.has(makePiWorkBookmarkId(w))}
-                  onToggleStar={onToggleWorkStar}
-                  onPreview={onPreviewWork}
-                />
-              ))}
-            </ul>
+            <>
+              <ul className="space-y-2.5">
+                {(showAllRecent ? lab.recentWorks : lab.recentWorks.slice(0, 12)).map((w) => (
+                  <PiWorkCard
+                    key={w.id}
+                    work={w}
+                    piName={lab.piName}
+                    labSlug={lab.slug}
+                    variant="recent"
+                    isStarred={starredIds.has(makePiWorkBookmarkId(w))}
+                    onToggleStar={onToggleWorkStar}
+                    onPreview={onPreviewWork}
+                  />
+                ))}
+              </ul>
+              {lab.recentWorks.length > 12 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllRecent((v) => !v)}
+                  className="w-full rounded-lg border border-line bg-bg-sunk px-3 py-1.5 text-ui-caption font-medium text-ink-2 hover:border-accent hover:text-accent"
+                >
+                  {showAllRecent ? "收起至最新 12 篇" : `展开其余 ${lab.recentWorks.length - 12} 篇（共 ${lab.recentWorks.length} 篇）`}
+                </button>
+              )}
+            </>
           )}
         </div>
 
@@ -1641,14 +1679,23 @@ export default function FocalLabsPage() {
           onSync={(slug) => void syncLab(slug)}
           onTranslate={(slug) => {
             setBusy(true);
-            setMsg("正在批量翻译该 PI 的近期与高被引代表作英文标题（prefilter 低价路由）...");
+            setMsg("正在批量翻译该 PI 的近期与高被引代表作英文标题（prefilter 低价路由，15 条/批）...");
             void fetch(`/api/site/evobio/labs/${encodeURIComponent(slug)}/translate`, { method: "POST" })
               .then(async (res) => {
-                const json = await readJsonSafe<{ ok?: boolean; translated?: number; skipped?: string }>(res);
+                const json = await readJsonSafe<{ ok?: boolean; translated?: number; remaining?: number; skipped?: string; error?: string }>(res);
                 if (!res.ok || !json?.ok) setMsg(`翻译失败（HTTP ${res.status}）`);
                 else if (json.skipped === "model_calls_disabled") setMsg("MODEL_CALLS_ENABLED 未开启，已跳过标题翻译。");
-                else {
-                  setMsg(`已完成 ${json.translated ?? 0} 条论文标题中文翻译。`);
+                else if (json.skipped === "in_progress") setMsg("该 PI 正在后台自动翻译标题，请稍候几秒刷新查看。");
+                else if (json.error) {
+                  setMsg(`标题翻译受阻（已译 ${json.translated ?? 0} 条）：${json.error}`);
+                  if ((json.translated ?? 0) > 0) refreshLabsData();
+                } else if ((json.translated ?? 0) === 0 && (json.remaining ?? 0) === 0) {
+                  setMsg("该 PI 当前论文标题均已含中文，无需翻译。");
+                } else {
+                  setMsg(
+                    `已完成 ${json.translated ?? 0} 条论文标题中文翻译`
+                    + ((json.remaining ?? 0) > 0 ? `，还剩 ${json.remaining} 条待译（可再次点击继续）。` : "。"),
+                  );
                   refreshLabsData();
                 }
               })

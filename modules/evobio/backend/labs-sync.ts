@@ -11,10 +11,13 @@ import { shutdownSignal } from "@aihot/backend/lib/shutdown";
 import { chatJson } from "@aihot/backend/providers/llm";
 import { completeReceipt } from "@aihot/backend/providers/receipts";
 import type { LabEraItem, LabWorkItem } from "../shared/types.ts";
+import { invalidatePiMatcherCache } from "./queries.ts";
 import {
   buildLabTrajectory,
   computeLabMetricsFromWorks,
   describeFetchError,
+  filterLabWorksByDomain,
+  isOpenAlexProfileTrustedByScholar,
   loadFocalLabsConfig,
   mergeMultiSourceLabWorks,
   mergePreservedTitleZh,
@@ -168,22 +171,84 @@ async function fetchLabWorksFromEuropePmc(
     ? (JSON.parse(citedRes.text()) as { resultList?: { result?: unknown[] } })
     : null;
   const raw = [...(recentJson.resultList?.result ?? []), ...(citedJson?.resultList?.result ?? [])];
-  let parsed = raw.map(parseEuropePmcLabWork).filter((w): w is NonNullable<typeof w> => Boolean(w));
+  const parsed = raw.map(parseEuropePmcLabWork).filter((w): w is NonNullable<typeof w> => Boolean(w));
+  // Never fall back to bare AUTH:"name" without ORCID/AFF — high homonym pollution risk for Chinese names.
+  return { works: parsed, hitCount: Number(recentJson.hitCount ?? 0) || 0 };
+}
 
-  // If strict affiliation filter returned 0 hits, fall back once to bare author name.
-  if (parsed.length === 0 && !cleanOrcid && queryExpr.includes(" AND AFF:")) {
-    const qLoose = encodeURIComponent(`AUTH:"${cleanName}"`);
-    const looseRes = await guardedFetch(
-      `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${qLoose}&resultType=core&pageSize=35&sort=P_PDATE_D%20desc&format=json`,
-      { headers, route: "direct-first", timeoutMs: 20_000, maxBytes: 3 * 1024 * 1024, truncate: true },
-    );
-    if (looseRes.status >= 200 && looseRes.status < 300) {
-      const lj = JSON.parse(looseRes.text()) as { hitCount?: number; resultList?: { result?: unknown[] } };
-      parsed = (lj.resultList?.result ?? []).map(parseEuropePmcLabWork).filter((w): w is NonNullable<typeof w> => Boolean(w));
-      return { works: parsed, hitCount: Number(lj.hitCount ?? 0) || 0 };
+function normalizeBareDoi(raw: string | null | undefined): string {
+  if (!raw) return "";
+  return raw.trim().toLowerCase().replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, "").replace(/^doi:\s*/i, "");
+}
+
+/**
+ * Batch-enrich Scholar/BibTeX works with OpenAlex citations, exact dates, topics, and abstracts by DOI.
+ * Zero homonym risk (strict DOI lookup), zero LLM tokens, best-effort (never throws/blocks import).
+ */
+export async function enrichLabWorksByDoiViaOpenAlex(
+  works: readonly LabWorkItem[],
+): Promise<{ works: LabWorkItem[]; enrichedCount: number }> {
+  const needsLookup = works.filter((w) => {
+    const d = normalizeBareDoi(w.doi);
+    if (!d) return false;
+    const synthDate = !w.publishedDate || w.publishedDate.endsWith("-01-01");
+    return (w.citedByCount ?? 0) === 0 || (w.topics ?? []).length === 0 || !w.abstractSnippet || synthDate;
+  });
+  if (needsLookup.length === 0) return { works: [...works], enrichedCount: 0 };
+
+  const uniqueDois = [...new Set(needsLookup.map((w) => normalizeBareDoi(w.doi)).filter(Boolean))].slice(0, 150);
+  const mailto = process.env.SCHOLARLY_MAILTO?.trim();
+  const headers = scholarlyHeaders();
+  const foundByDoi = new Map<string, LabWorkItem>();
+
+  for (let i = 0; i < uniqueDois.length; i += 50) {
+    const batch = uniqueDois.slice(i, i + 50);
+    const qs = new URLSearchParams({
+      filter: `doi:${batch.map((d) => `https://doi.org/${d}`).join("|")}`,
+      per_page: "50",
+    });
+    appendOpenAlexParams(qs, mailto);
+    try {
+      const res = await guardedFetch(`https://api.openalex.org/works?${qs.toString()}`, {
+        headers,
+        route: "direct-first",
+        timeoutMs: 12_000,
+        maxBytes: 4 * 1024 * 1024,
+        truncate: true,
+      });
+      if (res.status < 200 || res.status >= 300) continue;
+      const json = JSON.parse(res.text()) as { results?: unknown[] };
+      for (const raw of json.results ?? []) {
+        const parsed = parseOpenAlexLabWork(raw);
+        const key = normalizeBareDoi(parsed?.doi);
+        if (parsed && key) foundByDoi.set(key, parsed);
+      }
+    } catch {
+      // Best-effort enrichment: keep original Scholar works intact on transient network failure.
     }
   }
-  return { works: parsed, hitCount: Number(recentJson.hitCount ?? 0) || 0 };
+
+  if (foundByDoi.size === 0) return { works: [...works], enrichedCount: 0 };
+  let enrichedCount = 0;
+  const enriched = works.map((w) => {
+    const key = normalizeBareDoi(w.doi);
+    const hit = key ? foundByDoi.get(key) : undefined;
+    if (!hit) return w;
+    enrichedCount++;
+    const origExactDate = w.publishedDate && !w.publishedDate.endsWith("-01-01");
+    const hitExactDate = hit.publishedDate && !hit.publishedDate.endsWith("-01-01");
+    return {
+      ...w,
+      citedByCount: Math.max(w.citedByCount ?? 0, hit.citedByCount ?? 0),
+      publishedDate: !origExactDate && hitExactDate ? hit.publishedDate : (w.publishedDate || hit.publishedDate),
+      year: w.year ?? hit.year,
+      journal: w.journal || hit.journal,
+      abstractSnippet: w.abstractSnippet || hit.abstractSnippet,
+      topics: (w.topics && w.topics.length > 0 ? w.topics : hit.topics).slice(0, 6),
+      isOpenAccess: Boolean(w.isOpenAccess || hit.isOpenAccess),
+    };
+  });
+  return { works: enriched, enrichedCount };
 }
 
 function scholarlyHeaders(): Record<string, string> {
@@ -205,6 +270,7 @@ export interface SyncLabRecordInput {
   extraOpenalexIds?: string[] | null;
   searchQuery?: string;
   institutionHint?: string;
+  focusAreas?: string[] | null;
   prevRecent: LabWorkItem[] | null;
   prevFoundational: LabWorkItem[] | null;
   prevEvolution: LabEraItem[] | null;
@@ -215,6 +281,7 @@ export interface SyncLabRecordResult {
   via: "openalex" | "orcid" | "epmc" | "none";
   worksCount: number;
   citedByCount: number;
+  filteredOffTopic?: number;
   error: string | null;
 }
 
@@ -371,7 +438,29 @@ export async function syncLabRecord(lab: SyncLabRecordInput): Promise<SyncLabRec
     };
   }
 
-  const combined = mergeMultiSourceLabWorks([...openAlexWorksLists, orcidWorks, epmcWorks, bibWorks]);
+  const enrichedBib = bibWorks.length > 0 ? (await enrichLabWorksByDoiViaOpenAlex(bibWorks)).works : [];
+  const flatOpenAlex = openAlexWorksLists.flat();
+  const oaTrust = isOpenAlexProfileTrustedByScholar({
+    scholarWorks: enrichedBib,
+    openAlexWorks: flatOpenAlex,
+    openAlexTotalWorksCount: worksCount,
+    hasOrcid: Boolean(orcid),
+  });
+  if (!oaTrust.trusted) {
+    // Reject polluted/mega-homonym OpenAlex profile and derive clean totals strictly from Scholar + ORCID (+ ePMC).
+    worksCount = 0;
+    citedByCount = 0;
+    hIndex = null;
+    yearlyWorks = {};
+  }
+  const orcidIds = new Set(orcidWorks.map((w) => w.id));
+  const suppPool = oaTrust.trusted ? [...flatOpenAlex, ...epmcWorks] : epmcWorks;
+  const filteredSupp = filterLabWorksByDomain(suppPool, {
+    focusAreas: lab.focusAreas ?? null,
+    anchorWorks: enrichedBib,
+    trustedIds: orcidIds,
+  });
+  const combined = mergeMultiSourceLabWorks([enrichedBib, orcidWorks, filteredSupp.kept]);
   if (combined.length === 0) {
     await sql`UPDATE evobio_focal_labs SET sync_status = 'error', updated_at = now() WHERE slug = ${lab.slug}`;
     return {
@@ -391,7 +480,22 @@ export async function syncLabRecord(lab: SyncLabRecordInput): Promise<SyncLabRec
     if (Object.keys(yearlyWorks).length === 0) yearlyWorks = derived.yearlyWorks;
   }
 
-  const merged = mergePreservedTitleZh(buildLabTrajectory(combined), {
+  const baseTrajectory = buildLabTrajectory(combined);
+  // Preserve manually imported Scholar works (`bib:*`) beyond the default top-10 recent slice (cap 120).
+  const sortNewest = (list: readonly LabWorkItem[]) =>
+    [...list].sort(
+      (a, b) =>
+        (b.publishedDate || `${b.year ?? 0}-00-00`).localeCompare(a.publishedDate || `${a.year ?? 0}-00-00`)
+        || b.citedByCount - a.citedByCount,
+    );
+  const keptIds = new Set(baseTrajectory.recentWorks.map((w) => w.id));
+  const extraBib = bibWorks.length > 0
+    ? sortNewest(combined.filter((w) => w.id.startsWith("bib:") && !keptIds.has(w.id)))
+    : [];
+  const trajectoryWithBib = extraBib.length > 0
+    ? { ...baseTrajectory, recentWorks: sortNewest([...baseTrajectory.recentWorks, ...extraBib]).slice(0, 120) }
+    : baseTrajectory;
+  const merged = mergePreservedTitleZh(trajectoryWithBib, {
     recentWorks: lab.prevRecent,
     foundationalWorks: lab.prevFoundational,
     topicEvolution: lab.prevEvolution,
@@ -402,10 +506,21 @@ export async function syncLabRecord(lab: SyncLabRecordInput): Promise<SyncLabRec
       orcid = COALESCE(${orcid}, orcid),
       openalex_author_id = COALESCE(${primaryAuthorId}, openalex_author_id),
       institution_ror = COALESCE(${institutionRor}, institution_ror),
-      works_count = CASE WHEN ${worksCount} > 0 THEN GREATEST(${worksCount}, ${combined.length}) ELSE GREATEST(works_count, ${combined.length}) END,
-      cited_by_count = CASE WHEN ${citedByCount} > 0 THEN ${citedByCount} ELSE cited_by_count END,
-      h_index = COALESCE(${hIndex}, h_index),
-      yearly_works = CASE WHEN ${Object.keys(yearlyWorks).length} > 0 THEN ${sql.json(yearlyWorks as never)} ELSE yearly_works END,
+      works_count = CASE
+        WHEN ${!oaTrust.trusted} THEN ${worksCount}
+        WHEN ${worksCount} > 0 THEN GREATEST(${worksCount}, ${combined.length})
+        ELSE GREATEST(works_count, ${combined.length})
+      END,
+      cited_by_count = CASE
+        WHEN ${!oaTrust.trusted} THEN ${citedByCount}
+        WHEN ${citedByCount} > 0 THEN ${citedByCount}
+        ELSE cited_by_count
+      END,
+      h_index = CASE
+        WHEN ${!oaTrust.trusted} THEN ${hIndex}::int
+        ELSE COALESCE(${hIndex}::int, h_index)
+      END,
+      yearly_works = CASE WHEN ${!oaTrust.trusted || Object.keys(yearlyWorks).length > 0} THEN ${sql.json(yearlyWorks as never)} ELSE yearly_works END,
       topic_evolution = ${sql.json(merged.topicEvolution as never)},
       foundational_works = ${sql.json(merged.foundationalWorks as never)},
       recent_works = ${sql.json(merged.recentWorks as never)},
@@ -415,7 +530,7 @@ export async function syncLabRecord(lab: SyncLabRecordInput): Promise<SyncLabRec
     WHERE slug = ${lab.slug}`;
 
   void translateLabWorksTitles(lab.slug, 1).catch(() => {});
-  return { ok: true, via, worksCount, citedByCount, error: null };
+  return { ok: true, via, worksCount, citedByCount, filteredOffTopic: filteredSupp.droppedCount, error: null };
 }
 
 /** Seed or refresh focal lab definitions from config/focal_labs.json. */
@@ -466,12 +581,13 @@ export async function syncFocalLabs(limit = 12): Promise<{
     orcid: string | null;
     openalex_author_id: string | null;
     extra_openalex_ids: string[] | null;
+    focus_areas: string[] | null;
     synced_at: Date | null;
     recent_works: LabWorkItem[] | null;
     foundational_works: LabWorkItem[] | null;
     topic_evolution: LabEraItem[] | null;
   }[]>`
-    SELECT slug, pi_name, institution, orcid, openalex_author_id, extra_openalex_ids, synced_at, recent_works, foundational_works, topic_evolution
+    SELECT slug, pi_name, institution, orcid, openalex_author_id, extra_openalex_ids, focus_areas, synced_at, recent_works, foundational_works, topic_evolution
     FROM evobio_focal_labs
     WHERE sync_status <> 'hidden'`;
   const cfgMap = new Map(cfg.labs.map((l) => [l.slug, l]));
@@ -488,6 +604,7 @@ export async function syncFocalLabs(limit = 12): Promise<{
         orcid: r.orcid,
         openalexAuthorId: r.openalex_author_id,
         extraOpenalexIds: r.extra_openalex_ids ?? [],
+        focusAreas: r.focus_areas ?? hint?.focusAreas ?? [],
         searchQuery: hint?.searchQuery ?? r.pi_name,
         institutionHint: hint?.institutionHint ?? r.institution,
         prevRecent: r.recent_works,
@@ -526,6 +643,8 @@ const LabTitleBatchSchema = z.object({
   })),
 });
 
+const translatingLabSlugs = new Set<string>();
+
 const needsZhTranslation = (w: LabWorkItem | null | undefined): w is LabWorkItem =>
   Boolean(w && w.title && w.title.trim() && (!w.titleZh || !w.titleZh.trim()) && !/[\u4e00-\u9fff]/.test(w.title));
 
@@ -533,10 +652,12 @@ const needsZhTranslation = (w: LabWorkItem | null | undefined): w is LabWorkItem
 export async function translateLabWorksTitles(slug?: string, limitLabs = 3): Promise<{
   translated: number;
   labsUpdated: number;
+  remaining: number;
   skipped?: string;
+  error?: string;
 }> {
   if (process.env.MODEL_CALLS_ENABLED !== "true") {
-    return { translated: 0, labsUpdated: 0, skipped: "model_calls_disabled" };
+    return { translated: 0, labsUpdated: 0, remaining: 0, skipped: "model_calls_disabled" };
   }
   const rows = slug
     ? await sql<{ slug: string; recent_works: LabWorkItem[]; foundational_works: LabWorkItem[]; topic_evolution: LabEraItem[] }[]>`
@@ -551,76 +672,108 @@ export async function translateLabWorksTitles(slug?: string, limitLabs = 3): Pro
 
   let totalTranslated = 0;
   let labsUpdated = 0;
+  let remaining = 0;
+  let lastError: string | undefined;
+  const BATCH_SIZE = 15;
+  const MAX_BATCHES_PER_LAB = 2;
   const route = await modelRoute("prefilter");
 
   for (const row of rows) {
     if (shutdownSignal.signal.aborted) break;
-    const recent = Array.isArray(row.recent_works) ? row.recent_works : [];
-    const foundational = Array.isArray(row.foundational_works) ? row.foundational_works : [];
-    const eras = Array.isArray(row.topic_evolution) ? row.topic_evolution : [];
+    let recent = Array.isArray(row.recent_works) ? row.recent_works : [];
+    let foundational = Array.isArray(row.foundational_works) ? row.foundational_works : [];
+    let eras = Array.isArray(row.topic_evolution) ? row.topic_evolution : [];
 
-    // Deduplicate unique untranslated titles for this PI in one batch (cap 30 per lab)
-    const uniqueTitles: string[] = [];
+    // Deduplicate all unique untranslated titles for this PI so we can report accurate remaining counts.
+    const allPending: string[] = [];
     const seen = new Set<string>();
     const collect = (w: LabWorkItem | null | undefined) => {
       if (!needsZhTranslation(w)) return;
       const key = w.title.trim().toLowerCase();
-      if (seen.has(key) || uniqueTitles.length >= 30) return;
+      if (seen.has(key)) return;
       seen.add(key);
-      uniqueTitles.push(w.title.trim());
+      allPending.push(w.title.trim());
     };
     for (const w of recent) collect(w);
     for (const w of foundational) collect(w);
     for (const e of eras) collect(e.highlightWork);
 
-    if (uniqueTitles.length === 0) continue;
-
-    const digest = createHash("sha256").update(`${row.slug}\n${uniqueTitles.join("\n")}`).digest("hex").slice(0, 12);
-    try {
-      const res = await chatJson({
-        ...route,
-        purpose: "translate_lab_titles",
-        subject: `evobio:lab-titles-zh:${row.slug}:${digest}`,
-        promptVersion: "v1",
-        system: "你是进化生物学与生物信息学科研翻译助手。请将输入 JSON 中的英文论文标题准确、简洁地翻译为专业中文标题，保留物种学名（可不译或中英对照）、基因名、软件名及缩写（如 WGD、TE、T2T、Hi-C）。严格返回 JSON：{\"items\":[{\"idx\":0,\"titleZh\":\"...\"}]}。",
-        user: JSON.stringify({ items: uniqueTitles.map((title, idx) => ({ idx, title })) }),
-        schema: LabTitleBatchSchema,
-        temperature: 0.1,
-        maxTokens: 2000,
-        timeoutMs: 60_000,
-      });
-
-      const translatedMap = new Map<string, string>();
-      for (const it of res.data.items) {
-        const src = uniqueTitles[it.idx];
-        const zh = it.titleZh.trim().slice(0, 240);
-        if (src && zh) translatedMap.set(src.toLowerCase(), zh);
+    if (allPending.length === 0) continue;
+    if (translatingLabSlugs.has(row.slug)) {
+      if (slug) {
+        return { translated: 0, labsUpdated: 0, remaining: allPending.length, skipped: "in_progress" };
       }
-
-      const attachZh = (w: LabWorkItem): LabWorkItem => {
-        if (w.titleZh && w.titleZh.trim()) return w;
-        const zh = translatedMap.get(w.title.trim().toLowerCase());
-        return zh ? { ...w, titleZh: zh } : w;
-      };
-      const nextRecent = recent.map(attachZh);
-      const nextFoundational = foundational.map(attachZh);
-      const nextEras = eras.map((e) => (e.highlightWork ? { ...e, highlightWork: attachZh(e.highlightWork) } : e));
-
-      await sql.begin(async (tx) => {
-        await tx`
-          UPDATE evobio_focal_labs SET
-            recent_works = ${tx.json(nextRecent as never)},
-            foundational_works = ${tx.json(nextFoundational as never)},
-            topic_evolution = ${tx.json(nextEras as never)},
-            updated_at = now()
-          WHERE slug = ${row.slug}`;
-        await completeReceipt(tx, res.receiptId);
-      });
-      totalTranslated += translatedMap.size;
-      labsUpdated++;
-    } catch {
-      // Non-fatal: keep English titles intact if translation fails or is rate-limited.
+      continue;
     }
+
+    translatingLabSlugs.add(row.slug);
+    let labRemaining = allPending.length;
+    try {
+      let labChanged = false;
+      for (let b = 0; b < MAX_BATCHES_PER_LAB; b++) {
+        if (shutdownSignal.signal.aborted) break;
+        const batch = allPending.slice(b * BATCH_SIZE, (b + 1) * BATCH_SIZE);
+        if (batch.length === 0) break;
+
+        const digest = createHash("sha256").update(`${row.slug}\n${batch.join("\n")}`).digest("hex").slice(0, 12);
+        const res = await chatJson({
+          ...route,
+          purpose: "translate_lab_titles",
+          subject: `evobio:lab-titles-zh:${row.slug}:${digest}`,
+          promptVersion: "v1",
+          system: "你是进化生物学与生物信息学科研翻译助手。请将输入 JSON 中的英文论文标题准确、简洁地翻译为专业中文标题，保留物种学名（可不译或中英对照）、基因名、软件名及缩写（如 WGD、TE、T2T、Hi-C）。严格返回 JSON：{\"items\":[{\"idx\":0,\"titleZh\":\"...\"}]}。",
+          user: JSON.stringify({ items: batch.map((title, idx) => ({ idx, title })) }),
+          schema: LabTitleBatchSchema,
+          temperature: 0.1,
+          maxTokens: 2400,
+          timeoutMs: 60_000,
+        });
+
+        const translatedMap = new Map<string, string>();
+        for (const it of res.data.items) {
+          const src = batch[it.idx];
+          const zh = it.titleZh.trim().slice(0, 240);
+          if (src && zh) translatedMap.set(src.toLowerCase(), zh);
+        }
+        const attachZh = (w: LabWorkItem): LabWorkItem => {
+          if (w.titleZh && w.titleZh.trim()) return w;
+          const zh = translatedMap.get(w.title.trim().toLowerCase());
+          return zh ? { ...w, titleZh: zh } : w;
+        };
+        const nextRecent = recent.map(attachZh);
+        const nextFoundational = foundational.map(attachZh);
+        const nextEras = eras.map((e) => (e.highlightWork ? { ...e, highlightWork: attachZh(e.highlightWork) } : e));
+
+        await sql.begin(async (tx) => {
+          await tx`
+            UPDATE evobio_focal_labs SET
+              recent_works = ${tx.json(nextRecent as never)},
+              foundational_works = ${tx.json(nextFoundational as never)},
+              topic_evolution = ${tx.json(nextEras as never)},
+              updated_at = now()
+            WHERE slug = ${row.slug}`;
+          await completeReceipt(tx, res.receiptId);
+        });
+        recent = nextRecent;
+        foundational = nextFoundational;
+        eras = nextEras;
+        totalTranslated += translatedMap.size;
+        labRemaining = Math.max(0, labRemaining - translatedMap.size);
+        if (translatedMap.size > 0) labChanged = true;
+      }
+      if (labChanged) labsUpdated++;
+    } catch (err) {
+      lastError = describeFetchError(err);
+    } finally {
+      translatingLabSlugs.delete(row.slug);
+    }
+    remaining += labRemaining;
   }
-  return { translated: totalTranslated, labsUpdated };
+  if (labsUpdated > 0) invalidatePiMatcherCache();
+  return {
+    translated: totalTranslated,
+    labsUpdated,
+    remaining,
+    ...(lastError ? { error: lastError } : {}),
+  };
 }
