@@ -30,15 +30,21 @@ interface ItemIn {
 
 export async function ingestItems(body: { sourceId?: unknown; sourceName?: unknown; items?: unknown }): Promise<{ ok: true; created: number }> {
   const sourceId = typeof body.sourceId === "string" ? body.sourceId.trim() : "";
-  const items = Array.isArray(body.items) ? (body.items as ItemIn[]) : [];
-  if (!sourceId || !items.length) throw new IngestError(400, "sourceId and items[] required");
+  if (!sourceId || !Array.isArray(body.items)) throw new IngestError(400, "sourceId and items[] required");
+  const items = body.items as ItemIn[];
   if (items.length > MAX_ITEMS) throw new IngestError(413, `items[] exceeds max ${MAX_ITEMS} per request`);
 
   const [source] = await sql<{ id: string; participation_mode: string; enabled: boolean }[]>`
     INSERT INTO sources (id, name, kind, config, tier, participation_mode, interval_minutes, enabled, health, tags)
     VALUES (${sourceId.slice(0, 120)}, ${typeof body.sourceName === "string" && body.sourceName.trim() ? body.sourceName.trim().slice(0, 200) : sourceId.slice(0, 120)},
             'external', '{}'::jsonb, 'T2', 'isolated', 1440, true, 'ok', ${["ingest:auto-created"]})
-    ON CONFLICT (id) DO UPDATE SET last_ok_at = now() WHERE sources.enabled
+    ON CONFLICT (id) DO UPDATE SET
+      health = 'ok',
+      fail_count = 0,
+      last_error = NULL,
+      last_ok_at = now(),
+      updated_at = now()
+    WHERE sources.enabled
     RETURNING id, participation_mode, enabled`;
   if (!source) throw new IngestError(409, "source paused");
 
@@ -79,7 +85,15 @@ export async function ingestItems(body: { sourceId?: unknown; sourceName?: unkno
     if (res.created) created += 1;
     if (res.processingNeeded) await queueProcessing(res.articleId);
   }
-  await sql`UPDATE sources SET last_fetch_at = now(), last_ok_at = now() WHERE id = ${source!.id}`;
+  await sql`
+    UPDATE sources
+    SET health = 'ok',
+        fail_count = 0,
+        last_error = NULL,
+        last_fetch_at = now(),
+        last_ok_at = now(),
+        updated_at = now()
+    WHERE id = ${source!.id}`;
   await sql`INSERT INTO ingest_events (client, kind, status, summary) VALUES ('ingest-items', 'items', 'ok', ${sql.json({ sourceId: source!.id, received: items.length, created })})`;
   return { ok: true, created };
 }

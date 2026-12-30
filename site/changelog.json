@@ -1,6 +1,67 @@
 {
-  "latestVersion": "2026-12-29T12:20",
+  "latestVersion": "2026-12-30T21:45",
   "releases": [
+    {
+      "date": "2026-12-30",
+      "time": "21:45",
+      "kind": "优化",
+      "title": "EvoBioRadar V9.29 日报报头更新、外部信源状态/地址与手动抓取修复、更新日志自动同步、GitHub 高星精选 422/403 修复",
+      "body": [
+        "日报/周报/月报版面报头更新：新增零外网依赖报头生成脚本 scripts/nameplates.ts，使用内置 Noto Sans SC 字体重新生成「科研日报 / 科研周报 / 科研月报 / 日报合订本」SVG 报头并增加窄屏 max-w-full 防溢出保护，彻底替换上游默认的「AI日报」。",
+        "外部信源「待抓」状态与接口参数修复：POST /api/ingest/items 入库时同步写入 health='ok'、清零 fail_count/last_error 并支持空批次心跳（collectors/common.py 0 新增时亦上报心跳）；修复 EvolDir 404 地址为 /django/conferences/ 与 /django/workshops/ 并增加 McMaster 镜像回退；修复 NCBI Datasets v2 400 参数（重复 filters.assembly_level 改用 complete_genome，filters.first_release_date 改用 RFC 3339 T00:00:00Z 并透传错误详情）；运维控制台开放「立即抓取」与最近成功时间。",
+        "更新日志热加载与自动同步：后端 loadChangelog() 改为按文件 mtimeMs 热重读并将 /changelog 缓存由 24h 收紧至 60s；新增 scripts/sync-changelog.ts 并在 scripts/deploy-macmini.sh 与 scripts/publish-github.sh 发版前自动兜底同步，补齐 V9.23–V9.28 遗漏更新记录。",
+        "GitHub 领域高星精选稳定性修复：重写 5 组 GitHub Search API 查询语句以彻底消除 topic:A OR topic:B 与括号语法引发的 HTTP 422；加入查询间温和节流（无 Token 1.2s / 有 Token 0.35s）、retry-after/x-ratelimit-reset 自动退避重试与窗口耗尽熔断，以及 3 分钟短时防连点缓存，准确区分是否已配置 GITHUB_TOKEN。"
+      ]
+    },
+    {
+      "date": "2026-12-30",
+      "time": "16:30",
+      "kind": "更新",
+      "title": "EvoBioRadar V9.28 关注实验室多 OpenAlex ID / Google Scholar ID 融合与 DOI 大小写索引加速",
+      "body": [
+        "关注实验室（/labs）支持配置多个 OpenAlex Author ID（extra_openalex_ids）与 Google Scholar ID（迁移 0381–0382），自动合并拆分作者档案的近年与代表性文献轨迹。",
+        "为 evobio_paper_metadata 补齐 lower(doi) / lower(published_doi) / lower(preprint_doi) 在线索引（迁移 0383–0385），显著加速跨库 DOI 匹配与预印本转正关联。"
+      ]
+    },
+    {
+      "date": "2026-12-30",
+      "time": "11:20",
+      "kind": "更新",
+      "title": "EvoBioRadar V9.27 科研日历与截止提醒、微信早报 2.0、原子文件写入与 Markdown 防护",
+      "body": [
+        "新增科研日历与截止提醒系统（迁移 0379–0380），自动汇聚在研项目返修/基金截止节点与自定义日程提醒，支持 42 格月视图与倒计时提醒。",
+        "升级微信每日科研早报 2.0：按「14 天截止提醒 → 大佬 PI 新作与预印本转正 → 必读双语论文 → 热点快讯 → 软件与数据集 → 周一趋势周报」编排，自动排除已归档/噪声与 14 天已推历史。",
+        "补齐串行原子文件写入（atomic-file.ts）消除并发写冲突，并加固 MarkdownPreview 代码块围栏防死循环与移动端抽屉交互。"
+      ]
+    },
+    {
+      "date": "2026-12-29",
+      "time": "22:10",
+      "kind": "更新",
+      "title": "EvoBioRadar V9.26 统一可扩展归档中心（/archive）",
+      "body": [
+        "新增统一可扩展归档中心（迁移 0374–0378）：支持将收藏文献、剪藏条目与科研项目一键归档、按来源筛选检索、恢复或永久清理，归档内容自动退出日常推荐与早报推送。"
+      ]
+    },
+    {
+      "date": "2026-12-29",
+      "time": "18:40",
+      "kind": "更新",
+      "title": "EvoBioRadar V9.24–V9.25 研究项目版本/投稿阶段日志 + 软件 GitHub 高星精选与 Star 排行",
+      "body": [
+        "研究项目新增目标期刊/基金（target_venue）、当前版本号（current_version）与阶段演进日志（stage_history，迁移 0366–0368），支持投稿/返修/立项全周期追踪。",
+        "生信软件追踪（/software）新增 github_stars、language、discovery_source、pushed_at 字段与 Star 索引（迁移 0369–0373），上线「GitHub 高星精选」Tab 与 0-Token 领域高星仓库一键拉取。"
+      ]
+    },
+    {
+      "date": "2026-12-29",
+      "time": "15:10",
+      "kind": "优化",
+      "title": "EvoBioRadar V9.23 专题 × 科研趋势 × 生信软件跨页联动",
+      "body": [
+        "重构专题页数据增强层（topics.ts / topics-math.ts），打通行业专题、动态趋势曲线、个人关注方向与生信工具仓库的双向映射与文献池计数。"
+      ]
+    },
     {
       "date": "2026-12-29",
       "time": "12:20",

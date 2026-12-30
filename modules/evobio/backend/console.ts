@@ -4,6 +4,8 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { sql } from "@aihot/backend/db";
 import { modelRoute } from "@aihot/backend/editorial/models";
+import { ingestItems } from "@aihot/backend/ingest/items";
+import { guardedFetch } from "@aihot/backend/lib/http-fetch";
 import { chatJson } from "@aihot/backend/providers/llm";
 import {
   awaitingRelease,
@@ -459,7 +461,298 @@ export async function enforceScholarlySourceCadence(): Promise<{
   const legacyHotRes = await sql`
     UPDATE sources SET enabled = false, health = 'paused', updated_at = now()
     WHERE participation_mode = 'hot_signal' AND enabled = true`;
+  // Heal pre-seeded external push sources that already succeeded before ingestItems updated health.
+  await sql`
+    UPDATE sources
+    SET health = 'ok', fail_count = 0, last_error = NULL, updated_at = now()
+    WHERE kind = 'external'
+      AND enabled = true
+      AND health = 'unknown'
+      AND (
+        last_ok_at IS NOT NULL
+        OR EXISTS (SELECT 1 FROM articles a WHERE a.source_id = sources.id)
+      )`;
   return { updatedJournals: jRes.count, updatedGithub: gRes.count + legacyHotRes.count };
+}
+
+const EXTERNAL_SOURCE_NAMES: Record<string, string> = {
+  "external-pubmed": "PubMed · 自定义检索推送",
+  "external-ncbi-datasets": "NCBI Datasets · 新发布参考基因组",
+  "external-evoldir": "EvolDir · 进化生物学社区",
+};
+
+const PUBMED_DEFAULT_QUERY =
+  '("evolutionary biology"[All Fields] OR "comparative genomics"[All Fields] ' +
+  'OR "whole-genome duplication"[All Fields] OR "sex determination"[All Fields] ' +
+  'OR "sex chromosome"[All Fields] OR "transposable element"[All Fields] ' +
+  'OR "cis-regulatory"[All Fields] OR "pangenome"[All Fields] ' +
+  'OR "phylogenetic comparative"[All Fields] OR "cell type evolution"[All Fields])';
+
+const EVOLDIR_JOB_NOISE_RE =
+  /\b(phd\s+(?:position|studentship|opportunity)|postdoc(?:toral)?\s+(?:position|fellowship)|faculty\s+position|assistant\s+professor|technician\s+position|job\s+opening|m\.?sc\.?\s+position)\b/i;
+
+function decodeXmlEntities(raw: string): string {
+  return raw
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, n: string) => String.fromCodePoint(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, h: string) => String.fromCodePoint(Number.parseInt(h, 16)));
+}
+
+function stripTags(raw: string): string {
+  return decodeXmlEntities(raw.replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
+}
+
+function formatBp(value: unknown): string | null {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)} Mb`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)} kb`;
+  return `${Math.round(n)} bp`;
+}
+
+async function pullExternalPubmed(): Promise<Array<Record<string, unknown>>> {
+  const apiKey = process.env.NCBI_API_KEY?.trim() || "";
+  const end = new Date();
+  const start = new Date(end.getTime() - 7 * 86_400_000);
+  const fmt = (d: Date) => `${d.getUTCFullYear()}/${String(d.getUTCMonth() + 1).padStart(2, "0")}/${String(d.getUTCDate()).padStart(2, "0")}`;
+  const sp = new URLSearchParams({
+    db: "pubmed",
+    term: PUBMED_DEFAULT_QUERY,
+    retmode: "json",
+    retmax: "25",
+    sort: "pub_date",
+    datetype: "edat",
+    mindate: fmt(start),
+    maxdate: fmt(end),
+  });
+  if (apiKey) sp.set("api_key", apiKey);
+  const sRes = await guardedFetch(`https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?${sp.toString()}`, {
+    route: "direct-first",
+    timeoutMs: 20_000,
+    maxBytes: 1024 * 1024,
+  });
+  if (sRes.status < 200 || sRes.status >= 300) throw new Error(`PubMed esearch HTTP ${sRes.status}`);
+  const sData = JSON.parse(sRes.text()) as { esearchresult?: { idlist?: string[] } };
+  const ids = (sData.esearchresult?.idlist ?? []).filter(Boolean);
+  if (ids.length === 0) return [];
+
+  const fp = new URLSearchParams({ db: "pubmed", id: ids.join(","), retmode: "xml" });
+  if (apiKey) fp.set("api_key", apiKey);
+  const fRes = await guardedFetch(`https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?${fp.toString()}`, {
+    route: "direct-first",
+    timeoutMs: 25_000,
+    maxBytes: 4 * 1024 * 1024,
+  });
+  if (fRes.status < 200 || fRes.status >= 300) throw new Error(`PubMed efetch HTTP ${fRes.status}`);
+  const xml = fRes.text();
+  const months: Record<string, string> = { jan: "01", feb: "02", mar: "03", apr: "04", may: "05", jun: "06", jul: "07", aug: "08", sep: "09", oct: "10", nov: "11", dec: "12" };
+  const items: Array<Record<string, unknown>> = [];
+  for (const m of xml.matchAll(/<PubmedArticle\b[\s\S]*?<\/PubmedArticle>/g)) {
+    const block = m[0];
+    const pmid = stripTags(block.match(/<PMID[^>]*>([\s\S]*?)<\/PMID>/)?.[1] ?? "");
+    const title = stripTags(block.match(/<ArticleTitle[^>]*>([\s\S]*?)<\/ArticleTitle>/)?.[1] ?? "");
+    if (!pmid || !title) continue;
+    const doiRaw = stripTags(block.match(/<ArticleId\s+IdType="doi"[^>]*>([\s\S]*?)<\/ArticleId>/i)?.[1] ?? "");
+    const doi = doiRaw ? doiRaw.replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, "").replace(/^doi:\s*/i, "").toLowerCase() : null;
+    const journal = stripTags(block.match(/<Journal>[\s\S]*?<Title>([\s\S]*?)<\/Title>/)?.[1] ?? "") || null;
+    const abstract = [...block.matchAll(/<AbstractText[^>]*>([\s\S]*?)<\/AbstractText>/g)].map((a) => stripTags(a[1] ?? "")).filter(Boolean).join(" ").slice(0, 2000) || null;
+    const authors = [...block.matchAll(/<Author\b[\s\S]*?<\/Author>/g)].slice(0, 5).map((a) => {
+      const last = stripTags(a[0].match(/<LastName>([\s\S]*?)<\/LastName>/)?.[1] ?? "");
+      const fore = stripTags(a[0].match(/<ForeName>([\s\S]*?)<\/ForeName>/)?.[1] ?? "");
+      return `${fore} ${last}`.trim();
+    }).filter(Boolean);
+    const dateBlock = block.match(/<ArticleDate\b[\s\S]*?<\/ArticleDate>/)?.[0] ?? block.match(/<PubDate\b[\s\S]*?<\/PubDate>/)?.[0] ?? "";
+    const y = stripTags(dateBlock.match(/<Year>([\s\S]*?)<\/Year>/)?.[1] ?? "");
+    const moRaw = stripTags(dateBlock.match(/<Month>([\s\S]*?)<\/Month>/)?.[1] ?? "");
+    const dRaw = stripTags(dateBlock.match(/<Day>([\s\S]*?)<\/Day>/)?.[1] ?? "");
+    const mo = /^\d+$/.test(moRaw) ? moRaw.padStart(2, "0") : (months[moRaw.toLowerCase().slice(0, 3)] ?? "01");
+    const dd = /^\d+$/.test(dRaw) ? dRaw.padStart(2, "0") : "01";
+    const publishedAt = /^\d{4}$/.test(y) ? `${y}-${mo}-${dd}` : null;
+    items.push({
+      title,
+      url: doi ? `https://doi.org/${doi}` : `https://pubmed.ncbi.nlm.nih.gov/${pmid}/`,
+      publishedAt,
+      author: authors.join(", ") || null,
+      summary: abstract,
+      raw: { pmid, doi, journal, abstract },
+    });
+  }
+  return items;
+}
+
+async function pullExternalNcbiDatasets(): Promise<Array<Record<string, unknown>>> {
+  const apiKey = process.env.NCBI_API_KEY?.trim() || "";
+  const since = `${new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10)}T00:00:00Z`;
+  const seen = new Set<string>();
+  const items: Array<Record<string, unknown>> = [];
+  for (const taxid of ["7898", "7742"]) {
+    const sp = new URLSearchParams({
+      page_size: "15",
+      "filters.first_release_date": since,
+      "filters.reference_only": "true",
+    });
+    sp.append("filters.assembly_level", "chromosome");
+    sp.append("filters.assembly_level", "complete_genome");
+    if (apiKey) sp.set("api_key", apiKey);
+    const res = await guardedFetch(`https://api.ncbi.nlm.nih.gov/datasets/v2/genome/taxon/${taxid}/dataset_report?${sp.toString()}`, {
+      headers: { accept: "application/json" },
+      route: "direct-first",
+      timeoutMs: 20_000,
+      maxBytes: 2 * 1024 * 1024,
+    });
+    if (res.status < 200 || res.status >= 300) {
+      const detail = res.text().replace(/\s+/g, " ").trim().slice(0, 140);
+      throw new Error(`NCBI Datasets HTTP ${res.status}${detail ? `: ${detail}` : ""}`);
+    }
+    const payload = JSON.parse(res.text()) as { reports?: Array<Record<string, unknown>> };
+    for (const rep of payload.reports ?? []) {
+      const acc = String(rep.accession ?? "").trim();
+      if (!acc || seen.has(acc)) continue;
+      seen.add(acc);
+      const org = (rep.organism ?? {}) as Record<string, unknown>;
+      const info = (rep.assembly_info ?? {}) as Record<string, unknown>;
+      const stats = (rep.assembly_stats ?? {}) as Record<string, unknown>;
+      const sciName = String(org.organism_name ?? "Unknown species").trim();
+      const common = String(org.common_name ?? "").trim();
+      const level = String(info.assembly_level ?? "unknown").trim();
+      const releaseDate = String(info.release_date ?? "").trim() || null;
+      const bioproject = String(info.bioproject_accession ?? "").trim() || null;
+      const submitter = String(info.submitter ?? "").trim() || null;
+      const n50 = formatBp(stats.contig_n50);
+      const totalLen = formatBp(stats.total_sequence_length);
+      const label = common ? `${sciName}（${common}）` : sciName;
+      const metrics = [
+        `级别 ${level}`,
+        totalLen ? `总长 ${totalLen}` : null,
+        n50 ? `Contig N50 ${n50}` : null,
+        bioproject ? `BioProject ${bioproject}` : null,
+      ].filter(Boolean);
+      const summary = `NCBI Assembly 发布 ${label} 高质量基因组（${acc}），${metrics.join("，")}${submitter ? `，提交方：${submitter}。` : "。"}`;
+      items.push({
+        title: `[NCBI 参考基因组] ${label} · ${acc} (${level})`.slice(0, 240),
+        url: `https://www.ncbi.nlm.nih.gov/datasets/genome/${acc}/`,
+        publishedAt: releaseDate,
+        author: submitter,
+        summary,
+        raw: { channel: "ncbi_datasets", repository: "NCBI Assembly", resourceType: "reference_genome", accession: acc, bioproject, organism: sciName, assemblyLevel: level, taxid, summary },
+      });
+    }
+  }
+  return items;
+}
+
+async function pullExternalEvoldir(): Promise<Array<Record<string, unknown>>> {
+  const pages: ReadonlyArray<[string, ReadonlyArray<string>]> = [
+    ["Conferences", ["https://evoldir.net/django/conferences/", "https://evol.mcmaster.ca/brian/conf.html"]],
+    ["Workshops & Courses", ["https://evoldir.net/django/workshops/", "https://evol.mcmaster.ca/brian/courses.html"]],
+  ];
+  const nowIso = new Date().toISOString();
+  const seen = new Set<string>();
+  const items: Array<Record<string, unknown>> = [];
+  for (const [section, candidates] of pages) {
+    let html = "";
+    let pageUrl = candidates[0]!;
+    let lastErr = "";
+    for (const candidate of candidates) {
+      try {
+        const res = await guardedFetch(candidate, {
+          headers: { accept: "text/html,application/xhtml+xml" },
+          route: "direct-first",
+          timeoutMs: 20_000,
+          maxBytes: 2 * 1024 * 1024,
+        });
+        if (res.status >= 200 && res.status < 300) {
+          html = res.text();
+          pageUrl = res.url || candidate;
+          lastErr = "";
+          break;
+        }
+        lastErr = `EvolDir ${section} HTTP ${res.status} (${candidate})`;
+      } catch (err) {
+        lastErr = `EvolDir ${section} error (${candidate}): ${(err instanceof Error ? err.message : String(err)).slice(0, 100)}`;
+      }
+    }
+    if (!html && lastErr) throw new Error(lastErr);
+    let added = 0;
+    for (const m of html.matchAll(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
+      const href = decodeXmlEntities(m[1] ?? "").trim();
+      if (!href || /^(?:#|mailto:|javascript:)/i.test(href)) continue;
+      const text = stripTags(m[2] ?? "");
+      if (text.length < 12 || EVOLDIR_JOB_NOISE_RE.test(text)) continue;
+      let fullUrl: string;
+      try {
+        fullUrl = new URL(href, pageUrl).toString();
+      } catch {
+        continue;
+      }
+      if (!/^https?:\/\//i.test(fullUrl) || seen.has(fullUrl)) continue;
+      const u = new URL(fullUrl);
+      if (
+        (u.hostname.endsWith("evoldir.net") || u.hostname.endsWith("evol.mcmaster.ca"))
+        && (
+          /\/(?:subscribe|instructions|conferences|workshops|conf|courses|index|evoldir)(?:\.html|\/)?$/i.test(u.pathname)
+          || /^\/(?:django\/?)?$/i.test(u.pathname)
+          || u.pathname.startsWith("/admin/")
+        )
+      ) {
+        continue;
+      }
+      seen.add(fullUrl);
+      items.push({
+        title: `[EvolDir · ${section}] ${text}`.slice(0, 240),
+        url: fullUrl,
+        publishedAt: nowIso,
+        author: "EvolDir",
+        raw: { channel: "evoldir", section },
+      });
+      if (++added >= 25) break;
+    }
+  }
+  return items;
+}
+
+async function fetchBuiltInExternalSource(sourceId: string): Promise<{
+  ok: boolean;
+  sourceId: string;
+  status: string;
+  found: number;
+  created: number;
+  revised: number;
+  error?: string;
+}> {
+  const sourceName = EXTERNAL_SOURCE_NAMES[sourceId]!;
+  try {
+    const items = sourceId === "external-pubmed"
+      ? await pullExternalPubmed()
+      : sourceId === "external-ncbi-datasets"
+        ? await pullExternalNcbiDatasets()
+        : await pullExternalEvoldir();
+    let created = 0;
+    if (items.length === 0) {
+      await ingestItems({ sourceId, sourceName, items: [] });
+    } else {
+      for (let i = 0; i < items.length; i += 50) {
+        const res = await ingestItems({ sourceId, sourceName, items: items.slice(i, i + 50) });
+        created += res.created;
+      }
+    }
+    return { ok: true, sourceId, status: "ok", found: items.length, created, revised: 0 };
+  } catch (err) {
+    const errMsg = (err instanceof Error ? err.message : String(err)).slice(0, 220);
+    await sql`
+      UPDATE sources
+      SET last_fetch_at = now(),
+          fail_count = fail_count + 1,
+          last_error = ${errMsg},
+          health = CASE WHEN NOT enabled THEN 'paused' WHEN fail_count + 1 >= 5 THEN 'failing' ELSE 'degraded' END,
+          updated_at = now()
+      WHERE id = ${sourceId}`;
+    return { ok: false, sourceId, status: "failed", found: 0, created: 0, revised: 0, error: errMsg };
+  }
 }
 
 export async function fetchAnySourceNow(sourceId: string): Promise<{
@@ -471,6 +764,9 @@ export async function fetchAnySourceNow(sourceId: string): Promise<{
   revised: number;
   error?: string;
 }> {
+  if (sourceId in EXTERNAL_SOURCE_NAMES) {
+    return fetchBuiltInExternalSource(sourceId);
+  }
   try {
     const run = await collectSource(sourceId, { force: true });
     return {

@@ -18,9 +18,14 @@ from typing import Any
 from common import http_get_text, push_items
 
 EVOLDIR_PAGES = [
-    ("Conferences", "https://evoldir.net/django/templates/evoldir/conferences.html"),
-    ("Workshops & Courses", "https://evoldir.net/django/templates/evoldir/workshops.html"),
+    ("Conferences", ["https://evoldir.net/django/conferences/", "https://evol.mcmaster.ca/brian/conf.html"]),
+    ("Workshops & Courses", ["https://evoldir.net/django/workshops/", "https://evol.mcmaster.ca/brian/courses.html"]),
 ]
+
+_NAV_PATH_RE = re.compile(
+    r"/(?:subscribe|instructions|conferences|workshops|conf|courses|index|evoldir)(?:\.html|/)?$",
+    re.IGNORECASE,
+)
 
 # Skip routine recruitment ads unless they announce a scientific event or training.
 _JOB_NOISE_RE = re.compile(
@@ -62,21 +67,37 @@ def collect_evoldir(limit_per_page: int = 25) -> list[dict[str, Any]]:
     seen: set[str] = set()
     items: list[dict[str, Any]] = []
 
-    for section, page_url in EVOLDIR_PAGES:
-        raw_html = http_get_text(page_url, accept="text/html,application/xhtml+xml")
+    for section, candidates in EVOLDIR_PAGES:
+        raw_html = ""
+        page_url = candidates[0]
+        last_err: Exception | None = None
+        for candidate in candidates:
+            try:
+                raw_html = http_get_text(candidate, accept="text/html,application/xhtml+xml")
+                page_url = candidate
+                last_err = None
+                break
+            except Exception as exc:
+                last_err = exc
+        if not raw_html and last_err is not None:
+            raise last_err
         parser = _LinkExtractor()
         parser.feed(raw_html)
         added = 0
         for href, text in parser.links:
+            if href.startswith(("#", "mailto:", "javascript:")):
+                continue
             if len(text) < 12 or _JOB_NOISE_RE.search(text):
                 continue
             full_url = urllib.parse.urljoin(page_url, href)
             if not full_url.startswith(("http://", "https://")) or full_url in seen:
                 continue
-            # Ignore site navigation links pointing back to top-level templates.
+            # Ignore site navigation links pointing back to top-level directories or admin pages.
             parsed = urllib.parse.urlparse(full_url)
-            if parsed.netloc.endswith("evoldir.net") and parsed.path.endswith(
-                ("subscribe.html", "instructions.html", "conferences.html", "workshops.html", "index.html")
+            if (parsed.netloc.endswith("evoldir.net") or parsed.netloc.endswith("evol.mcmaster.ca")) and (
+                _NAV_PATH_RE.search(parsed.path)
+                or parsed.path in ("", "/", "/django", "/django/")
+                or parsed.path.startswith("/admin/")
             ):
                 continue
             seen.add(full_url)

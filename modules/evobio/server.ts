@@ -1789,12 +1789,18 @@ export const evobioServerModule = defineServerModule({
         return reply.code(500).send({ ok: false, error: err instanceof Error ? err.message.slice(0, 220) : String(err) });
       }
     };
-    const handleDiscoverGithubTop = async (req: { headers: Record<string, unknown>; ip?: string }, reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
+    const handleDiscoverGithubTop = async (
+      req: { headers: Record<string, unknown>; ip?: string; query?: unknown; body?: unknown },
+      reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown },
+    ) => {
       reply.header("Cache-Control", "no-store");
       const guard = checkWriteAllowed(req);
       if (!guard.ok) return reply.code(guard.status).send({ code: guard.code });
       try {
-        return reply.send(await syncCuratedGithubTopRepos());
+        const q = (req.query ?? {}) as Record<string, unknown>;
+        const b = (req.body ?? {}) as Record<string, unknown>;
+        const force = q.force === "1" || q.force === "true" || b.force === true;
+        return reply.send(await syncCuratedGithubTopRepos({ force }));
       } catch (err) {
         return reply.code(500).send({ ok: false, error: err instanceof Error ? err.message.slice(0, 220) : String(err) });
       }

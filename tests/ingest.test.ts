@@ -40,3 +40,16 @@ test("an externally reported calendar day stays date-only through storage", asyn
   assert.equal(row!.publication_time, "2026-10-13");
   assert.equal(row!.published_at_claim.toISOString(), "2026-10-13T00:00:00.000Z");
 });
+
+test("an unknown external source transitions to ok on empty-array heartbeat and item push", async () => {
+  const sourceId = `test-heartbeat-ingest-${tag()}`;
+  await sql`
+    INSERT INTO sources (id, name, kind, config, tier, participation_mode, enabled, health)
+    VALUES (${sourceId}, 'Unknown external source', 'external', '{}'::jsonb, 'T1', 'editorial', true, 'unknown')`;
+
+  assert.deepEqual(await ingestItems({ sourceId, items: [] }), { ok: true, created: 0 });
+  const [afterHeartbeat] = await sql<{ health: string; last_ok_at: Date | null }[]>`
+    SELECT health, last_ok_at FROM sources WHERE id = ${sourceId}`;
+  assert.equal(afterHeartbeat!.health, "ok");
+  assert.ok(afterHeartbeat!.last_ok_at instanceof Date);
+});

@@ -42,7 +42,7 @@ function EnglishNameplate({ which, className }: { which: keyof typeof NAMEPLATES
   const letters = parts.reduce((n, p) => n + p.text.replace(/\s/g, "").length, 0);
   const width = Math.round(letters * LETTER + (parts.length - 1) * SPACE);
   return (
-    <svg viewBox={`0 ${-HEIGHT / 2} ${width + 2 * MARGIN} ${HEIGHT}`} className={className} aria-hidden="true" focusable="false">
+    <svg viewBox={`0 ${-HEIGHT / 2} ${width + 2 * MARGIN} ${HEIGHT}`} className={`max-w-full ${className}`.trim()} aria-hidden="true" focusable="false">
       <text x={MARGIN} y={CAPS / 2} textLength={width} lengthAdjust="spacing" fontSize={TYPE_SIZE} fontWeight={900} className="font-sans">
         {parts.map((p, i) => (
           <tspan key={p.text} className={p.accent ? "fill-accent" : "fill-ink"}>{i > 0 ? ` ${p.text}` : p.text}</tspan>
@@ -57,7 +57,7 @@ export function Nameplate({ which, className = "" }: { which: keyof typeof NAMEP
   const n = NAMEPLATES[which];
   if (english) return <EnglishNameplate which={which} className={className} />;
   return (
-    <svg viewBox={n.viewBox} className={className} aria-hidden="true" focusable="false">
+    <svg viewBox={n.viewBox} className={`max-w-full ${className}`.trim()} aria-hidden="true" focusable="false">
       <use href={`${n.url}#accent`} className="fill-accent" />
       <use href={`${n.url}#ink`} className="fill-ink" />
     </svg>

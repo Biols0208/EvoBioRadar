@@ -86,6 +86,7 @@
    - 小修/改文案/调样式：`Gemini 4 Hydrogen`（中/高）单模型；常规开发与排错：`Gemini 4 Neon`（高）单模型；方案已拍板且需连续改 5+ 文件时再切 `Orchestrator`；疑难问题或全仓交叉审计临时切 `Gemini 4 Carbon`（用完即切回）。
    - 换不相关任务务必**新开对话**；单会话达到 10–15 轮或上下文接近 150k 时及时 `/compact`，避免单会话膨胀。
 4. **固定审计时机**
+   - **每次改动同步更新日志**：实施代码、迁移、配置或脚本改动后，须同步在 `site/changelog.json` 顶部写入本次更新说明并刷新 `latestVersion`（`scripts/deploy-macmini.sh` 与 `scripts/publish-github.sh` 亦会在发版前自动运行 `node scripts/sync-changelog.ts` 兜底补齐）。
    - **部署前**：用 `/ponytail-review` 审查本次变更与关联调用链，并跑本地零成本校验（单测、`stripTypeScriptTypes`、`bash scripts/export-share-bundle.sh --check`）。
    - **页面/移动端大改后**：调用 `.agents/agents/xiaobai.md`（`model: flash`）做只读体验走查。
    - **每 2–4 周或发布大版本前**：新开干净对话，换与平时开发不同的模型执行 `/ponytail-audit`（只读交叉体检，分级出报告后再决定改哪些）。

@@ -183,6 +183,12 @@ if [[ -n "$SERVICES" ]]; then
   echo "    指定服务：${SERVICES}"
 fi
 
+if [[ "$DRY_RUN" -eq 0 ]] && command -v node >/dev/null 2>&1 && [[ -f "$ROOT_DIR/scripts/sync-changelog.ts" ]]; then
+  echo ""
+  echo "==> [1.5/4] 自动校验并同步更新日志（site/changelog.json）..."
+  node "$ROOT_DIR/scripts/sync-changelog.ts"
+fi
+
 echo ""
 echo "==> [2/4] 使用 rsync 同步文件..."
 rsync "${RSYNC_FLAGS[@]}" "${RSYNC_EXCLUDES[@]}" "${ROOT_DIR}/" "${MACMINI_HOST}:${MACMINI_DIR}/"

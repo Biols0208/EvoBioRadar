@@ -198,3 +198,58 @@ export function dedupStarredReposAcrossAccounts(
     duplicateCount,
   };
 }
+
+/**
+ * Curated domain queries for GitHub REST GET /search/repositories.
+ * Avoids `topic:A OR topic:B` and parentheses `(...)`, which GitHub's repository search parser rejects with HTTP 422.
+ */
+export const CURATED_GITHUB_SEARCH_QUERIES: ReadonlyArray<{ label: string; query: string; perPage: number }> = [
+  { label: "生物信息高星", query: "topic:bioinformatics stars:>300 archived:false", perPage: 20 },
+  { label: "基因组组装", query: '"genome assembly" OR "long-read" stars:>80 archived:false', perPage: 20 },
+  { label: "进化与系统发育", query: "phylogenetics OR phylogenomics stars:>80 archived:false", perPage: 15 },
+  { label: "单细胞与泛基因组", query: 'pangenome OR "single-cell" stars:>120 archived:false', perPage: 15 },
+  { label: "转座子与鱼类基因组", query: 'transposon OR "transposable elements" stars:>30 archived:false', perPage: 12 },
+];
+
+export function parseGithubRateLimitWaitSec(
+  headers: Pick<Headers, "get">,
+  nowMs = Date.now(),
+): number | null {
+  const retryAfter = headers.get("retry-after")?.trim();
+  if (retryAfter) {
+    const secs = Number(retryAfter);
+    if (Number.isFinite(secs) && secs > 0) return Math.ceil(secs);
+    const ts = Date.parse(retryAfter);
+    if (Number.isFinite(ts)) return Math.max(1, Math.ceil((ts - nowMs) / 1000));
+  }
+  const resetRaw = headers.get("x-ratelimit-reset")?.trim();
+  if (resetRaw) {
+    const resetSec = Number(resetRaw);
+    if (Number.isFinite(resetSec) && resetSec > 0) {
+      return Math.max(1, Math.ceil(resetSec - nowMs / 1000));
+    }
+  }
+  return null;
+}
+
+export function formatGithubRateLimitError(status: number, hasToken: boolean, waitSec: number | null): string {
+  const waitHint = waitSec !== null ? `，约 ${waitSec} 秒后恢复` : "";
+  if (hasToken) {
+    return `GitHub Search API 限流（HTTP ${status}，已配置 GITHUB_TOKEN${waitHint}）`;
+  }
+  return `GitHub Search API 匿名限流（HTTP ${status}，10次/分${waitHint}），可在 .env 配置 GITHUB_TOKEN 提升至 30次/分`;
+}
+
+export function parseGithubApiErrorDetail(bodyText: string): string | null {
+  try {
+    const parsed = JSON.parse(bodyText) as { message?: unknown; errors?: Array<{ message?: unknown }> };
+    const detail = typeof parsed.errors?.[0]?.message === "string"
+      ? parsed.errors[0].message.trim()
+      : typeof parsed.message === "string"
+        ? parsed.message.trim()
+        : "";
+    return detail ? detail.slice(0, 120) : null;
+  } catch {
+    return null;
+  }
+}

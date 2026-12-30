@@ -108,7 +108,7 @@ function registerReading(app: FastifyInstance, lang: Locale, base: string) {
     sendJsonWithEtag(req, reply, await shown(data, overlay), { ...opts, etagPrefix: en ? `en-${opts.etagPrefix}` : opts.etagPrefix });
 
   app.get(`${base}/changelog`, siteHandler(async (req, reply) =>
-    send(req, reply, loadChangelog(), english.changelog, { etagPrefix: "changelog", cacheControl: "public, max-age=300, s-maxage=300" })));
+    send(req, reply, loadChangelog(), english.changelog, { etagPrefix: "changelog", cacheControl: "public, max-age=60, s-maxage=60" })));
 
   app.get(`${base}/timeline`, siteHandler(async (req, reply) => {
     const q = looseQuery(req);

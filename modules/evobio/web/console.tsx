@@ -37,6 +37,19 @@ const HEALTH_META: Record<string, { label: string; cls: string }> = {
   unknown: { label: "待抓", cls: "bg-bg-sunk text-ink-3" },
 };
 
+const MANUAL_EXTERNAL_SOURCES = new Set(["external-pubmed", "external-ncbi-datasets", "external-evoldir"]);
+
+function fmtShortOkTime(iso: string | null): string | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return null;
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mi = String(d.getMinutes()).padStart(2, "0");
+  return `${mm}-${dd} ${hh}:${mi}`;
+}
+
 export default function ConsolePage() {
   const initial = useLoaderData<typeof loader>();
   const [params, setParams] = useSearchParams();
@@ -706,7 +719,10 @@ export default function ConsolePage() {
                     <div className="flex flex-wrap items-center gap-1.5 text-ui-caption">
                       <span className={`rounded-full px-2 py-0.5 font-medium ${h.cls}`}>{h.label}</span>
                       <span className="font-semibold text-ink">{s.name}</span>
-                      <span className="mono text-ink-4">{s.kind} · {s.tier} · {s.id.startsWith("gh-") ? "每月(30d)" : `${s.intervalMinutes}m`}</span>
+                      <span className="mono text-ink-4">
+                        {s.kind} · {s.tier} · {s.id.startsWith("gh-") ? "每月(30d)" : `${s.intervalMinutes}m`}
+                        {fmtShortOkTime(s.lastOkAt) ? ` · 最近成功 ${fmtShortOkTime(s.lastOkAt)}` : ""}
+                      </span>
                     </div>
                     {s.lastError && <p className="mt-1 truncate text-ui-caption text-hot">{s.lastError}</p>}
                   </div>
@@ -723,7 +739,7 @@ export default function ConsolePage() {
                         <option value={1440}>24h</option>
                       </select>
                     )}
-                    {s.kind !== "external" && (
+                    {(s.kind !== "external" || MANUAL_EXTERNAL_SOURCES.has(s.id)) && (
                       <button
                         type="button"
                         disabled={busy}

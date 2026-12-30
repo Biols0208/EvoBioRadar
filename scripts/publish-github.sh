@@ -118,6 +118,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ "$DRY_RUN" -eq 0 ]] && command -v node >/dev/null 2>&1 && [[ -f "$ROOT_DIR/scripts/sync-changelog.ts" ]]; then
+  echo "==> [0/6] 自动校验并同步更新日志（site/changelog.json）..."
+  node "$ROOT_DIR/scripts/sync-changelog.ts"
+  echo ""
+fi
+
 echo "==> [1/6] 执行开发目录隐私泄密扫描..."
 bash "$ROOT_DIR/scripts/export-share-bundle.sh" --check
 

@@ -38,7 +38,7 @@ def collect_ncbi_genomes(
     page_size: int = 15,
     reference_only: bool = True,
 ) -> list[dict[str, Any]]:
-    since = (dt.date.today() - dt.timedelta(days=max(1, days))).isoformat()
+    since = f"{(dt.date.today() - dt.timedelta(days=max(1, days))).isoformat()}T00:00:00Z"
     api_key = os.environ.get("NCBI_API_KEY", "").strip()
     seen: set[str] = set()
     items: list[dict[str, Any]] = []
@@ -47,15 +47,16 @@ def collect_ncbi_genomes(
         taxid = taxid.strip()
         if not taxid:
             continue
-        params: dict[str, str] = {
-            "page_size": str(max(1, min(page_size, 50))),
-            "filters.assembly_level": "chromosome,complete",
-            "filters.first_release_date": f"{since}",
-        }
+        params: list[tuple[str, str]] = [
+            ("page_size", str(max(1, min(page_size, 50)))),
+            ("filters.assembly_level", "chromosome"),
+            ("filters.assembly_level", "complete_genome"),
+            ("filters.first_release_date", since),
+        ]
         if reference_only:
-            params["filters.reference_only"] = "true"
+            params.append(("filters.reference_only", "true"))
         if api_key:
-            params["api_key"] = api_key
+            params.append(("api_key", api_key))
         url = f"{DATASETS_API}/{urllib.parse.quote(taxid)}/dataset_report?{urllib.parse.urlencode(params)}"
         payload = json.loads(http_get_text(url, accept="application/json"))
         for rep in payload.get("reports", []):

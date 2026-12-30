@@ -12,11 +12,17 @@ import type { GithubStarAccountItem } from "../shared/types.ts";
 import { normalizeGithubRepo } from "./preferences-math.ts";
 import {
   classifySoftwareCategory,
+  CURATED_GITHUB_SEARCH_QUERIES,
   dedupStarredReposAcrossAccounts,
+  formatGithubRateLimitError,
   isBioinfoGithubRepo,
   normalizeGithubUsername,
+  parseGithubApiErrorDetail,
+  parseGithubRateLimitWaitSec,
   type RawGithubStarRepo,
 } from "./github-stars-math.ts";
+
+export { CURATED_GITHUB_SEARCH_QUERIES, formatGithubRateLimitError, parseGithubRateLimitWaitSec };
 
 function isMissingSoftwareColError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
@@ -552,19 +558,26 @@ export async function translatePendingSoftwareTexts(limit = 20): Promise<{ trans
   return { translated: pairs.length };
 }
 
-const CURATED_GITHUB_SEARCH_QUERIES: ReadonlyArray<{ label: string; query: string; perPage: number }> = [
-  { label: "生物信息高星", query: "topic:bioinformatics stars:>300 archived:false", perPage: 20 },
-  { label: "基因组组装", query: "topic:genome-assembly OR topic:genomics stars:>120 archived:false", perPage: 20 },
-  { label: "进化与系统发育", query: "topic:phylogenetics OR topic:evolutionary-biology stars:>80 archived:false", perPage: 15 },
-  { label: "单细胞与泛基因组", query: "topic:single-cell OR topic:pangenome stars:>120 archived:false", perPage: 15 },
-  { label: "转座子与鱼类基因组", query: "transposable-elements OR (fish genomics) stars:>35 archived:false", perPage: 12 },
-];
+const sleepMs = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+const CURATED_CACHE_TTL_MS = 180_000;
+let curatedSyncCache: {
+  at: number;
+  result: {
+    ok: boolean;
+    queriesRun: number;
+    fetched: number;
+    inserted: number;
+    updated: number;
+    errors: Array<{ label: string; error: string }>;
+  };
+} | null = null;
 
 /**
  * Discover top-starred EvoBio GitHub repositories across 5 domain queries (0 LLM tokens).
  * Deduplicates by lower(repo) and marks newly inserted rows as discovery_source = 'github_curated'.
  */
-export async function syncCuratedGithubTopRepos(): Promise<{
+export async function syncCuratedGithubTopRepos(opts: { force?: boolean } = {}): Promise<{
   ok: boolean;
   queriesRun: number;
   fetched: number;
@@ -572,14 +585,24 @@ export async function syncCuratedGithubTopRepos(): Promise<{
   updated: number;
   errors: Array<{ label: string; error: string }>;
 }> {
+  if (!opts.force && curatedSyncCache && Date.now() - curatedSyncCache.at < CURATED_CACHE_TTL_MS) {
+    return curatedSyncCache.result;
+  }
+
+  const hasToken = Boolean(process.env.GITHUB_TOKEN?.trim());
+  const paceMs = hasToken ? 350 : 1200;
   const errors: Array<{ label: string; error: string }> = [];
   const seenRepos = new Map<string, RawGithubStarRepo>();
   let fetched = 0;
+  let queriesRun = 0;
 
-  for (const spec of CURATED_GITHUB_SEARCH_QUERIES) {
+  for (let idx = 0; idx < CURATED_GITHUB_SEARCH_QUERIES.length; idx++) {
+    const spec = CURATED_GITHUB_SEARCH_QUERIES[idx]!;
+    if (idx > 0) await sleepMs(paceMs);
+    queriesRun++;
     const url = `https://api.github.com/search/repositories?q=${encodeURIComponent(spec.query)}&sort=stars&order=desc&per_page=${spec.perPage}`;
     try {
-      const res = await guardedFetch(url, {
+      let res = await guardedFetch(url, {
         headers: githubHeaders(),
         route: "direct-first",
         timeoutMs: 15_000,
@@ -587,11 +610,27 @@ export async function syncCuratedGithubTopRepos(): Promise<{
         truncate: false,
       });
       if (res.status === 403 || res.status === 429) {
-        errors.push({ label: spec.label, error: `GitHub Search API 限流（HTTP ${res.status}），可配置 GITHUB_TOKEN 提升额度` });
-        continue;
+        const waitSec = parseGithubRateLimitWaitSec(res.headers);
+        if (waitSec !== null && waitSec <= 15) {
+          await sleepMs(Math.max(2, waitSec) * 1000);
+          res = await guardedFetch(url, {
+            headers: githubHeaders(),
+            route: "direct-first",
+            timeoutMs: 15_000,
+            maxBytes: 2 * 1024 * 1024,
+            truncate: false,
+          });
+        }
+      }
+      if (res.status === 403 || res.status === 429) {
+        const waitSec = parseGithubRateLimitWaitSec(res.headers);
+        errors.push({ label: spec.label, error: formatGithubRateLimitError(res.status, hasToken, waitSec) });
+        // Rate-limit window is exhausted; stop firing remaining queries instead of hammering 403s.
+        break;
       }
       if (res.status < 200 || res.status >= 300) {
-        errors.push({ label: spec.label, error: `HTTP ${res.status}` });
+        const detail = parseGithubApiErrorDetail(res.text());
+        errors.push({ label: spec.label, error: detail ? `HTTP ${res.status}（${detail}）` : `HTTP ${res.status}` });
         continue;
       }
       const data = JSON.parse(res.text()) as { items?: GithubApiRepo[] };
@@ -693,12 +732,16 @@ export async function syncCuratedGithubTopRepos(): Promise<{
     void translatePendingSoftwareTexts(15).catch(() => {});
   }
 
-  return {
+  const result = {
     ok: errors.length < CURATED_GITHUB_SEARCH_QUERIES.length || seenRepos.size > 0,
-    queriesRun: CURATED_GITHUB_SEARCH_QUERIES.length,
+    queriesRun,
     fetched,
     inserted,
     updated,
     errors,
   };
+  if (errors.length === 0 && seenRepos.size > 0) {
+    curatedSyncCache = { at: Date.now(), result };
+  }
+  return result;
 }

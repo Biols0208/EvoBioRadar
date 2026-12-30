@@ -56,10 +56,8 @@ def push_items(
     batch_delay: float = 0.0,
     max_retries: int = 6,
 ) -> int:
-    """Push normalized items to EvoBioRadar POST /api/ingest/items in batches of 50."""
-    if not items:
-        print(f"[{source_id}] No items to push.")
-        return 0
+    """Push normalized items to EvoBioRadar POST /api/ingest/items in batches of 50.
+    When items is empty (non-dry-run), sends an empty-batch heartbeat so source health updates to ok."""
     if dry_run:
         print(f"[{source_id}] DRY RUN: {len(items)} items ready.")
         for item in items[:5]:
@@ -72,12 +70,12 @@ def push_items(
         raise SystemExit("INGEST_TOKEN must be set (at least 16 characters).")
 
     endpoint = f"{base}/api/ingest/items"
-    total_batches = (len(items) + MAX_BATCH_SIZE - 1) // MAX_BATCH_SIZE
+    batches = [items[i : i + MAX_BATCH_SIZE] for i in range(0, len(items), MAX_BATCH_SIZE)] if items else [[]]
+    total_batches = len(batches)
     created_total = 0
-    for batch_idx, i in enumerate(range(0, len(items), MAX_BATCH_SIZE), start=1):
+    for batch_idx, batch in enumerate(batches, start=1):
         if batch_idx > 1 and batch_delay > 0:
             time.sleep(batch_delay)
-        batch = items[i : i + MAX_BATCH_SIZE]
         payload = json.dumps(
             {"sourceId": source_id, "sourceName": source_name, "items": batch},
             ensure_ascii=False,
@@ -143,5 +141,8 @@ def push_items(
                     time.sleep(wait)
                     continue
                 raise SystemExit(f"[{source_id}] Push failed: {exc}") from exc
-    print(f"[{source_id}] Pushed {len(items)} items, created={created_total}.")
+    if not items:
+        print(f"[{source_id}] Heartbeat pushed (0 items).")
+    else:
+        print(f"[{source_id}] Pushed {len(items)} items, created={created_total}.")
     return created_total
