@@ -8,9 +8,16 @@ import type {
   CalendarOverviewResponse,
   CalendarReminderCategory,
   CalendarReminderPriority,
+  ProjectEnrichedMatrixRow,
   ProjectItemRole,
+  ProjectLiveRadarResponse,
   ProjectMembershipEntry,
   ProjectMembershipsResponse,
+  ProjectMilestoneItem,
+  ProjectRadarConfig,
+  ProjectReviewCommentItem,
+  ProjectRunbookEntry,
+  ProjectSavedThinkEntry,
   ProjectStageEntry,
   ResearchNoteItem,
   ResearchNoteType,
@@ -19,6 +26,8 @@ import type {
   ResearchProjectStatus,
   ResearchProjectSummary,
   SyncedAnnotationItem,
+  TrendRollingCounts,
+  TrendStatus,
   WorkspaceOverviewResponse,
 } from "../shared/types.ts";
 import { atomicWriteText, createSerializedTask } from "./atomic-file.ts";
@@ -35,12 +44,18 @@ import { saveArticleQuickNote } from "./calibration.ts";
 import { updateHotItemNoteOnly } from "./hot-news.ts";
 import { updateClip } from "./clips.ts";
 import {
+  buildProjectBibtexBundle,
   buildProjectBriefMarkdown,
+  extractProjectRadarTokens,
   makeWorkspaceSlug,
   normalizeItemRole,
+  normalizeMilestones,
   normalizeNoteType,
   normalizeProjectKind,
   normalizeProjectStatus,
+  normalizeRadarConfig,
+  normalizeReviewItems,
+  normalizeRunbookEntries,
   normalizeStageHistory,
   normalizeWorkspaceTags,
 } from "./workspace-math.ts";
@@ -49,7 +64,7 @@ function isMissingProjectColError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
   const code = (err as { code?: unknown }).code;
   const msg = err instanceof Error ? err.message : String(err);
-  return code === "42703" || /column .*(target_venue|current_version|stage_history|archived_at).* does not exist/i.test(msg);
+  return code === "42703" || /column .*(target_venue|current_version|stage_history|archived_at|milestones|review_items|runbook_entries|radar_config).* does not exist/i.test(msg);
 }
 
 function isMissingRemindersTableError(err: unknown): boolean {
@@ -144,7 +159,7 @@ export async function hydrateWorkspaceFromDiskIfEmpty(): Promise<{ projects: num
         const res = await sql`
           INSERT INTO evobio_research_projects (
             id, title, kind, status, scientific_goal, hypothesis, key_methods, deadline, notes,
-            target_venue, current_version, stage_history, archived_at
+            target_venue, current_version, stage_history, milestones, review_items, runbook_entries, radar_config, archived_at
           )
           VALUES (
             ${p.id},
@@ -159,6 +174,10 @@ export async function hydrateWorkspaceFromDiskIfEmpty(): Promise<{ projects: num
             ${typeof p.targetVenue === "string" ? p.targetVenue : null},
             ${typeof p.currentVersion === "string" ? p.currentVersion : null},
             ${stageHistoryJson}::jsonb,
+            ${JSON.stringify(normalizeMilestones(p.milestones))}::jsonb,
+            ${JSON.stringify(normalizeReviewItems(p.reviewItems))}::jsonb,
+            ${JSON.stringify(normalizeRunbookEntries(p.runbookEntries))}::jsonb,
+            ${JSON.stringify(normalizeRadarConfig(p.radarConfig))}::jsonb,
             ${typeof p.archivedAt === "string" ? p.archivedAt : null}::timestamptz
           )
           ON CONFLICT (id) DO NOTHING
@@ -302,11 +321,18 @@ export async function queryWorkspaceOverview(opts?: { projectId?: string; includ
         target_venue: string | null;
         current_version: string | null;
         stage_history: unknown;
+        milestones: unknown;
+        review_items: unknown;
+        runbook_entries: unknown;
+        radar_config: unknown;
         archived_at: Date | null;
         created_at: Date;
         updated_at: Date;
       }[]>`
-        SELECT id, title, kind, status, scientific_goal, hypothesis, key_methods, deadline, notes, target_venue, current_version, stage_history, archived_at, created_at, updated_at
+        SELECT id, title, kind, status, scientific_goal, hypothesis, key_methods, deadline, notes,
+               target_venue, current_version, stage_history,
+               milestones, review_items, runbook_entries, radar_config,
+               archived_at, created_at, updated_at
         FROM evobio_research_projects
         ${includeArchived ? sql`` : sql`WHERE archived_at IS NULL`}
         ORDER BY
@@ -347,7 +373,17 @@ export async function queryWorkspaceOverview(opts?: { projectId?: string; includ
         SELECT id, title, kind, status, scientific_goal, hypothesis, key_methods, deadline, notes, created_at, updated_at
         FROM evobio_research_projects
         ORDER BY updated_at DESC`;
-      return legacy.map((r) => ({ ...r, target_venue: null, current_version: null, stage_history: [], archived_at: null }));
+      return legacy.map((r) => ({
+        ...r,
+        target_venue: null,
+        current_version: null,
+        stage_history: [],
+        milestones: [],
+        review_items: [],
+        runbook_entries: [],
+        radar_config: {},
+        archived_at: null,
+      }));
     }
   };
   const [projRows, itemRows, noteRows, bmNotes, fbNotes, hotNotes, clipNotes] = await Promise.all([
@@ -441,6 +477,10 @@ export async function queryWorkspaceOverview(opts?: { projectId?: string; includ
     targetVenue: r.target_venue ?? null,
     currentVersion: r.current_version ?? null,
     stageHistory: normalizeStageHistory(r.stage_history),
+    milestones: normalizeMilestones(r.milestones),
+    reviewItems: normalizeReviewItems(r.review_items),
+    runbookEntries: normalizeRunbookEntries(r.runbook_entries),
+    radarConfig: normalizeRadarConfig(r.radar_config),
     archivedAt: r.archived_at ? r.archived_at.toISOString() : null,
     itemCount: itemCountMap.get(r.id) ?? 0,
     noteCount: noteCountMap.get(r.id) ?? 0,
@@ -620,10 +660,18 @@ export async function updateWorkspaceProject(
     notes?: string | null;
     targetVenue?: string | null;
     currentVersion?: string | null;
+    milestones?: ProjectMilestoneItem[];
+    reviewItems?: ProjectReviewCommentItem[];
+    runbookEntries?: ProjectRunbookEntry[];
+    radarConfig?: ProjectRadarConfig;
   },
 ): Promise<boolean> {
   const [cur] = await sql<{ id: string }[]>`SELECT id FROM evobio_research_projects WHERE id = ${id}`;
   if (!cur) return false;
+  const msJson = patch.milestones !== undefined ? JSON.stringify(normalizeMilestones(patch.milestones)) : null;
+  const revJson = patch.reviewItems !== undefined ? JSON.stringify(normalizeReviewItems(patch.reviewItems)) : null;
+  const rbJson = patch.runbookEntries !== undefined ? JSON.stringify(normalizeRunbookEntries(patch.runbookEntries)) : null;
+  const radarJson = patch.radarConfig !== undefined ? JSON.stringify(normalizeRadarConfig(patch.radarConfig)) : null;
   try {
     await sql`
       UPDATE evobio_research_projects SET
@@ -637,6 +685,10 @@ export async function updateWorkspaceProject(
         notes = CASE WHEN ${patch.notes !== undefined} THEN ${patch.notes?.trim().slice(0, 4000) || null} ELSE notes END,
         target_venue = CASE WHEN ${patch.targetVenue !== undefined} THEN ${patch.targetVenue?.trim().slice(0, 120) || null} ELSE target_venue END,
         current_version = CASE WHEN ${patch.currentVersion !== undefined} THEN ${patch.currentVersion?.trim().slice(0, 60) || null} ELSE current_version END,
+        milestones = CASE WHEN ${msJson !== null} THEN ${msJson ?? "[]"}::jsonb ELSE milestones END,
+        review_items = CASE WHEN ${revJson !== null} THEN ${revJson ?? "[]"}::jsonb ELSE review_items END,
+        runbook_entries = CASE WHEN ${rbJson !== null} THEN ${rbJson ?? "[]"}::jsonb ELSE runbook_entries END,
+        radar_config = CASE WHEN ${radarJson !== null} THEN ${radarJson ?? "{}"}::jsonb ELSE radar_config END,
         updated_at = now()
       WHERE id = ${id}`;
   } catch (err) {
@@ -981,6 +1033,7 @@ export async function queryCalendarOverview(opts?: {
       targetVenue: p.targetVenue ?? null,
       currentVersion: p.currentVersion ?? null,
       archivedAt: p.archivedAt ?? null,
+      milestones: p.milestones ?? [],
     })),
     reminders,
   });
@@ -1098,4 +1151,477 @@ export async function deleteCalendarReminder(id: string): Promise<{ ok: boolean 
     if (isMissingRemindersTableError(err)) return { ok: false };
     throw err;
   }
+}
+
+// ── V9.32 Cross-Module Linkage: Live Project Radar, Matrix/BibTeX, Preprint Upgrade & Think History ──
+
+function countTokenHits(text: string, tokens: readonly string[]): string[] {
+  const hay = text.toLowerCase();
+  const hits: string[] = [];
+  for (const t of tokens) {
+    const low = t.toLowerCase();
+    if (low && hay.includes(low)) hits.push(t);
+  }
+  return hits;
+}
+
+export async function appendProjectThinkHistory(projectId: string, entry: ProjectSavedThinkEntry): Promise<void> {
+  const overview = await queryWorkspaceOverview({ projectId, includeArchived: true });
+  const proj = overview.projects.find((p) => p.id === projectId);
+  if (!proj) return;
+  const curCfg = normalizeRadarConfig(proj.radarConfig);
+  const nextHistory = [entry, ...(curCfg.thinkHistory ?? [])].slice(0, 8);
+  await updateWorkspaceProject(projectId, {
+    radarConfig: { ...curCfg, thinkHistory: nextHistory },
+  });
+}
+
+export async function queryProjectEnrichedMatrix(projectId: string): Promise<{
+  project: ResearchProjectSummary;
+  rows: ProjectEnrichedMatrixRow[];
+} | null> {
+  const overview = await queryWorkspaceOverview({ projectId, includeArchived: true });
+  const project = overview.projects.find((p) => p.id === projectId);
+  if (!project) return null;
+
+  const articleIds = overview.items
+    .filter((it) => !it.itemKey.startsWith("clip:") && !it.itemKey.startsWith("hot-item:") && !it.itemKey.startsWith("pi-work:") && !it.itemKey.startsWith("sw:") && !it.itemKey.startsWith("ds:"))
+    .map((it) => it.itemKey);
+
+  const metaRows = articleIds.length > 0
+    ? await sql<{
+        article_id: string;
+        pub_title: string | null;
+        original_title: string | null;
+        author: string | null;
+        journal: string | null;
+        timeline_at: Date | null;
+        doi: string | null;
+        summary: string | null;
+        is_preprint: boolean | null;
+        version_status: string | null;
+        published_doi: string | null;
+        linked_article_id: string | null;
+        insights: Record<string, unknown> | null;
+      }[]>`
+        SELECT
+          a.id AS article_id,
+          p.title AS pub_title,
+          p.original_title,
+          a.author,
+          m.journal,
+          coalesce(p.timeline_at, a.published_at) AS timeline_at,
+          m.doi,
+          p.summary,
+          m.is_preprint,
+          m.version_status,
+          m.published_doi,
+          m.linked_article_id,
+          m.insights
+        FROM articles a
+        LEFT JOIN publications p ON p.article_id = a.id
+        LEFT JOIN evobio_paper_metadata m ON m.article_id = a.id
+        WHERE a.id = ANY(${articleIds})`.catch(() => [])
+    : [];
+
+  const metaMap = new Map(metaRows.map((r) => [r.article_id, r]));
+  const rows: ProjectEnrichedMatrixRow[] = overview.items.map((it) => {
+    const m = metaMap.get(it.itemKey);
+    const ins = m?.insights ?? {};
+    return {
+      itemId: it.id,
+      itemKey: it.itemKey,
+      itemKind: it.itemKind,
+      role: it.role,
+      title: it.title,
+      originalTitle: m?.original_title ?? null,
+      author: m?.author ?? null,
+      journal: m?.journal ?? null,
+      year: m?.timeline_at ? m.timeline_at.toISOString().slice(0, 4) : null,
+      doi: m?.doi ?? null,
+      url: it.url,
+      sourceName: it.sourceName,
+      takeaway: it.takeaway,
+      isPreprint: Boolean(m?.is_preprint),
+      versionStatus: m?.version_status ?? null,
+      publishedDoi: m?.published_doi ?? null,
+      linkedArticleId: m?.linked_article_id ?? null,
+      studyDesign: typeof ins.studyDesign === "string" ? ins.studyDesign : null,
+      coreFindings: typeof ins.coreFindings === "string" ? ins.coreFindings : null,
+      limitations: typeof ins.limitations === "string" ? ins.limitations : null,
+      evidenceBoundary: typeof ins.evidenceBoundary === "string" ? ins.evidenceBoundary : null,
+      summary: m?.summary ?? null,
+    };
+  });
+  return { project, rows };
+}
+
+export async function exportProjectBibtex(projectId: string): Promise<{ filename: string; bibtex: string; count: number } | null> {
+  const data = await queryProjectEnrichedMatrix(projectId);
+  if (!data) return null;
+  const bundle = buildProjectBibtexBundle(data.rows);
+  const safe = data.project.title.replace(/[^\w\u4e00-\u9fff-]+/g, "_").slice(0, 40) || data.project.id;
+  return { filename: `${safe}.bib`, bibtex: bundle.bibtex, count: bundle.count };
+}
+
+export async function upgradeProjectPreprintItem(itemId: string): Promise<{ ok: boolean; error?: string }> {
+  const [it] = await sql<{ id: string; project_id: string; item_key: string; title: string; url: string | null; source_name: string | null }[]>`
+    SELECT id, project_id, item_key, title, url, source_name
+    FROM evobio_project_items
+    WHERE id = ${itemId}
+    LIMIT 1`;
+  if (!it) return { ok: false, error: "item_not_found" };
+
+  const [meta] = await sql<{
+    published_doi: string | null;
+    linked_article_id: string | null;
+    journal: string | null;
+    version_status: string | null;
+  }[]>`
+    SELECT published_doi, linked_article_id, journal, version_status
+    FROM evobio_paper_metadata
+    WHERE article_id = ${it.item_key}
+    LIMIT 1`;
+  if (!meta || meta.version_status !== "preprint_and_published") {
+    return { ok: false, error: "no_published_upgrade_found" };
+  }
+
+  let nextTitle = it.title;
+  let nextJournal = meta.journal || it.source_name;
+  let nextUrl = meta.published_doi ? `https://doi.org/${meta.published_doi}` : it.url;
+  if (meta.linked_article_id) {
+    const [linked] = await sql<{ title: string | null; journal: string | null }[]>`
+      SELECT p.title, m.journal
+      FROM publications p
+      LEFT JOIN evobio_paper_metadata m ON m.article_id = p.article_id
+      WHERE p.article_id = ${meta.linked_article_id}
+      LIMIT 1`;
+    if (linked?.title) nextTitle = linked.title;
+    if (linked?.journal) nextJournal = linked.journal;
+    nextUrl = `/items/${meta.linked_article_id}`;
+  }
+
+  await sql`
+    UPDATE evobio_project_items SET
+      title = ${nextTitle.slice(0, 240)},
+      url = ${nextUrl},
+      source_name = ${nextJournal?.slice(0, 120) || null}
+    WHERE id = ${itemId}`;
+  await atomicWriteWorkspaceBackup();
+  return { ok: true };
+}
+
+export async function queryProjectLiveRadar(projectId: string): Promise<ProjectLiveRadarResponse | null> {
+  const overview = await queryWorkspaceOverview({ projectId, includeArchived: true });
+  const project = overview.projects.find((p) => p.id === projectId);
+  if (!project) return null;
+
+  const keywords = extractProjectRadarTokens(project, overview.items);
+  const attachedKeys = new Set(overview.items.map((i) => i.itemKey));
+  const currentYear = new Date().getUTCFullYear();
+
+  const [paperRows, labRows, swRows, dsRows, trendRows] = await Promise.all([
+    sql<{
+      article_id: string;
+      title: string;
+      original_title: string | null;
+      summary: string | null;
+      journal: string | null;
+      timeline_at: Date | null;
+      score: number | null;
+      relevance_score: number | null;
+      is_preprint: boolean | null;
+    }[]>`
+      SELECT
+        p.article_id,
+        p.title,
+        p.original_title,
+        p.summary,
+        m.journal,
+        p.timeline_at,
+        p.score,
+        r.relevance_score,
+        m.is_preprint
+      FROM publications p
+      LEFT JOIN evobio_paper_metadata m ON m.article_id = p.article_id
+      LEFT JOIN evobio_research_relevance r ON r.article_id = p.article_id
+      WHERE p.visibility = 'public'
+        AND p.timeline_at >= now() - interval '30 days'
+        AND NOT EXISTS (
+          SELECT 1 FROM evobio_reading_feedback rf
+          WHERE rf.article_id = p.article_id AND rf.label IN ('neutral', 'noise')
+        )
+      ORDER BY p.timeline_at DESC
+      LIMIT 250`.catch(() => []),
+    sql<{ slug: string; pi_name: string; recent_works: unknown }[]>`
+      SELECT slug, pi_name, recent_works
+      FROM evobio_focal_labs
+      WHERE sync_status <> 'hidden'
+      ORDER BY synced_at DESC NULLS LAST
+      LIMIT 40`.catch(() => []),
+    sql<{
+      slug: string;
+      name: string;
+      description: string | null;
+      description_zh: string | null;
+      latest_version: string | null;
+      latest_release_at: Date | null;
+      repo: string | null;
+      homepage: string | null;
+    }[]>`
+      SELECT slug, name, description, description_zh, latest_version, latest_release_at, repo, homepage
+      FROM evobio_software_packages
+      ORDER BY latest_release_at DESC NULLS LAST
+      LIMIT 120`.catch(() => []),
+    sql<{
+      id: string;
+      accession: string | null;
+      repository: string;
+      title: string;
+      organism: string | null;
+      summary: string | null;
+      url: string;
+      published_at: Date | null;
+    }[]>`
+      SELECT id, accession, repository, title, organism, summary, url, coalesce(published_at, first_seen_at) AS published_at
+      FROM evobio_data_resources
+      ORDER BY coalesce(published_at, first_seen_at) DESC
+      LIMIT 120`.catch(() => []),
+    sql<{
+      slug: string;
+      name: string;
+      name_en: string | null;
+      status: TrendStatus;
+      count_30d: number;
+      growth_fold: number;
+      period_metrics: { rolling?: TrendRollingCounts | null } | null;
+    }[]>`
+      SELECT t.slug, t.name, t.name_en, t.status, t.count_30d, t.growth_fold, b.period_metrics
+      FROM evobio_research_topics t
+      LEFT JOIN evobio_topic_baselines b ON b.topic_slug = t.slug
+      ORDER BY t.count_30d DESC
+      LIMIT 60`.catch(() => []),
+  ]);
+
+  const papers = keywords.length > 0
+    ? paperRows
+        .filter((r) => !attachedKeys.has(r.article_id))
+        .map((r) => {
+          const hits = countTokenHits(`${r.title} ${r.original_title ?? ""} ${r.summary ?? ""}`, keywords);
+          return { r, hits };
+        })
+        .filter((x) => x.hits.length > 0)
+        .sort((a, b) => b.hits.length - a.hits.length || Number(b.r.score ?? 0) - Number(a.r.score ?? 0))
+        .slice(0, 8)
+        .map(({ r, hits }) => ({
+          articleId: r.article_id,
+          title: r.title,
+          journal: r.journal,
+          publishedAt: r.timeline_at ? r.timeline_at.toISOString() : null,
+          score: r.score === null ? null : Number(r.score),
+          relevanceScore: r.relevance_score === null ? null : Number(r.relevance_score),
+          matchedKeywords: hits.slice(0, 4),
+          isPreprint: Boolean(r.is_preprint),
+        }))
+    : [];
+
+  const piWorks: ProjectLiveRadarResponse["piWorks"] = [];
+  if (keywords.length > 0) {
+    for (const l of labRows) {
+      const works = Array.isArray(l.recent_works) ? (l.recent_works as Array<Record<string, unknown>>) : [];
+      for (const w of works) {
+        const year = Number(w.year ?? 0) || null;
+        if (year !== null && year < currentYear - 1) continue;
+        const title = typeof w.title === "string" ? w.title : "";
+        if (!title) continue;
+        const doi = typeof w.doi === "string" ? w.doi : null;
+        const key = `pi-work:${(doi || title.slice(0, 40)).toLowerCase()}`;
+        if (attachedKeys.has(key)) continue;
+        const hits = countTokenHits(`${title} ${String(w.titleZh ?? "")}`, keywords);
+        if (hits.length === 0) continue;
+        piWorks.push({
+          slug: l.slug,
+          piName: l.pi_name,
+          title,
+          titleZh: typeof w.titleZh === "string" ? w.titleZh : null,
+          journal: typeof w.journal === "string" ? w.journal : null,
+          doi,
+          year,
+          url: typeof w.url === "string" ? w.url : (doi ? `https://doi.org/${doi}` : null),
+        });
+        if (piWorks.length >= 6) break;
+      }
+      if (piWorks.length >= 6) break;
+    }
+  }
+
+  const software = keywords.length > 0
+    ? swRows
+        .map((s) => ({ s, hits: countTokenHits(`${s.name} ${s.description ?? ""} ${s.description_zh ?? ""}`, keywords) }))
+        .filter((x) => x.hits.length > 0)
+        .slice(0, 6)
+        .map(({ s }) => ({
+          slug: s.slug,
+          name: s.name,
+          latestVersion: s.latest_version,
+          latestReleaseAt: s.latest_release_at ? s.latest_release_at.toISOString() : null,
+          descriptionZh: s.description_zh,
+          repo: s.repo,
+          homepage: s.homepage,
+        }))
+    : [];
+
+  const datasets = keywords.length > 0
+    ? dsRows
+        .map((d) => ({ d, hits: countTokenHits(`${d.title} ${d.organism ?? ""} ${d.summary ?? ""}`, keywords) }))
+        .filter((x) => x.hits.length > 0)
+        .slice(0, 6)
+        .map(({ d }) => ({
+          id: d.id,
+          accession: d.accession,
+          repository: d.repository,
+          title: d.title,
+          organism: d.organism,
+          url: d.url,
+          publishedAt: d.published_at ? d.published_at.toISOString() : null,
+        }))
+    : [];
+
+  const linkedTrendSet = new Set(project.radarConfig?.linkedTrendSlugs ?? []);
+  const trends = trendRows
+    .map((t) => {
+      const explicit = linkedTrendSet.has(t.slug);
+      const hits = countTokenHits(`${t.name} ${t.name_en ?? ""}`, keywords);
+      return { t, score: (explicit ? 10 : 0) + hits.length };
+    })
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score || b.t.count_30d - a.t.count_30d)
+    .slice(0, 4)
+    .map(({ t }) => {
+      const rolling = t.period_metrics?.rolling ?? null;
+      const globalY1Count = rolling ? rolling.y1 : null;
+      const globalY1Pct = rolling && rolling.prev1y > 0
+        ? Math.round(((rolling.y1 - rolling.prev1y) / rolling.prev1y) * 100)
+        : null;
+      return {
+        slug: t.slug,
+        name: t.name,
+        status: t.status,
+        count30d: t.count_30d,
+        growthFold: Number(t.growth_fold),
+        globalY1Count,
+        globalY1Pct,
+      };
+    });
+
+  return { projectId, keywords, papers, piWorks, software, datasets, trends };
+}
+
+/** Find fresh 36h papers matching active workspace projects for WeChat morning digest myResearch section. */
+export async function queryActiveProjectMatchesForWechat(limit = 4): Promise<
+  Array<{ id: string; title: string; relevanceScore: number; strategy: string }>
+> {
+  const overview = await queryWorkspaceOverview({ includeArchived: false });
+  const activeStatuses = new Set(["active", "drafting", "revising", "major_revision", "minor_revision", "preparing", "outlining"]);
+  const activeProjs = overview.projects.filter((p) => activeStatuses.has(p.status)).slice(0, 8);
+  if (activeProjs.length === 0) return [];
+
+  const projTokens = activeProjs.map((p) => ({
+    proj: p,
+    tokens: extractProjectRadarTokens(p, overview.items.filter((i) => i.projectId === p.id)),
+  })).filter((x) => x.tokens.length > 0);
+  if (projTokens.length === 0) return [];
+
+  const rows = await sql<{
+    article_id: string;
+    title: string;
+    original_title: string | null;
+    summary: string | null;
+    relevance_score: number | null;
+  }[]>`
+    SELECT p.article_id, p.title, p.original_title, p.summary, r.relevance_score
+    FROM publications p
+    LEFT JOIN evobio_research_relevance r ON r.article_id = p.article_id
+    WHERE p.visibility = 'public'
+      AND p.timeline_at >= now() - interval '36 hours'
+      AND NOT EXISTS (
+        SELECT 1 FROM evobio_reading_feedback rf
+        WHERE rf.article_id = p.article_id AND rf.label IN ('neutral', 'noise')
+      )
+    ORDER BY coalesce(r.relevance_score, 0) DESC, p.timeline_at DESC
+    LIMIT 120`.catch(() => []);
+
+  const out: Array<{ id: string; title: string; relevanceScore: number; strategy: string }> = [];
+  const seen = new Set<string>();
+  for (const r of rows) {
+    if (seen.has(r.article_id)) continue;
+    const text = `${r.title} ${r.original_title ?? ""} ${r.summary ?? ""}`;
+    let best: { proj: ResearchProjectSummary; hits: number } | null = null;
+    for (const pt of projTokens) {
+      const h = countTokenHits(text, pt.tokens).length;
+      if (h >= 2 || (h >= 1 && (r.relevance_score ?? 0) >= 65)) {
+        if (!best || h > best.hits) best = { proj: pt.proj, hits: h };
+      }
+    }
+    if (!best) continue;
+    seen.add(r.article_id);
+    out.push({
+      id: r.article_id,
+      title: r.title,
+      relevanceScore: Math.round(Number(r.relevance_score ?? Math.min(95, 55 + best.hits * 12))),
+      strategy: `课题：${best.proj.title.slice(0, 12)}`,
+    });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+/** Lightweight multi-entity site search for the workspace material picker (papers + software + datasets). */
+export async function searchWorkspaceMaterials(q: string): Promise<{
+  papers: Array<{ articleId: string; title: string; journal: string | null; publishedAt: string | null }>;
+  software: Array<{ slug: string; name: string; latestVersion: string | null; descriptionZh: string | null; repo: string | null; homepage: string | null }>;
+  datasets: Array<{ id: string; accession: string | null; repository: string; title: string; organism: string | null; url: string }>;
+}> {
+  const clean = q.trim();
+  if (!clean) return { papers: [], software: [], datasets: [] };
+  const like = `%${clean}%`;
+  const [papers, software, datasets] = await Promise.all([
+    sql<{ article_id: string; title: string; journal: string | null; timeline_at: Date | null }[]>`
+      SELECT p.article_id, p.title, m.journal, p.timeline_at
+      FROM publications p
+      LEFT JOIN evobio_paper_metadata m ON m.article_id = p.article_id
+      WHERE p.visibility = 'public'
+        AND (p.title ILIKE ${like} OR coalesce(p.original_title, '') ILIKE ${like} OR coalesce(m.doi, '') ILIKE ${like})
+      ORDER BY p.timeline_at DESC NULLS LAST
+      LIMIT 15`.catch(() => []),
+    sql<{ slug: string; name: string; latest_version: string | null; description_zh: string | null; repo: string | null; homepage: string | null }[]>`
+      SELECT slug, name, latest_version, description_zh, repo, homepage
+      FROM evobio_software_packages
+      WHERE name ILIKE ${like} OR coalesce(description, '') ILIKE ${like} OR coalesce(description_zh, '') ILIKE ${like}
+      ORDER BY mention_count DESC
+      LIMIT 10`.catch(() => []),
+    sql<{ id: string; accession: string | null; repository: string; title: string; organism: string | null; url: string }[]>`
+      SELECT id, accession, repository, title, organism, url
+      FROM evobio_data_resources
+      WHERE title ILIKE ${like} OR coalesce(accession, '') ILIKE ${like} OR coalesce(organism, '') ILIKE ${like}
+      ORDER BY coalesce(published_at, first_seen_at) DESC
+      LIMIT 10`.catch(() => []),
+  ]);
+  return {
+    papers: papers.map((p) => ({
+      articleId: p.article_id,
+      title: p.title,
+      journal: p.journal,
+      publishedAt: p.timeline_at ? p.timeline_at.toISOString().slice(0, 10) : null,
+    })),
+    software: software.map((s) => ({
+      slug: s.slug,
+      name: s.name,
+      latestVersion: s.latest_version,
+      descriptionZh: s.description_zh,
+      repo: s.repo,
+      homepage: s.homepage,
+    })),
+    datasets,
+  };
 }

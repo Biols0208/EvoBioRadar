@@ -11,10 +11,12 @@ import {
   queryItemIntelligence,
   queryMyResearch,
   queryPaperVersions,
+  queryQuietDailyRadar,
   querySoftware,
   queryTrendNetwork,
   queryTrends,
 } from "./backend/queries.ts";
+import { FOCAL_LAB_DOMAIN_KEYS } from "./shared/types.ts";
 import { seedSoftwareWatchlist, syncRecentArticles } from "./backend/sync.ts";
 import { generateInsightForArticle, generatePendingInsights } from "./backend/insights.ts";
 import {
@@ -137,17 +139,22 @@ import {
   deleteProjectItem,
   deleteWorkspaceNote,
   deleteWorkspaceProject,
+  exportProjectBibtex,
   exportProjectBrief,
   hydrateWorkspaceFromDiskIfEmpty,
   listWorkspaceProjectChoices,
   queryCalendarOverview,
+  queryProjectEnrichedMatrix,
+  queryProjectLiveRadar,
   queryProjectMemberships,
   queryWorkspaceOverview,
+  searchWorkspaceMaterials,
   updateCalendarReminder,
   updateProjectItem,
   updateSyncedAnnotation,
   updateWorkspaceNote,
   updateWorkspaceProject,
+  upgradeProjectPreprintItem,
 } from "./backend/workspace.ts";
 import { loadTopicPoolItems, loadTopicsEnrichment } from "./backend/topics.ts";
 import { getWorkspaceThinkStatus, runProjectDeepThink } from "./backend/workspace-think.ts";
@@ -200,7 +207,7 @@ const AddLabSchema = z.object({
   labName: z.string().max(160).optional(),
   institution: z.string().min(2).max(200),
   country: z.string().max(10).nullable().optional(),
-  domain: z.enum(["wgd_fish", "sex_evolution", "assembly_methods", "regulatory_singlecell", "te_polyploidy_cross"]).default("wgd_fish"),
+  domain: z.enum(FOCAL_LAB_DOMAIN_KEYS).default("wgd_fish"),
   orcid: z.string().max(60).nullable().optional(),
   openalexAuthorId: z.string().max(40).nullable().optional(),
   extraOpenalexIds: z.array(z.string().max(40)).max(6).optional(),
@@ -216,7 +223,7 @@ const PatchLabSchema = z.object({
   labName: z.string().max(160).optional(),
   institution: z.string().min(2).max(200).optional(),
   country: z.string().max(10).nullable().optional(),
-  domain: z.enum(["wgd_fish", "sex_evolution", "assembly_methods", "regulatory_singlecell", "te_polyploidy_cross"]).optional(),
+  domain: z.enum(FOCAL_LAB_DOMAIN_KEYS).optional(),
   orcid: z.string().max(60).nullable().optional(),
   openalexAuthorId: z.string().max(40).nullable().optional(),
   extraOpenalexIds: z.array(z.string().max(40)).max(6).optional(),
@@ -504,7 +511,7 @@ export const evobioServerModule = defineServerModule({
       cron: "30 3 * * *",
       missed: "skip",
       when: () => process.env.EVOBIO_ENRICHMENT_ENABLED !== "false",
-      run: async () => syncOpenAlexTopicBaselines(25, 10),
+      run: async () => syncOpenAlexTopicBaselines(35, 10),
       hasWork: (r) => Boolean(r && typeof r === "object" && "synced" in r && Number((r as { synced: number }).synced) > 0),
     },
     {
@@ -1051,7 +1058,52 @@ export const evobioServerModule = defineServerModule({
       targetVenue: z.string().max(120).nullable().optional(),
       currentVersion: z.string().max(60).nullable().optional(),
     });
-    const ProjectPatchSchema = ProjectBodySchema.partial();
+    const ProjectPatchSchema = ProjectBodySchema.partial().extend({
+      milestones: z.array(z.object({
+        id: z.string().max(64),
+        title: z.string().min(1).max(160),
+        done: z.boolean(),
+        dueDate: z.string().max(32).nullable().optional(),
+        category: z.enum(["analysis", "experiment", "figure", "writing", "review", "admin"]).optional(),
+        note: z.string().max(400).nullable().optional(),
+      })).max(80).optional(),
+      reviewItems: z.array(z.object({
+        id: z.string().max(64),
+        reviewer: z.string().max(60),
+        severity: z.enum(["major", "minor", "general"]).optional(),
+        comment: z.string().min(1).max(3000),
+        status: z.enum(["todo", "analyzing", "revised", "done"]),
+        response: z.string().max(4000).nullable().optional(),
+        manuscriptChange: z.string().max(2000).nullable().optional(),
+        linkedItemKeys: z.array(z.string().max(180)).max(20).optional(),
+        updatedAt: z.string().max(64).optional(),
+      })).max(120).optional(),
+      runbookEntries: z.array(z.object({
+        id: z.string().max(64),
+        kind: z.enum(["dataset", "software"]),
+        name: z.string().min(1).max(140),
+        versionOrAccession: z.string().max(120).nullable().optional(),
+        speciesOrStep: z.string().max(140).nullable().optional(),
+        paramsOrMetrics: z.string().max(1200).nullable().optional(),
+        url: z.string().max(500).nullable().optional(),
+        note: z.string().max(400).nullable().optional(),
+      })).max(80).optional(),
+      radarConfig: z.object({
+        keywords: z.array(z.string().max(64)).max(16).optional(),
+        taxa: z.array(z.string().max(64)).max(10).optional(),
+        linkedTrendSlugs: z.array(z.string().max(64)).max(8).optional(),
+        linkedLabSlugs: z.array(z.string().max(64)).max(12).optional(),
+        thinkHistory: z.array(z.object({
+          at: z.string().max(64),
+          mode: z.enum(["critique", "grant_outline", "methods_plan", "qa", "rebuttal"]),
+          title: z.string().max(160),
+          modelUsed: z.string().max(80),
+          markdown: z.string().max(12_000),
+          tokensIn: z.number().optional(),
+          tokensOut: z.number().optional(),
+        })).max(8).optional(),
+      }).optional(),
+    });
     const ProjectStageLogBodySchema = z.object({
       stage: ProjectStatusEnum,
       version: z.string().max(60).nullable().optional(),
@@ -1083,8 +1135,8 @@ export const evobioServerModule = defineServerModule({
     });
     const NotePatchSchema = NoteBodySchema.partial();
     const ProjectThinkBodySchema = z.object({
-      mode: z.enum(["critique", "grant_outline", "methods_plan", "qa"]),
-      question: z.string().max(1000).nullable().optional(),
+      mode: z.enum(["critique", "grant_outline", "methods_plan", "qa", "rebuttal"]),
+      question: z.string().max(3000).nullable().optional(),
       forceRefresh: z.boolean().optional(),
     });
 
@@ -1294,6 +1346,63 @@ export const evobioServerModule = defineServerModule({
     app.post("/api/v1/workspace/projects/:id/stage-log", handleAppendProjectStageLog);
     app.post("/api/site/evobio/workspace/projects/:id/stage-log", handleAppendProjectStageLog);
     app.post("/api/site/evobio/workspace/projects/:id/think", handleRunProjectThink);
+    app.get("/api/site/evobio/workspace/projects/:id/radar", async (req: { params: unknown }, reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
+      reply.header("Cache-Control", "no-store");
+      const { id } = req.params as { id: string };
+      const data = await queryProjectLiveRadar(id);
+      if (!data) return reply.code(404).send({ code: "project_not_found" });
+      return reply.send(data);
+    });
+    app.get("/api/site/evobio/workspace/projects/:id/matrix", async (req: { params: unknown }, reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
+      reply.header("Cache-Control", "no-store");
+      const { id } = req.params as { id: string };
+      const data = await queryProjectEnrichedMatrix(id);
+      if (!data) return reply.code(404).send({ code: "project_not_found" });
+      return reply.send(data);
+    });
+    app.get("/api/site/evobio/workspace/projects/:id/bibtex", async (req: { params: unknown }, reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
+      reply.header("Cache-Control", "no-store");
+      const { id } = req.params as { id: string };
+      const data = await exportProjectBibtex(id);
+      if (!data) return reply.code(404).send({ code: "project_not_found" });
+      return reply.send({ ok: true, ...data });
+    });
+    app.post("/api/site/evobio/workspace/items/:itemId/upgrade-preprint", async (req: { params: unknown; headers: Record<string, unknown>; ip?: string }, reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
+      reply.header("Cache-Control", "no-store");
+      const guard = checkWriteAllowed(req);
+      if (!guard.ok) return reply.code(guard.status).send({ code: guard.code });
+      const { itemId } = req.params as { itemId: string };
+      const out = await upgradeProjectPreprintItem(itemId);
+      return reply.code(out.ok ? 200 : 400).send(out);
+    });
+    app.get("/api/site/evobio/workspace/search-materials", async (req: { query: unknown }, reply: { header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
+      reply.header("Cache-Control", "no-store");
+      const q = ((req.query ?? {}) as { q?: string }).q ?? "";
+      return reply.send(await searchWorkspaceMaterials(q));
+    });
+    app.post("/api/site/evobio/workspace/projects/:id/import-doi", async (req: { params: unknown; body: unknown; headers: Record<string, unknown>; ip?: string }, reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
+      reply.header("Cache-Control", "no-store");
+      const guard = checkWriteAllowed(req);
+      if (!guard.ok) return reply.code(guard.status).send({ code: guard.code });
+      const { id } = req.params as { id: string };
+      const body = (req.body ?? {}) as { doi?: string; role?: string };
+      const doi = typeof body.doi === "string" ? body.doi.trim() : "";
+      if (!doi) return reply.code(400).send({ ok: false, error: "请输入有效的 DOI" });
+      const imported = await importPaperByDoi({ doi, markMustRead: false });
+      if (!imported.ok || !imported.articleId) {
+        return reply.code(400).send({ ok: false, error: imported.error ?? "DOI 导入失败" });
+      }
+      const role = body.role === "evidence" || body.role === "method" || body.role === "comparison" || body.role === "controversy" || body.role === "inspiration" ? body.role : "evidence";
+      const attached = await attachItemToProject(id, {
+        itemKey: imported.articleId,
+        itemKind: "paper",
+        title: imported.title ?? doi,
+        url: `/items/${imported.articleId}`,
+        sourceName: imported.journal ?? "DOI 导入",
+        role,
+      });
+      return reply.code(attached.ok ? 200 : 400).send({ ok: attached.ok, articleId: imported.articleId, title: imported.title, error: attached.error });
+    });
     app.patch("/api/site/evobio/items/:id/note", handleItemQuickNote);
     app.post("/api/site/evobio/annotations/update", handleUpdateSyncedAnnotation);
     app.get("/api/site/evobio/topics/enrichment", handleTopicsEnrichment);
@@ -2318,6 +2427,10 @@ export const evobioServerModule = defineServerModule({
 
     app.get("/api/v1/briefing", handleBriefing);
     app.get("/api/site/evobio/briefing", handleBriefing);
+    app.get("/api/site/evobio/quiet-radar", async (_req, reply) => {
+      reply.header("Cache-Control", "public, max-age=120");
+      return reply.send(await queryQuietDailyRadar());
+    });
     app.get("/api/v1/cross-links", handleCrossLinks);
     app.get("/api/site/evobio/cross-links", handleCrossLinks);
     app.get("/api/site/evobio/console", handleConsoleOverview);
@@ -2354,7 +2467,7 @@ export const evobioServerModule = defineServerModule({
           use: "for curated focal labs, PIs, and chronological research trajectories from OpenAlex",
           description: "List focal evolutionary biology and bioinformatics labs/PIs, optionally returning one lab's 3-era chronological trajectory and matched local papers.",
           input: z.object({
-            domain: z.enum(["all", "wgd_fish", "sex_evolution", "assembly_methods", "regulatory_singlecell", "te_polyploidy_cross"]).optional(),
+            domain: z.enum(["all", ...FOCAL_LAB_DOMAIN_KEYS]).optional(),
             lab: z.string().optional(),
           }),
           run: async (args) => {

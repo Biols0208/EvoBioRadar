@@ -834,7 +834,7 @@ export function inferLabDomainFromTopics(topics: readonly string[], text?: strin
   if (/\b(sex chromosome|sex determination|sdy|dmrt1|gonad|zw|xy|hermaphrodit|sex[- ]?linked|sex reversal|性别|性染色体)\b/.test(hay)) {
     return "sex_evolution";
   }
-  if (/\b(hifiasm|verkko|minimap|assembly|assembler|pangenome|t2t|telomere|centromere|scaffolding|phasing|alignment|algorithm|graph|polishing|k-?mer|组装|算法|泛基因组)\b/.test(hay)) {
+  if (/\b(hifiasm|verkko|minimap|assembly|assembler|pangenome|t2t|telomere|centromere|scaffolding|phasing|alignment|algorithm|(?:pangenome|variation|assembly)\s+graph|polishing|k-?mer|组装|算法|泛基因组)\b/.test(hay)) {
     return "assembly_methods";
   }
   if (/\b(single[- ]?cell|scrna|snrna|atac[- ]?seq|enhancer|cre|cis[- ]?regulat|spatial transcript|chromatin|hi-?c|epigenet|promoter|单细胞|调控|染色质)\b/.test(hay)) {
@@ -842,6 +842,21 @@ export function inferLabDomainFromTopics(topics: readonly string[], text?: strin
   }
   if (/\b(transpos|retrotranspos|\bte\b|repeat|polyploid|allopolyploid|autopolyploid|plant|arabidopsis|wheat|hybridization|introgression|转座|重复序列|多倍体)\b/.test(hay)) {
     return "te_polyploidy_cross";
+  }
+  if (/\b(alphafold|foldseek|esm-?\d?|protein language model|dna language model|foundation model|generative sequence|大模型|蛋白质结构演化|基础模型)\b/.test(hay)) {
+    return "ai_protein_evo";
+  }
+  if (/\b(ancestral recombination graph|\barg\b|tree sequence|tskit|msprime|speciation|reproductive isolation|selective sweep|population genetics|domestication|群体遗传|物种形成|祖先重组图|驯化)\b/.test(hay)) {
+    return "popgen_speciation";
+  }
+  if (/\b(phylogenetic comparative|pgls|diversification rate|macroevolution|iq-?tree|revbayes|fossil|paleogenom|ancient dna|paleoproteom|系统发育|宏演化|古基因组)\b/.test(hay)) {
+    return "phylogenetics_macro";
+  }
+  if (/\b(evo-?devo|developmental constraint|morphological innovation|organogenesis|\bhox\b|gene regulatory network|演化发育|形态创新)\b/.test(hay)) {
+    return "evo_devo";
+  }
+  if (/\b(aquaculture|selective breeding|gwas|marine ecology|fisheries|thermal tolerance|水产育种|海洋生态)\b/.test(hay)) {
+    return "aquaculture_breeding";
   }
   return "wgd_fish";
 }

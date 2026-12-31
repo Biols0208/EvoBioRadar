@@ -18,7 +18,7 @@ import type {
   ProjectThinkResponse,
   WorkspaceThinkStatusResponse,
 } from "../shared/types.ts";
-import { queryWorkspaceOverview } from "./workspace.ts";
+import { appendProjectThinkHistory, queryWorkspaceOverview } from "./workspace.ts";
 import {
   buildProjectThinkPrompt,
   PROJECT_THINK_MODES,
@@ -95,8 +95,8 @@ export async function runProjectDeepThink(
   if (process.env.MODEL_CALLS_ENABLED !== "true") {
     return { ok: false, ...emptyBase, error: "当前 MODEL_CALLS_ENABLED 未开启，请在 .env 中设为 true 后重试。" };
   }
-  if (input.mode === "qa" && !input.question?.trim()) {
-    return { ok: false, ...emptyBase, error: "请先输入你想追问的具体科研问题。" };
+  if ((input.mode === "qa" || input.mode === "rebuttal") && !input.question?.trim()) {
+    return { ok: false, ...emptyBase, error: input.mode === "rebuttal" ? "请先填入需要起草回复的审稿意见。" : "请先输入你想追问的具体科研问题。" };
   }
 
   // Enrich attached materials in parallel from publications / clips / hot_items
@@ -228,6 +228,17 @@ export async function runProjectDeepThink(
 
   await completeReceipt(sql, res.receiptId);
   const { tokensIn, tokensOut } = readUsageTokens(res.usage);
+
+  // Persist reasoning run inside radar_config.thinkHistory so switching tabs/reloading never loses it.
+  await appendProjectThinkHistory(projectId, {
+    at: new Date().toISOString(),
+    mode: input.mode,
+    title: prompt.title,
+    modelUsed: spec?.model || res.model,
+    markdown: res.data.markdown,
+    tokensIn,
+    tokensOut,
+  }).catch(() => {});
 
   return {
     ok: true,

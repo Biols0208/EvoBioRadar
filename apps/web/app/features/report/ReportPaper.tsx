@@ -6,7 +6,7 @@
 // and the neighbours; line parts stories, columns and list rows. Nothing is set in solid ink. Stories
 // sit in rows of two whose rules run across the page, each story as tall as its neighbour.
 import { IntentLink } from "../../components/ui/IntentLink";
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { REPORT_NAMES, reportDateLabel, reportDateLabelEn, type ReportCitation, type ReportDetail, type ReportNavigationEntry } from "@aihot/contracts/reports";
 import { REPORTS, SEO_TITLES, SITE, subjectAfter, withSubject } from "@aihot/site";
 import { ENGLISH } from "@aihot/contracts/english";
@@ -417,6 +417,110 @@ function FrontPage({ report, pages, leadStory, count }: { report: ReportDetail; 
   );
 }
 
+interface QuietDailyRadarPayload {
+  hotAlerts: Array<{ id: string; title: string; titleZh: string | null; feedName: string; url: string }>;
+  piWorks: Array<{ slug: string; piName: string; title: string; titleZh: string | null; journal: string | null }>;
+  upgrades: Array<{ articleId: string; title: string; journal: string | null }>;
+  updates: Array<{ kind: "software" | "dataset"; title: string; detail: string; url: string | null }>;
+}
+
+/** Public anonymous non-paper updates (hot alerts, PI works, upgrades, software/datasets) shown on a quiet daily. */
+function QuietDailyRadar() {
+  const [data, setData] = useState<QuietDailyRadarPayload | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void fetch("/api/site/evobio/quiet-radar", { headers: { Accept: "application/json" } })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const json = (await res.json()) as QuietDailyRadarPayload;
+        if (!cancelled) setData(json);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
+  if (!data) return null;
+  const total = data.hotAlerts.length + data.piWorks.length + data.upgrades.length + data.updates.length;
+  if (total === 0) return null;
+
+  return (
+    <section aria-label="当日其他科研雷达动态" className="mt-10 rounded-panel border border-line bg-surface p-5 @[880px]:p-6">
+      <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-line pb-3">
+        <h3 className="text-ui-body-plus font-semibold text-ink">当日其他科研雷达动态</h3>
+        <span className="text-ui-caption text-ink-4">今日暂无达标重点论文，以下是同期快讯、PI 新作、转正与软件/数据动态</span>
+      </div>
+      <div className="mt-4 grid gap-5 @[760px]:grid-cols-2">
+        {(data.upgrades.length > 0 || data.piWorks.length > 0) && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-ui-caption">
+              <span className="font-semibold text-ink-3">PI 新作与预印本转正</span>
+              <Link to="/labs" className="text-accent hover:underline">大佬 PI →</Link>
+            </div>
+            <ul className="space-y-1.5 text-ui-label">
+              {data.upgrades.map((u) => (
+                <li key={`up-${u.articleId}`} className="truncate">
+                  <span className="mr-1.5 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">转正</span>
+                  <Link to={`/items/${encodeURIComponent(u.articleId)}`} className="text-ink hover:text-accent">{u.title}</Link>
+                  {u.journal && <span className="ml-1.5 text-ui-caption text-ink-4">{u.journal}</span>}
+                </li>
+              ))}
+              {data.piWorks.map((w, i) => (
+                <li key={`pi-${w.slug}-${i}`} className="truncate">
+                  <span className="mr-1.5 rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:text-indigo-300">{w.piName}</span>
+                  <Link to={`/labs?lab=${encodeURIComponent(w.slug)}`} className="text-ink hover:text-accent">{w.titleZh || w.title}</Link>
+                  {w.journal && <span className="ml-1.5 text-ui-caption text-ink-4">{w.journal}</span>}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {data.hotAlerts.length > 0 && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-ui-caption">
+              <span className="font-semibold text-ink-3">科研热点与快讯</span>
+              <Link to="/hot" className="text-accent hover:underline">查看全部 →</Link>
+            </div>
+            <ul className="space-y-1.5 text-ui-label">
+              {data.hotAlerts.map((h) => (
+                <li key={h.id} className="truncate">
+                  <span className="mr-1.5 rounded bg-bg-sunk px-1.5 py-0.5 text-[10px] text-ink-3">{h.feedName}</span>
+                  <Link to="/hot" className="text-ink hover:text-accent">{h.titleZh || h.title}</Link>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {data.updates.length > 0 && (
+          <div className="space-y-2 @[760px]:col-span-2">
+            <div className="flex items-center justify-between text-ui-caption">
+              <span className="font-semibold text-ink-3">近 7 天软件发版与新数据集</span>
+              <span className="flex items-center gap-3">
+                <Link to="/software" className="text-accent hover:underline">软件 →</Link>
+                <Link to="/versions" className="text-accent hover:underline">转正雷达 →</Link>
+              </span>
+            </div>
+            <ul className="grid gap-1.5 text-ui-label @[760px]:grid-cols-2">
+              {data.updates.map((upd, i) => (
+                <li key={`upd-${upd.kind}-${i}`} className="truncate">
+                  <span className="mr-1.5 rounded bg-bg-sunk px-1.5 py-0.5 text-[10px] text-ink-3">
+                    {upd.kind === "software" ? "软件" : "数据"}
+                  </span>
+                  {upd.url ? (
+                    <a href={upd.url} target="_blank" rel="noopener noreferrer" className="text-ink hover:text-accent">{upd.title}</a>
+                  ) : (
+                    <span className="text-ink">{upd.title}</span>
+                  )}
+                  <span className="ml-1.5 text-ui-caption text-ink-4">{upd.detail}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
 /**
  * The front page of a day with nothing new: the lead alone across the page, in the lead's own type,
  * saying so and naming the hours it covers. No highlights, pages or index follow.
@@ -542,7 +646,10 @@ export function ReportPaper({ report, index }: { report: ReportDetail; index: Re
     <article className="@container [overflow-wrap:anywhere]">
       <Masthead report={report} index={index} quiet={quiet} />
       {quiet ? (
-        report.lead && <QuietFront lead={report.lead} />
+        <>
+          {report.lead && <QuietFront lead={report.lead} />}
+          {daily && <QuietDailyRadar />}
+        </>
       ) : (
         <>
           {!daily && leadStory && report.overview && <Overview text={report.overview} />}

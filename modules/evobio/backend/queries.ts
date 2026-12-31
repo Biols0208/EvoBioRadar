@@ -8,7 +8,8 @@ import { loadPersonalProfile, loadWatchlistConfig } from "./extractors.ts";
 import { listGithubStarAccounts } from "./github-stars.ts";
 import { computePiOverlapWithProfile, extractCorrespondingAuthorName, inferLabDomainFromTopics, loadFocalLabsConfig, matchArticleToPi } from "./labs-math.ts";
 import { makePiWorkBookmarkId } from "../shared/labs-id.ts";
-import { computeMultiHorizonMetrics } from "./trends-math.ts";
+import { classifyCocoonSignal, computeMultiHorizonMetrics } from "./trends-math.ts";
+import { MACRO_FIELD_BASELINE_SLUG } from "./trends-baseline.ts";
 import { normalizeNoteType } from "./workspace-math.ts";
 import type {
   CardScholarlyBadge,
@@ -37,6 +38,7 @@ import type {
   TrendHorizonKey,
   TrendHorizonMetric,
   TrendNetworkResponse,
+  TrendRollingCounts,
   TrendsResponse,
   TrendStatus,
   VersionStatus,
@@ -1120,7 +1122,8 @@ export async function queryTrends(opts: {
       topic_slug: string;
       yearly_counts: Record<string, number> | null;
       monthly_counts: Record<string, number> | null;
-    }[]>`SELECT topic_slug, yearly_counts, monthly_counts FROM evobio_topic_baselines`,
+      period_metrics: { rolling?: TrendRollingCounts | null } | null;
+    }[]>`SELECT topic_slug, yearly_counts, monthly_counts, period_metrics FROM evobio_topic_baselines`,
     loadTrendDailyCountsMap(),
   ]);
 
@@ -1136,20 +1139,32 @@ export async function queryTrends(opts: {
   for (const c of countRows) counts[c.status] = c.n;
 
   const baseMap = new Map(baselineRows.map((b) => [b.topic_slug, b]));
+  const macroRolling = baseMap.get(MACRO_FIELD_BASELINE_SLUG)?.period_metrics?.rolling ?? null;
 
   const now = new Date();
   const items: ResearchTrendItem[] = rows.map((r) => {
     const mapped = mapTrendRow(r);
     const base = baseMap.get(r.slug);
+    const rolling = base?.period_metrics?.rolling ?? null;
     const mh = computeMultiHorizonMetrics({
       localDailyCounts: localDateRows.get(r.slug) ?? [],
       baselineMonthlyCounts: base?.monthly_counts ?? null,
       baselineYearlyCounts: base?.yearly_counts ?? null,
+      baselineRollingCounts: rolling,
       now,
+    });
+    const cocoon = classifyCocoonSignal({
+      localCount30d: mapped.count30d,
+      localGAdj: mapped.growthGAdj,
+      globalRolling: rolling,
+      macroFieldRolling: macroRolling,
     });
     return {
       ...mapped,
       horizons: mh.horizons,
+      localHorizons: mh.localHorizons,
+      globalHorizons: mh.globalHorizons,
+      cocoon,
       yearlyCounts: mh.yearlyCounts,
     };
   });
@@ -1210,13 +1225,23 @@ export async function queryTrends(opts: {
     if (selRow) {
       selectedTopic = mapTrendRow(selRow);
       const base = baseMap.get(selRow.slug);
+      const rolling = base?.period_metrics?.rolling ?? null;
       const mh = computeMultiHorizonMetrics({
         localDailyCounts: localDateRows.get(selRow.slug) ?? [],
         baselineMonthlyCounts: base?.monthly_counts ?? null,
         baselineYearlyCounts: base?.yearly_counts ?? null,
+        baselineRollingCounts: rolling,
         now,
       });
       selectedTopic.horizons = mh.horizons;
+      selectedTopic.localHorizons = mh.localHorizons;
+      selectedTopic.globalHorizons = mh.globalHorizons;
+      selectedTopic.cocoon = classifyCocoonSignal({
+        localCount30d: selectedTopic.count30d,
+        localGAdj: selectedTopic.growthGAdj,
+        globalRolling: rolling,
+        macroFieldRolling: macroRolling,
+      });
       selectedTopic.yearlyCounts = mh.yearlyCounts;
       const sampleRows = await sql<{
         article_id: string;
@@ -1250,7 +1275,113 @@ export async function queryTrends(opts: {
     }
   }
 
-  return { status, source, horizon, horizonBlocks, selectedTopic, counts, updatedAt, items };
+  return { status, source, horizon, poolScope: "unbiased_core", horizonBlocks, selectedTopic, counts, updatedAt, items };
+}
+
+const METHOD_DIFFUSION_CACHE_TTL_MS = 300_000;
+let methodDiffusionCache: { at: number; items: MethodDiffusionItem[] } | null = null;
+
+async function computeMethodDiffusion(): Promise<MethodDiffusionItem[]> {
+  const now = Date.now();
+  if (methodDiffusionCache && now - methodDiffusionCache.at < METHOD_DIFFUSION_CACHE_TTL_MS) {
+    return methodDiffusionCache.items;
+  }
+
+  const [swRows, topicDocs] = await Promise.all([
+    sql<{
+      slug: string;
+      name: string;
+      category: string;
+      repo: string | null;
+      homepage: string | null;
+      latest_version: string | null;
+      mention_count: number;
+      latest_article_id: string | null;
+      discovered_from_article_id: string | null;
+    }[]>`
+      SELECT slug, name, category, repo, homepage, latest_version, mention_count,
+             latest_article_id, discovered_from_article_id
+      FROM evobio_software_packages
+      WHERE mention_count > 0 OR latest_article_id IS NOT NULL OR discovered_from_article_id IS NOT NULL
+      ORDER BY mention_count DESC, name ASC
+      LIMIT 80`,
+    sql<{
+      article_id: string;
+      title: string;
+      excerpt: string | null;
+      taxon_group: string | null;
+      topic_name: string | null;
+    }[]>`
+      SELECT et.article_id, a.title, a.excerpt, et.taxon_group, t.name AS topic_name
+      FROM evobio_article_topics et
+      JOIN articles a ON a.id = et.article_id
+      LEFT JOIN evobio_research_topics t ON t.slug = et.topic_slug
+      WHERE et.observed_at >= now() - interval '365 days'
+      ORDER BY et.observed_at DESC
+      LIMIT 4000`,
+  ]);
+
+  // Group topics/taxon once per article to avoid repeated regex tests across multi-topic rows.
+  const docsByArticle = new Map<string, { hay: string; taxa: Set<string>; topics: Set<string> }>();
+  for (const r of topicDocs) {
+    let entry = docsByArticle.get(r.article_id);
+    if (!entry) {
+      entry = { hay: `${r.title}\n${r.excerpt ?? ""}`.toLowerCase(), taxa: new Set(), topics: new Set() };
+      docsByArticle.set(r.article_id, entry);
+    }
+    if (r.taxon_group && r.taxon_group !== "other") entry.taxa.add(r.taxon_group);
+    if (r.topic_name) entry.topics.add(r.topic_name);
+  }
+
+  const allDocs = Array.from(docsByArticle.entries());
+  const items: MethodDiffusionItem[] = [];
+  for (const sw of swRows) {
+    const taxa = new Set<string>();
+    const topics = new Set<string>();
+    const matchedArticles = new Set<string>();
+    const cleanName = sw.name.trim();
+    const re = cleanName.length >= 3
+      ? new RegExp(`(?<![a-z0-9])${cleanName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![a-z0-9])`, "i")
+      : null;
+
+    for (const linkedId of [sw.latest_article_id, sw.discovered_from_article_id]) {
+      if (!linkedId) continue;
+      const entry = docsByArticle.get(linkedId);
+      if (!entry) continue;
+      matchedArticles.add(linkedId);
+      for (const tx of entry.taxa) taxa.add(tx);
+      for (const tp of entry.topics) topics.add(tp);
+    }
+    if (re) {
+      for (const [artId, entry] of allDocs) {
+        if (matchedArticles.has(artId)) continue;
+        if (re.test(entry.hay)) {
+          matchedArticles.add(artId);
+          for (const tx of entry.taxa) taxa.add(tx);
+          for (const tp of entry.topics) topics.add(tp);
+        }
+      }
+    }
+    const mentionCount = Math.max(sw.mention_count, matchedArticles.size);
+    if (mentionCount === 0 && taxa.size === 0) continue;
+    items.push({
+      slug: sw.slug,
+      name: sw.name,
+      category: sw.category,
+      repo: sw.repo,
+      homepage: sw.homepage,
+      latestVersion: sw.latest_version,
+      mentionCount,
+      taxonCount: taxa.size,
+      taxa: Array.from(taxa).sort(),
+      topics: Array.from(topics).slice(0, 4),
+    });
+  }
+
+  items.sort((a, b) => b.taxonCount - a.taxonCount || b.mentionCount - a.mentionCount || a.name.localeCompare(b.name));
+  const result = items.slice(0, 12);
+  methodDiffusionCache = { at: now, items: result };
+  return result;
 }
 
 export async function queryTrendNetwork(opts: { limitNodes?: number; limitEdges?: number } = {}): Promise<TrendNetworkResponse> {
@@ -1300,53 +1431,8 @@ export async function queryTrendNetwork(opts: { limitNodes?: number; limitEdges?
       sampleArticleIds: e.sample_article_ids ?? [],
     }));
 
-  // Method cross-taxon diffusion: software tools linked to studies spanning multiple taxon groups.
-  const methodRows = await sql<{
-    slug: string;
-    name: string;
-    category: string;
-    repo: string | null;
-    homepage: string | null;
-    latest_version: string | null;
-    mention_count: number;
-    taxa: string[];
-    topics: string[];
-  }[]>`
-    SELECT
-      sw.slug,
-      sw.name,
-      sw.category,
-      sw.repo,
-      sw.homepage,
-      sw.latest_version,
-      sw.mention_count,
-      coalesce(array_agg(DISTINCT et.taxon_group) FILTER (WHERE et.taxon_group IS NOT NULL AND et.taxon_group <> 'other'), '{}') AS taxa,
-      coalesce(array_agg(DISTINCT t.name) FILTER (WHERE t.name IS NOT NULL), '{}') AS topics
-    FROM evobio_software_packages sw
-    LEFT JOIN evobio_article_topics et
-      ON et.article_id = sw.latest_article_id OR et.article_id = sw.discovered_from_article_id
-    LEFT JOIN evobio_research_topics t ON t.slug = et.topic_slug
-    GROUP BY sw.slug, sw.name, sw.category, sw.repo, sw.homepage, sw.latest_version, sw.mention_count
-    HAVING sw.mention_count > 0
-       OR count(DISTINCT et.taxon_group) FILTER (WHERE et.taxon_group IS NOT NULL AND et.taxon_group <> 'other') > 0
-    ORDER BY
-      count(DISTINCT et.taxon_group) FILTER (WHERE et.taxon_group IS NOT NULL AND et.taxon_group <> 'other') DESC,
-      sw.mention_count DESC,
-      sw.name ASC
-    LIMIT 12`;
-
-  const methodDiffusion: MethodDiffusionItem[] = methodRows.map((m) => ({
-    slug: m.slug,
-    name: m.name,
-    category: m.category,
-    repo: m.repo,
-    homepage: m.homepage,
-    latestVersion: m.latest_version,
-    mentionCount: m.mention_count,
-    taxonCount: (m.taxa ?? []).length,
-    taxa: m.taxa ?? [],
-    topics: (m.topics ?? []).slice(0, 4),
-  }));
+  // Method cross-taxon diffusion: software tools matched across 365d multi-taxon papers (cached 5m).
+  const methodDiffusion = await computeMethodDiffusion();
 
   return {
     nodes: nodeRows.map((n) => ({
@@ -2072,4 +2158,126 @@ export async function queryCardBadges(ids: readonly string[]): Promise<{ badges:
     };
   }
   return { badges };
+}
+
+/** Public anonymous non-paper updates (hot alerts, PI works, preprint upgrades, software/datasets) for quiet dailies. */
+export async function queryQuietDailyRadar(): Promise<{
+  hotAlerts: Array<{ id: string; title: string; titleZh: string | null; feedName: string; url: string }>;
+  piWorks: Array<{ slug: string; piName: string; title: string; titleZh: string | null; journal: string | null }>;
+  upgrades: Array<{ articleId: string; title: string; journal: string | null }>;
+  updates: Array<{ kind: "software" | "dataset"; title: string; detail: string; url: string | null }>;
+}> {
+  const currentYear = new Date().getUTCFullYear();
+  const [hotRows, labRows, upgradeRows, softRows, dataRows] = await Promise.all([
+    sql<{ id: string; feed_name: string; title: string; title_zh: string | null }[]>`
+      SELECT h.id, h.feed_name, h.title, h.title_zh
+      FROM evobio_hot_items h
+      WHERE GREATEST(h.published_at, h.fetched_at) >= now() - interval '24 hours'
+        AND coalesce(h.feedback_label, '') NOT IN ('neutral', 'noise')
+        AND NOT EXISTS (
+          SELECT 1 FROM evobio_archive_entries ae
+          WHERE ae.entity_type = 'hot' AND ae.entity_id = h.id AND ae.restored_at IS NULL
+        )
+      ORDER BY h.published_at DESC
+      LIMIT 4`.catch(() => []),
+    sql<{ slug: string; pi_name: string; recent_works: LabWorkItem[] | null }[]>`
+      SELECT l.slug, l.pi_name, l.recent_works
+      FROM evobio_focal_labs l
+      WHERE l.sync_status <> 'hidden'
+        AND l.synced_at >= now() - interval '48 hours'
+        AND NOT EXISTS (
+          SELECT 1 FROM evobio_archive_entries ae
+          WHERE ae.entity_type = 'lab' AND ae.entity_id = l.slug AND ae.restored_at IS NULL
+        )
+      ORDER BY l.synced_at DESC
+      LIMIT 12`.catch(() => []),
+    sql<{ article_id: string; pub_title: string; journal: string | null }[]>`
+      SELECT p.article_id, p.title AS pub_title, m.journal
+      FROM evobio_paper_metadata m
+      JOIN publications p ON p.article_id = m.article_id
+      WHERE p.visibility = 'public'
+        AND m.version_status = 'preprint_and_published'
+        AND m.updated_at >= now() - interval '7 days'
+        AND NOT EXISTS (
+          SELECT 1 FROM evobio_reading_feedback rf
+          WHERE rf.article_id = m.article_id AND rf.label IN ('neutral', 'noise')
+        )
+      ORDER BY m.updated_at DESC
+      LIMIT 2`.catch(() => []),
+    sql<{ slug: string; name: string; latest_version: string; repo: string | null; homepage: string | null }[]>`
+      SELECT s.slug, s.name, s.latest_version, s.repo, s.homepage
+      FROM evobio_software_packages s
+      WHERE s.watched = true
+        AND s.latest_version IS NOT NULL
+        AND s.latest_release_at >= now() - interval '7 days'
+        AND NOT EXISTS (
+          SELECT 1 FROM evobio_archive_entries ae
+          WHERE ae.entity_type = 'software' AND ae.entity_id = s.slug AND ae.restored_at IS NULL
+        )
+      ORDER BY s.latest_release_at DESC
+      LIMIT 3`.catch(() => []),
+    sql<{ id: string; accession: string | null; repository: string; title: string; url: string }[]>`
+      SELECT d.id, d.accession, d.repository, d.title, d.url
+      FROM evobio_data_resources d
+      WHERE GREATEST(coalesce(d.published_at, d.first_seen_at), d.first_seen_at) >= now() - interval '7 days'
+        AND NOT EXISTS (
+          SELECT 1 FROM evobio_archive_entries ae
+          WHERE ae.entity_type = 'dataset' AND ae.entity_id = d.id AND ae.restored_at IS NULL
+        )
+      ORDER BY coalesce(d.published_at, d.first_seen_at) DESC
+      LIMIT 3`.catch(() => []),
+  ]);
+
+  const piWorks: Array<{ slug: string; piName: string; title: string; titleZh: string | null; journal: string | null }> = [];
+  for (const l of labRows) {
+    const topWork = (Array.isArray(l.recent_works) ? l.recent_works : []).find(
+      (w) => (w.year ?? 0) >= currentYear && w.title,
+    );
+    if (!topWork) continue;
+    piWorks.push({
+      slug: l.slug,
+      piName: l.pi_name,
+      title: topWork.title,
+      titleZh: (topWork as LabWorkItem & { titleZh?: string | null }).titleZh ?? null,
+      journal: topWork.journal ?? null,
+    });
+    if (piWorks.length >= 3) break;
+  }
+
+  const updates: Array<{ kind: "software" | "dataset"; title: string; detail: string; url: string | null }> = [];
+  for (const s of softRows) {
+    updates.push({
+      kind: "software",
+      title: s.name,
+      detail: s.latest_version,
+      url: s.repo ? `https://github.com/${s.repo}/releases` : s.homepage,
+    });
+    if (updates.length >= 3) break;
+  }
+  for (const d of dataRows) {
+    if (updates.length >= 4) break;
+    updates.push({
+      kind: "dataset",
+      title: d.accession || d.repository,
+      detail: (d.title || "").slice(0, 48),
+      url: d.url,
+    });
+  }
+
+  return {
+    hotAlerts: hotRows.map((h) => ({
+      id: h.id,
+      title: h.title,
+      titleZh: h.title_zh,
+      feedName: h.feed_name,
+      url: "/hot",
+    })),
+    piWorks,
+    upgrades: upgradeRows.map((u) => ({
+      articleId: u.article_id,
+      title: u.pub_title,
+      journal: u.journal,
+    })),
+    updates,
+  };
 }

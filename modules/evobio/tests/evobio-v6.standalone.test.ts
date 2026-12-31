@@ -4,6 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { REPO_ROOT } from "@aihot/backend/config";
+import { FOCAL_LAB_DOMAINS } from "../shared/types.ts";
 import { assertSupportedConfig } from "@aihot/backend/sources/config-keys";
 import { migrationDataPlacementViolations, migrationPlan } from "../../../scripts/migration-safety.ts";
 import { loadPersonalProfile } from "../backend/extractors.ts";
@@ -606,6 +607,16 @@ test("affiliation fallbacks, domain inference, Scholar ID, ORCID works, BibTeX p
   assert.equal(inferLabDomainFromTopics(["single-cell", "ATAC-seq"], "Cross-species enhancers"), "regulatory_singlecell");
   assert.equal(inferLabDomainFromTopics(["transposable elements", "allopolyploid"], "TE bursts"), "te_polyploidy_cross");
   assert.equal(inferLabDomainFromTopics(["salmonid WGD"], "Atlantic salmon genome"), "wgd_fish");
+  assert.equal(inferLabDomainFromTopics(["AlphaFold", "Foldseek"], "Deep homology"), "ai_protein_evo");
+  assert.equal(inferLabDomainFromTopics(["ancestral recombination graph"], "Population speciation"), "popgen_speciation");
+  assert.equal(inferLabDomainFromTopics(["phylogenetic comparative"], "Macroevolution diversification"), "phylogenetics_macro");
+  assert.equal(inferLabDomainFromTopics(["evo-devo"], "Morphological innovation and Hox"), "evo_devo");
+  assert.equal(inferLabDomainFromTopics(["aquaculture", "selective breeding"], "GWAS marine"), "aquaculture_breeding");
+
+  const focalCfg = JSON.parse(readFileSync(path.join(REPO_ROOT, "config/focal_labs.json"), "utf8")) as {
+    domains: Array<{ key: string; label: string }>;
+  };
+  assert.deepEqual(focalCfg.domains.map((d) => d.key), FOCAL_LAB_DOMAINS.map((d) => d.key));
 
   assert.equal(normalizeGoogleScholarId("https://scholar.google.com/citations?user=AbCdEf12345&hl=en"), "AbCdEf12345");
   assert.equal(normalizeGoogleScholarId("user=XyZ_987654"), "XyZ_987654");

@@ -3,7 +3,13 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import type { TrendHorizonKey, TrendHorizonMetric, TrendStatus } from "../shared/types.ts";
+import type {
+  TrendCocoonInfo,
+  TrendHorizonKey,
+  TrendHorizonMetric,
+  TrendRollingCounts,
+  TrendStatus,
+} from "../shared/types.ts";
 
 export interface ResearchTopicConfigItem {
   slug: string;
@@ -81,6 +87,58 @@ export interface TopicMatchResult {
   confidence: number;
 }
 
+const KEYWORD_REGEX_CACHE = new Map<string, RegExp>();
+
+function escapeRegex(raw: string): string {
+  return raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Match a topic keyword safely: ASCII/alphanumeric terms use word boundaries (allowing optional trailing plural "s")
+ * so short abbreviations like "lore"/"hox"/"esm" never match "explore"/"hypoxia"/"assessment".
+ * CJK terms use lowercase substring matching.
+ */
+export function matchesTopicKeyword(haystackLower: string, keyword: string): boolean {
+  const kw = keyword.trim().toLowerCase();
+  if (!kw) return false;
+  if (!/[a-z0-9]/.test(kw)) return haystackLower.includes(kw);
+  let re = KEYWORD_REGEX_CACHE.get(kw);
+  if (!re) {
+    re = new RegExp(`(?<![a-z0-9])${escapeRegex(kw)}s?(?![a-z0-9])`, "i");
+    KEYWORD_REGEX_CACHE.set(kw, re);
+  }
+  return re.test(haystackLower);
+}
+
+/** Identify articles pulled via personal-interest searches, backfills, or manual imports rather than broad-field feeds. */
+export function isPersonalBiasedTrendArticle(input: {
+  sourceId: string;
+  backfillKind?: string | null;
+  via?: string | null;
+}): boolean {
+  const sid = input.sourceId.trim().toLowerCase();
+  if (sid === "epmc-pubmed-evobio-focus" || sid === "epmc-journals-fish-aquaculture" || sid.startsWith("custom-journal-")) {
+    return true;
+  }
+  const bf = (input.backfillKind ?? "").trim().toLowerCase();
+  if (bf === "domain-backfill" || bf === "journal-backfill") return true;
+  const via = (input.via ?? "").trim().toLowerCase();
+  return via === "evobio-doi-import" || via === "evobio-lab-promote";
+}
+
+/** Detect year-only backfilled records pinned to YYYY-01-01 so they never distort 7d/30d/90d burst windows. */
+export function isSyntheticJan1Date(
+  observedAt: Date,
+  publicationTime?: string | null,
+  backfillKind?: string | null,
+): boolean {
+  if (!Number.isFinite(observedAt.getTime())) return false;
+  if (observedAt.getUTCMonth() !== 0 || observedAt.getUTCDate() !== 1) return false;
+  if (publicationTime && /^\d{4}$/.test(publicationTime.trim())) return true;
+  const bf = (backfillKind ?? "").trim().toLowerCase();
+  return bf === "journal-backfill" || bf === "domain-backfill";
+}
+
 /** Match an article against curated research topics (multi-topic allowed). */
 export function matchResearchTopics(input: TopicMatchInput, topics: readonly ResearchTopicConfigItem[]): TopicMatchResult[] {
   const haystack = `${input.title}\n${input.text}`.toLowerCase();
@@ -88,11 +146,11 @@ export function matchResearchTopics(input: TopicMatchInput, topics: readonly Res
   const matches: TopicMatchResult[] = [];
 
   for (const topic of topics) {
-    if (topic.excludeKeywords.some((kw) => kw && haystack.includes(kw.toLowerCase()))) continue;
+    if (topic.excludeKeywords.some((kw) => kw && matchesTopicKeyword(haystack, kw))) continue;
     const tagHit = topic.tags.some((t) => tagSet.has(t));
     let kwHits = 0;
     for (const kw of topic.keywords) {
-      if (kw && haystack.includes(kw.toLowerCase())) kwHits++;
+      if (kw && matchesTopicKeyword(haystack, kw)) kwHits++;
     }
     if (!tagHit && kwHits === 0) continue;
     const confidence = Math.min(1, Number((0.45 + (tagHit ? 0.25 : 0) + Math.min(kwHits, 3) * 0.1).toFixed(2)));
@@ -438,22 +496,28 @@ function buildHorizonMetric(
 }
 
 /**
- * Compute 1M / 6M / 1Y / 2Y multi-horizon comparisons by fusing local article dates
- * with OpenAlex 10-year historical yearly & 48-month monthly baselines (bucket max).
+ * Compute 1M / 6M / 1Y / 2Y multi-horizon comparisons.
+ * When `baselineRollingCounts` (exact OpenAlex rolling windows) is provided, local core-pool metrics
+ * and global OpenAlex metrics stay cleanly separated (no Math.max scale mixing, no Jan-1 calendar cliff).
+ * Without `baselineRollingCounts`, retains legacy fallback behavior for historical fixtures.
  */
 export function computeMultiHorizonMetrics(input: {
   localDates?: readonly Date[];
   localDailyCounts?: ReadonlyArray<{ day: string; count: number }>;
   baselineMonthlyCounts?: Record<string, number> | null;
   baselineYearlyCounts?: Record<string, number> | null;
+  baselineRollingCounts?: TrendRollingCounts | null;
   now?: Date;
 }): {
   horizons: Record<TrendHorizonKey, TrendHorizonMetric>;
+  localHorizons: Record<TrendHorizonKey, TrendHorizonMetric>;
+  globalHorizons: Record<TrendHorizonKey, TrendHorizonMetric> | null;
   yearlyCounts: Record<string, number>;
 } {
   const now = input.now ?? new Date();
   const baseMonthly = input.baselineMonthlyCounts ?? {};
   const baseYearly = input.baselineYearlyCounts ?? {};
+  const rolling = input.baselineRollingCounts ?? null;
   const hasBaseMonthly = Object.keys(baseMonthly).length > 0;
   const hasBaseYearly = Object.keys(baseYearly).length > 0;
 
@@ -492,7 +556,44 @@ export function computeMultiHorizonMetrics(input: {
   const yearlyCounts: Record<string, number> = {};
   for (let y = curYear - 9; y <= curYear; y++) {
     const key = String(y);
-    yearlyCounts[key] = Math.max(localYearly[key] ?? 0, Number(baseYearly[key] ?? 0) || 0);
+    yearlyCounts[key] = hasBaseYearly ? Number(baseYearly[key] ?? 0) || 0 : (localYearly[key] ?? 0);
+  }
+
+  const localSumDays = (startDaysAgo: number, endDaysAgo: number): number => {
+    const nowMs = now.getTime();
+    const startMs = nowMs - startDaysAgo * DAY_MS;
+    const endMs = nowMs - endDaysAgo * DAY_MS;
+    let n = 0;
+    for (const b of dailyBuckets) {
+      if (b.ms >= startMs && b.ms < endMs) n += b.count;
+    }
+    return n;
+  };
+
+  const local1mCur = localSumDays(30, 0);
+  const local1mPrev = localSumDays(60, 30);
+  const local6mCur = localSumDays(180, 0);
+  const local6mPrev = localSumDays(360, 180);
+  const local1yCur = localSumDays(365, 0);
+  const local1yPrev = localSumDays(730, 365);
+  const local2yCur = localSumDays(730, 0);
+  const local2yPrev = localSumDays(1460, 730);
+
+  const localHorizons: Record<TrendHorizonKey, TrendHorizonMetric> = {
+    "1m": buildHorizonMetric("1m", local1mCur, local1mPrev, "local"),
+    "6m": buildHorizonMetric("6m", local6mCur, local6mPrev, "local"),
+    "1y": buildHorizonMetric("1y", local1yCur, local1yPrev, "local"),
+    "2y": buildHorizonMetric("2y", local2yCur, local2yPrev, "local"),
+  };
+
+  if (rolling) {
+    const globalHorizons: Record<TrendHorizonKey, TrendHorizonMetric> = {
+      "1m": buildHorizonMetric("1m", rolling.d30, rolling.prev90 / 3, "openalex_rolling"),
+      "6m": buildHorizonMetric("6m", rolling.m6, rolling.prev6m, "openalex_rolling"),
+      "1y": buildHorizonMetric("1y", rolling.y1, rolling.prev1y, "openalex_rolling"),
+      "2y": buildHorizonMetric("2y", rolling.y2, rolling.prev2y, "openalex_rolling"),
+    };
+    return { horizons: globalHorizons, localHorizons, globalHorizons, yearlyCounts };
   }
 
   const fusedMonthVal = (y: number, m0: number): number => {
@@ -507,38 +608,20 @@ export function computeMultiHorizonMetrics(input: {
     }
     return sum;
   };
-  const localSumDays = (startDaysAgo: number, endDaysAgo: number): number => {
-    const nowMs = now.getTime();
-    const startMs = nowMs - startDaysAgo * DAY_MS;
-    const endMs = nowMs - endDaysAgo * DAY_MS;
-    let n = 0;
-    for (const b of dailyBuckets) {
-      if (b.ms >= startMs && b.ms < endMs) n += b.count;
-    }
-    return n;
-  };
 
-  // 1M: use exact 30d vs prev 30d when local-only, else fuse with current/previous month buckets.
-  const local1mCur = localSumDays(30, 0);
-  const local1mPrev = localSumDays(60, 30);
+  // Legacy fallback path when rolling OpenAlex counts have not synced yet.
   const m1Cur = hasBaseMonthly ? Math.max(local1mCur, sumMonths(0, 1)) : local1mCur;
   const m1Prev = hasBaseMonthly ? Math.max(local1mPrev, sumMonths(-1, 1)) : local1mPrev;
   const src1m: TrendHorizonMetric["dataSource"] = hasBaseMonthly
     ? (local1mCur > 0 || local1mPrev > 0 ? "fused" : "openalex_baseline")
     : "local";
 
-  // 6M: last 6 calendar months vs previous 6 calendar months.
-  const local6mCur = localSumDays(180, 0);
-  const local6mPrev = localSumDays(360, 180);
   const m6Cur = hasBaseMonthly ? sumMonths(-5, 6) : local6mCur;
   const m6Prev = hasBaseMonthly ? sumMonths(-11, 6) : local6mPrev;
   const src6m: TrendHorizonMetric["dataSource"] = hasBaseMonthly
     ? (local6mCur > 0 || local6mPrev > 0 ? "fused" : "openalex_baseline")
     : "local";
 
-  // 1Y: last 12 months (or current+yearly fallback) vs prior 12 months.
-  const local1yCur = localSumDays(365, 0);
-  const local1yPrev = localSumDays(730, 365);
   const y1Cur = hasBaseMonthly
     ? sumMonths(-11, 12)
     : hasBaseYearly
@@ -553,9 +636,6 @@ export function computeMultiHorizonMetrics(input: {
     ? (local1yCur > 0 || local1yPrev > 0 ? "fused" : "openalex_baseline")
     : "local";
 
-  // 2Y: last 24 months / 2 years vs preceding 24 months / 2 years.
-  const local2yCur = localSumDays(730, 0);
-  const local2yPrev = localSumDays(1460, 730);
   const y2Cur = hasBaseYearly
     ? (yearlyCounts[String(curYear)] ?? 0) + (yearlyCounts[String(curYear - 1)] ?? 0)
     : hasBaseMonthly
@@ -577,6 +657,84 @@ export function computeMultiHorizonMetrics(input: {
       "1y": buildHorizonMetric("1y", y1Cur, y1Prev, src1y),
       "2y": buildHorizonMetric("2y", y2Cur, y2Prev, src2y),
     },
+    localHorizons,
+    globalHorizons: null,
     yearlyCounts,
+  };
+}
+
+/**
+ * Compare unbiased local core-pool momentum against OpenAlex global rolling momentum
+ * (normalized by the macro evolutionary biology field baseline) to flag echo-chamber bias or blind spots.
+ */
+export function classifyCocoonSignal(input: {
+  localCount30d: number;
+  localGAdj: number;
+  globalRolling?: TrendRollingCounts | null;
+  macroFieldRolling?: TrendRollingCounts | null;
+}): TrendCocoonInfo | null {
+  const g = input.globalRolling;
+  if (!g) return null;
+  const globalMonthlyBase = Math.max(0, g.prev90) / 3;
+  const macro = input.macroFieldRolling;
+  const rawMacroScale = macro ? (Math.max(0, macro.d30) + 100) / (Math.max(0, macro.prev90) / 3 + 100) : 1.0;
+  const macroScale = Math.max(0.5, Math.min(2.0, rawMacroScale));
+  const globalGrowthFold = round3((Math.max(0, g.d30) + 1) / (globalMonthlyBase + 1));
+  const globalGAdj = round3(Math.log2((Math.max(0, g.d30) + 1) / (globalMonthlyBase * macroScale + 1)));
+  const localRising = input.localGAdj >= 0.35 && input.localCount30d >= 2;
+  const globalRising = globalGAdj >= 0.25 && g.d30 >= 5;
+
+  if (localRising && globalRising) {
+    return {
+      signal: "global_confirmed",
+      label: "全球同步升温",
+      detail: `无偏核心刊（G=${input.localGAdj.toFixed(2)}）与 OpenAlex 全球滚动（30d ${g.d30} 篇，G=${globalGAdj.toFixed(2)}）均显著走强。`,
+      localGAdj: round3(input.localGAdj),
+      globalGAdj,
+      globalCount30d: g.d30,
+      globalGrowthFold,
+    };
+  }
+  if (localRising && !globalRising) {
+    if (globalGAdj >= 0) {
+      return {
+        signal: "preprint_leading",
+        label: "预印本/顶刊先行",
+        detail: `核心刊/预印本率先升温（G=${input.localGAdj.toFixed(2)}），全球全库温和上行（G=${globalGAdj.toFixed(2)}），值得提前关注。`,
+        localGAdj: round3(input.localGAdj),
+        globalGAdj,
+        globalCount30d: g.d30,
+        globalGrowthFold,
+      };
+    }
+    return {
+      signal: "local_bias_only",
+      label: "仅本地活跃",
+      detail: `本地样本走强（G=${input.localGAdj.toFixed(2)}），但 OpenAlex 全球全库未同步升温（G=${globalGAdj.toFixed(2)}），需防范小圈子偏差。`,
+      localGAdj: round3(input.localGAdj),
+      globalGAdj,
+      globalCount30d: g.d30,
+      globalGrowthFold,
+    };
+  }
+  if (!localRising && globalRising) {
+    return {
+      signal: "global_blindspot",
+      label: "全球升温·本地盲区",
+      detail: `OpenAlex 全球全库升温（30d ${g.d30} 篇，G=${globalGAdj.toFixed(2)}），但本地仅命中 ${input.localCount30d} 篇，可能存在信源盲区。`,
+      localGAdj: round3(input.localGAdj),
+      globalGAdj,
+      globalCount30d: g.d30,
+      globalGrowthFold,
+    };
+  }
+  return {
+    signal: "aligned_quiet",
+    label: "全球与本地同步平稳",
+    detail: `本地核心刊（G=${input.localGAdj.toFixed(2)}）与全球全库（G=${globalGAdj.toFixed(2)}）均处于平稳或回落区间。`,
+    localGAdj: round3(input.localGAdj),
+    globalGAdj,
+    globalCount30d: g.d30,
+    globalGrowthFold,
   };
 }

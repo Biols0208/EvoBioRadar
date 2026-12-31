@@ -10,8 +10,11 @@ import {
   computeTrendMetrics,
   discoverCandidatePhrases,
   extractAuthorTeamKey,
+  isPersonalBiasedTrendArticle,
+  isSyntheticJan1Date,
   loadResearchTopicsConfig,
   matchResearchTopics,
+  matchesTopicKeyword,
 } from "../backend/trends-math.ts";
 
 test("all 15 evobio SQL migrations (V2.0 + V3.0) pass online migration safety and data placement", () => {
@@ -151,4 +154,31 @@ test("matchResearchTopics, discoverCandidatePhrases and buildCooccurrenceEdges w
   assert.equal(edges[0]!.weight90d, 2);
   assert.equal(edges[0]!.weight365d, 3);
   assert.deepEqual(edges[0]!.sharedTaxa, ["fish_aquatic", "plant"]);
+});
+
+test("matchesTopicKeyword enforces ASCII word boundaries and filters personal-biased/synthetic Jan-1 rows", () => {
+  // Negative cases: short abbreviations must never substring-match unrelated words.
+  assert.equal(matchesTopicKeyword("we explore chlorella genomes", "lore"), false);
+  assert.equal(matchesTopicKeyword("hypoxia response in teleost liver", "hox"), false);
+  assert.equal(matchesTopicKeyword("risk assessment of mesenchymal cells", "esm"), false);
+
+  // Positive cases: exact terms, hyphenated compounds, plurals, and CJK terms match cleanly.
+  assert.equal(matchesTopicKeyword("lore and aore regions diverge after ss4r", "lore"), true);
+  assert.equal(matchesTopicKeyword("hox gene clusters shape body plans", "hox"), true);
+  assert.equal(matchesTopicKeyword("esm-2 embeddings predict variant effects", "esm"), true);
+  assert.equal(matchesTopicKeyword("salmonid whole-genome duplications drive novelty", "whole-genome duplication"), true);
+  assert.equal(matchesTopicKeyword("鲑科全基因组复制与延迟重二倍化", "重二倍化"), true);
+
+  assert.equal(isPersonalBiasedTrendArticle({ sourceId: "epmc-pubmed-evobio-focus" }), true);
+  assert.equal(isPersonalBiasedTrendArticle({ sourceId: "epmc-journals-fish-aquaculture" }), true);
+  assert.equal(isPersonalBiasedTrendArticle({ sourceId: "custom-journal-123" }), true);
+  assert.equal(isPersonalBiasedTrendArticle({ sourceId: "rss-nature-ecolevol", backfillKind: "domain-backfill" }), true);
+  assert.equal(isPersonalBiasedTrendArticle({ sourceId: "rss-nature-ecolevol", via: "evobio-doi-import" }), true);
+  assert.equal(isPersonalBiasedTrendArticle({ sourceId: "rss-biorxiv-evobio" }), false);
+  assert.equal(isPersonalBiasedTrendArticle({ sourceId: "epmc-pubmed-evo-journals" }), false);
+
+  assert.equal(isSyntheticJan1Date(new Date("2026-01-01T00:00:00Z"), "2026", null), true);
+  assert.equal(isSyntheticJan1Date(new Date("2026-01-01T00:00:00Z"), "2026-01-01", "journal-backfill"), true);
+  assert.equal(isSyntheticJan1Date(new Date("2026-01-01T00:00:00Z"), "2026-01-01", null), false);
+  assert.equal(isSyntheticJan1Date(new Date("2026-03-15T00:00:00Z"), "2026-03-15", "journal-backfill"), false);
 });

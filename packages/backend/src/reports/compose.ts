@@ -330,7 +330,27 @@ export async function composeDueReports(now = new Date(), limit = 8): Promise<{ 
     const have = new Set((await sql<{ key: string }[]>`SELECT key FROM reports WHERE kind = ${k.kind}`).map((r) => r.key));
     const first = [...have].sort()[0] ?? k.due;
     for (let key = first; key <= k.due; key = k.next(key)) {
-      if (have.has(key)) continue;
+      if (have.has(key)) {
+        // Auto-heal today's quiet daily if late-grouped items or high-score fallback candidates arrived after 08:00.
+        if (k.kind === "daily" && key === k.due && !shutdownSignal.signal.aborted && generated.length < limit) {
+          try {
+            const existing = await savedReport("daily", key);
+            if (existing && existing.entries === 0) {
+              const end = beijingAt(key, EDITION_TIMES.daily);
+              const start = new Date(end.getTime() - 86400000);
+              const edition = await dailyEdition(key, start, end);
+              if (edition.entries.length > 0) {
+                await composeDaily(key, "auto-heal-quiet-daily");
+                generated.push(`daily:${key}`);
+              }
+            }
+          } catch (error) {
+            if (shutdownSignal.signal.aborted) break kinds;
+            console.error(JSON.stringify({ level: "warn", msg: "quiet daily auto-heal failed", report: `daily:${key}`, error: logError(error) }));
+          }
+        }
+        continue;
+      }
       if (k.kind !== "daily" && (!firstDaily || k.end(key) < firstDaily)) continue;
       if (shutdownSignal.signal.aborted || generated.length >= limit) break kinds;
       try {

@@ -11,6 +11,7 @@ import type { Screen } from "@aihot/web/components/shell/screens";
 import type {
   ResearchTrendItem,
   TopicsEnrichmentResponse,
+  TrendCocoonSignal,
   TrendHorizonKey,
   TrendNetworkResponse,
   TrendsResponse,
@@ -28,6 +29,14 @@ const STATUS_META: Record<TrendStatus, { label: string; badge: string; color: st
   stable: { label: "相对稳定", badge: "bg-blue-500/15 text-blue-700 dark:text-blue-300", color: "#2563eb" },
   cooling: { label: "热度回落", badge: "bg-slate-500/15 text-slate-700 dark:text-slate-300", color: "#64748b" },
   low_base: { label: "样本积累中", badge: "bg-bg-sunk text-ink-3", color: "#94a3b8" },
+};
+
+const COCOON_BADGE_STYLE: Record<TrendCocoonSignal, string> = {
+  global_confirmed: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+  preprint_leading: "bg-sky-500/15 text-sky-700 dark:text-sky-300",
+  local_bias_only: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+  global_blindspot: "bg-rose-500/15 text-rose-700 dark:text-rose-300",
+  aligned_quiet: "bg-bg-sunk text-ink-3",
 };
 
 const TAXON_LABEL: Record<string, string> = {
@@ -373,9 +382,19 @@ function SelectedTopicCard({
             {topic.source === "discovered" && (
               <span className="rounded-full bg-bg-sunk px-2 py-0.5 text-ui-caption text-ink-3">动态发现</span>
             )}
+            {topic.cocoon && (
+              <span className={`rounded-full px-2 py-0.5 text-ui-caption font-medium ${COCOON_BADGE_STYLE[topic.cocoon.signal]}`}>
+                {topic.cocoon.label}
+              </span>
+            )}
           </div>
           {topic.nameEn && <div className="mt-0.5 text-ui-caption-lg text-ink-4">{topic.nameEn}</div>}
           {topic.description && <p className="mt-1.5 text-ui-label text-ink-2">{topic.description}</p>}
+          {topic.cocoon && (
+            <p className="mt-1.5 rounded-md bg-bg-sunk/70 px-2.5 py-1.5 text-ui-caption text-ink-2">
+              {topic.cocoon.detail}
+            </p>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-3 text-ui-caption-lg">
           {topicLink && (
@@ -450,16 +469,26 @@ function SelectedTopicCard({
           <HorizonComparisonSvg horizons={topic.horizons} />
           <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4">
           {HORIZON_TABS.map((ht) => {
-            const m = topic.horizons![ht.key];
+            const globalM = topic.globalHorizons?.[ht.key] ?? topic.horizons![ht.key];
+            const localM = topic.localHorizons?.[ht.key];
+            const hasDual = Boolean(topic.globalHorizons && localM);
             return (
               <div key={ht.key} className="rounded-lg border border-line-soft bg-bg-sunk/40 p-2.5 text-ui-caption">
-                <div className="font-medium text-ink-3">{ht.label}</div>
+                <div className="flex items-center justify-between gap-1 font-medium text-ink-3">
+                  <span>{ht.label}</span>
+                  <span className="text-[10px] text-ink-4">{hasDual ? "全球滚动" : "本地"}</span>
+                </div>
                 <div className="num mt-1 text-ui-body-sm font-semibold text-ink">
-                  {m.currentCount} <span className="font-normal text-ink-4">vs {m.previousCount}</span>
+                  {globalM.currentCount} <span className="font-normal text-ink-4">vs {globalM.previousCount}</span>
                 </div>
-                <div className={`num mt-0.5 font-medium ${m.growthG >= 0.3 ? "text-emerald-700 dark:text-emerald-400" : m.growthG <= -0.3 ? "text-slate-500" : "text-ink-2"}`}>
-                  {m.growthFold.toFixed(2)}x · {m.growthPct >= 0 ? "+" : ""}{Math.round(m.growthPct)}%
+                <div className={`num mt-0.5 font-medium ${globalM.growthG >= 0.3 ? "text-emerald-700 dark:text-emerald-400" : globalM.growthG <= -0.3 ? "text-slate-500" : "text-ink-2"}`}>
+                  {globalM.growthFold.toFixed(2)}x · {globalM.growthPct >= 0 ? "+" : ""}{Math.round(globalM.growthPct)}%
                 </div>
+                {hasDual && localM && (
+                  <div className="num mt-1 border-t border-line-soft pt-1 text-[10px] text-ink-4">
+                    无偏核心刊：{localM.currentCount} vs {localM.previousCount}（{localM.growthFold.toFixed(2)}x）
+                  </div>
+                )}
               </div>
             );
           })}
@@ -571,7 +600,7 @@ export default function TrendsPage() {
             科研趋势与新兴方向
           </h1>
           <p className="mt-1 text-ui-label text-ink-3">
-            先看重点结论，再按需下钻 10 年曲线、共现图谱与跨类群方法扩散。
+            无偏核心刊+预印本前沿监测 · OpenAlex 全球滚动基线双轨印证（已剔除个人关键词检索与回填偏倚）。
           </p>
         </div>
         {trends.updatedAt && (
@@ -798,6 +827,11 @@ export default function TrendsPage() {
                         </span>
                         {item.source === "discovered" && (
                           <span className="rounded bg-bg-sunk px-1.5 py-0.5 text-[11px] text-ink-3">新发现</span>
+                        )}
+                        {item.cocoon && item.cocoon.signal !== "aligned_quiet" && (
+                          <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${COCOON_BADGE_STYLE[item.cocoon.signal]}`} title={item.cocoon.detail}>
+                            {item.cocoon.label}
+                          </span>
                         )}
                       </div>
                       <div className="flex items-center justify-between gap-2.5">

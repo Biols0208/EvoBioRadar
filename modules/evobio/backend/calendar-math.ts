@@ -80,6 +80,14 @@ export interface CalendarProjectInput {
   targetVenue?: string | null;
   currentVersion?: string | null;
   archivedAt?: string | null;
+  milestones?: ReadonlyArray<{
+    id: string;
+    title: string;
+    dueDate?: string | null;
+    done?: boolean;
+    category?: string | null;
+    note?: string | null;
+  }>;
 }
 
 export interface CalendarReminderInput {
@@ -124,6 +132,30 @@ export function mergeCalendarEvents(input: {
       note: null,
       href: `/my-research?project=${encodeURIComponent(p.id)}`,
     });
+
+    for (const m of p.milestones ?? []) {
+      const mDate = normalizeCalendarDate(m.dueDate);
+      if (!mDate) continue;
+      const mDaysLeft = computeDaysLeft(mDate.dueDate, input.today);
+      const mDone = Boolean(m.done);
+      events.push({
+        id: `ms:${p.id}:${m.id}`,
+        source: "project",
+        title: m.title,
+        dueDate: mDate.dueDate,
+        rawDateLabel: mDate.rawLabel,
+        daysLeft: mDaysLeft,
+        category: m.category === "experiment" ? "experiment" : isPaperKind(p.kind) ? "paper" : "grant",
+        priority: !mDone && mDaysLeft <= 7 ? "high" : "normal",
+        done: mDone,
+        projectId: p.id,
+        projectKind: p.kind,
+        projectStatus: p.status,
+        subtitle: p.title,
+        note: m.note ?? null,
+        href: `/my-research?project=${encodeURIComponent(p.id)}`,
+      });
+    }
   }
 
   for (const r of input.reminders) {

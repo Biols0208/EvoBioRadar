@@ -401,6 +401,43 @@ function importance(e: { score: number | null; participants: number; official: b
 interface Fact { key: string; rows: ReportRow[]; selected: boolean; sources: string[]; at: number }
 
 /**
+ * Single-source scholarly fallback when both selected reports and multi-source missed facts are empty:
+ * picks up to 5 public non-backfill editorial items scoring >= SELECTION.understandFloor (already analyzed,
+ * 0 extra tokens) while respecting the 7-day memory and covered stories.
+ */
+async function scholarlyHighScoreFillIns(
+  start: Date,
+  end: Date,
+  memoryKeys: ReadonlySet<string>,
+  coveredStories: ReadonlySet<number>,
+): Promise<Array<{ key: string; rows: ReportRow[] }>> {
+  const rows = await sql<ReportRow[]>`
+    SELECT ${REPORT_FIELDS}
+    FROM publications p JOIN sources s ON s.id = p.source_id
+    LEFT JOIN articles a ON a.id = p.article_id
+    LEFT JOIN facts f ON f.id = p.fact_id AND ${ownFactEvidenceCondition()}
+    ${LIVE_STORY_JOIN}
+    WHERE ${listedCondition(end)} AND NOT p.selected AND NOT p.backfill
+      AND s.participation_mode = 'editorial'
+      AND p.timeline_at >= ${start} AND p.timeline_at < ${end}
+      AND p.score >= ${SELECTION.understandFloor}
+    ORDER BY p.score DESC, p.timeline_at DESC, p.article_id
+    LIMIT 20`;
+  const out: Array<{ key: string; rows: ReportRow[] }> = [];
+  const seenEvents = new Set<string>();
+  for (const r of rows) {
+    const fk = factKeyOf(r);
+    const event = r.story_id === null ? fk : `s:${r.story_id}`;
+    if (seenEvents.has(event) || memoryKeys.has(fk) || memoryKeys.has(`a:${r.id}`)) continue;
+    if (r.story_id !== null && coveredStories.has(r.story_id)) continue;
+    seenEvents.add(event);
+    out.push({ key: fk, rows: [r] });
+    if (out.length >= 5) break;
+  }
+  return out;
+}
+
+/**
  * The daily's events for the window [start, end), most important first, before the editors' pass:
  * selected reports and missed facts, minus what the week's issues already carried, one entry per event.
  */
@@ -416,9 +453,13 @@ export async function dailyEdition(date: string, start: Date, end: Date): Promis
     ...missed.map((m) => ({ ...m, selected: false })),
   ];
   const kept = raw.filter((f) => !memory.keys.has(f.key) && !f.rows.some((r) => memory.keys.has(`a:${r.id}`)));
-  const factIds = [...new Set(kept.map((f) => f.rows[0]!.fact_id).filter((id): id is number => id !== null))];
+  const scholarlyFallback = kept.length === 0
+    ? await scholarlyHighScoreFillIns(start, end, memory.keys, coveredStories)
+    : [];
+  const allKept = [...kept, ...scholarlyFallback.map((m) => ({ ...m, selected: false }))];
+  const factIds = [...new Set(allKept.map((f) => f.rows[0]!.fact_id).filter((id): id is number => id !== null))];
   const sourcesOf = await factSources(factIds, end);
-  const facts: Fact[] = kept.map((f) => {
+  const facts: Fact[] = allKept.map((f) => {
     const id = f.rows[0]!.fact_id;
     return {
       ...f,
@@ -501,7 +542,7 @@ export async function dailyEdition(date: string, start: Date, end: Date): Promis
   entries.sort((a, b) => b.importance - a.importance || a.entry.itemId.localeCompare(b.entry.itemId));
   return {
     entries,
-    stats: { judgedReports: judged, selectedReports: selected.length, facts: raw.length, repeatsSuppressed: raw.length - kept.length, fillIns: kept.filter((f) => !f.selected).length, events: entries.length },
+    stats: { judgedReports: judged, selectedReports: selected.length, facts: raw.length, repeatsSuppressed: raw.length - kept.length, fillIns: allKept.filter((f) => !f.selected).length, events: entries.length },
   };
 }
 

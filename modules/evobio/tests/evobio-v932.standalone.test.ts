@@ -1,0 +1,182 @@
+// Zero-DB, zero-network standalone verification suite for EvoBioRadar V9.32 research workspace upgrades.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import { migrationDataPlacementViolations, migrationPlan } from "../../../scripts/migration-safety.ts";
+import { mergeCalendarEvents } from "../backend/calendar-math.ts";
+import {
+  buildLiteratureMatrixCsv,
+  buildLiteratureMatrixMarkdown,
+  buildMethodsAndDataDraft,
+  buildProjectBibtexBundle,
+  buildReviewerResponseMarkdown,
+  extractProjectRadarTokens,
+  MILESTONE_TEMPLATES,
+  normalizeMilestones,
+  normalizeRadarConfig,
+  normalizeReviewItems,
+  normalizeRunbookEntries,
+  splitRawReviewerComments,
+} from "../backend/workspace-math.ts";
+
+const REPO_ROOT = process.cwd();
+
+test("V9.32 migrations 0386-0389 pass online migration safety and data placement", () => {
+  const files = [
+    "0386_evobio_projects_milestones.sql",
+    "0387_evobio_projects_review_items.sql",
+    "0388_evobio_projects_runbook.sql",
+    "0389_evobio_projects_radar_config.sql",
+  ];
+  for (const file of files) {
+    const sqlText = readFileSync(path.join(REPO_ROOT, "modules/evobio/migrations", file), "utf8");
+    const plan = migrationPlan(sqlText);
+    assert.equal(plan.kind, "transaction", `${file}: expected transaction migration`);
+    assert.deepEqual(migrationDataPlacementViolations(sqlText), [], `${file}: data placement violation`);
+  }
+});
+
+test("extractProjectRadarTokens prioritizes custom keywords and extracts bilingual domain terms", () => {
+  const tokens = extractProjectRadarTokens(
+    {
+      title: "Salmonid sex chromosome turnover and sdY evolution",
+      scientificGoal: "探究全基因组复制后的重二倍化与性别决定演化",
+      hypothesis: "LORe regions buffer sex-determining gene turnover",
+      keyMethods: "hifiasm, pangenome graph",
+      radarConfig: { keywords: ["sdY", "Rainbow trout"], taxa: ["Oncorhynchus"] },
+    },
+    [{ title: "Comparative salmonid genome assemblies" }],
+  );
+  assert.equal(tokens[0], "sdY");
+  assert.ok(tokens.includes("Rainbow trout"));
+  assert.ok(tokens.includes("Oncorhynchus"));
+  assert.ok(tokens.some((t) => /salmonid|hifiasm|pangenome/i.test(t)));
+});
+
+test("splitRawReviewerComments and buildReviewerResponseMarkdown handle EN and ZH reviews", () => {
+  const raw = [
+    "Reviewer #1",
+    "Major Comments",
+    "1. Please clarify how LORe and AORe boundaries were defined.",
+    "2. Add BUSCO completeness scores for all assemblies.",
+    "评审专家二",
+    "1、请补充对照实验并说明统计检验的多重校正方法。",
+  ].join("\n");
+  const parsed = splitRawReviewerComments(raw);
+  assert.equal(parsed.length, 3);
+  assert.equal(parsed[0]!.reviewer, "Reviewer #1");
+  assert.equal(parsed[0]!.severity, "major");
+  assert.match(parsed[0]!.comment, /LORe and AORe/);
+  assert.equal(parsed[2]!.reviewer, "评审专家二");
+
+  parsed[0]!.response = "We clarified the boundary definition in Methods.";
+  parsed[0]!.manuscriptChange = "Page 5, Line 112";
+  parsed[0]!.linkedItemKeys = ["art-1"];
+  const md = buildReviewerResponseMarkdown(
+    { title: "Salmonid Sex Chr", targetVenue: "MBE", currentVersion: "R1" },
+    parsed,
+    [{ itemKey: "art-1", title: "LORe reference paper", url: "/items/art-1" }],
+  );
+  assert.match(md, /Point-by-Point Response to Reviewers/);
+  assert.match(md, /Reviewer #1/);
+  assert.match(md, /Page 5, Line 112/);
+  assert.match(md, /LORe reference paper/);
+});
+
+test("buildLiteratureMatrixCsv, Markdown and BibTeX bundle handle escaping and citekey collisions", () => {
+  const rows = [
+    {
+      itemId: "i1",
+      itemKey: "a1",
+      itemKind: "paper",
+      role: "evidence" as const,
+      title: 'Paper "A", with comma',
+      originalTitle: "Salmonid genome evolution",
+      author: "Dan Macqueen",
+      journal: "MBE",
+      year: "2026",
+      doi: "10.1093/mbe/001",
+      url: "https://doi.org/10.1093/mbe/001",
+      sourceName: "MBE",
+      takeaway: "Key baseline",
+      isPreprint: false,
+      versionStatus: "published",
+      studyDesign: "Comparative genomics",
+      coreFindings: "LORe persists",
+      limitations: "Small taxon sampling",
+      evidenceBoundary: null,
+      summary: null,
+    },
+    {
+      itemId: "i2",
+      itemKey: "a2",
+      itemKind: "paper",
+      role: "method" as const,
+      title: "Second paper same key",
+      originalTitle: "Salmonid genome assembly",
+      author: "Dan Macqueen",
+      journal: "Nature Genetics",
+      year: "2026",
+      doi: null,
+      publishedDoi: "10.1038/ng/002",
+      url: "https://doi.org/10.1038/ng/002",
+      sourceName: "bioRxiv",
+      takeaway: "Upgraded preprint",
+      isPreprint: true,
+      versionStatus: "preprint_and_published",
+    },
+  ];
+  const csv = buildLiteratureMatrixCsv(rows);
+  assert.ok(csv.startsWith("\uFEFF"));
+  assert.ok(csv.includes('"Paper ""A"", with comma"'));
+
+  const md = buildLiteratureMatrixMarkdown("Test Proj", rows);
+  assert.match(md, /文献证据横向对比矩阵/);
+
+  const bib = buildProjectBibtexBundle(rows);
+  assert.equal(bib.count, 2);
+  const keys = [...bib.bibtex.matchAll(/^@\w+\{([^,]+),/gm)].map((m) => m[1]);
+  assert.equal(new Set(keys).size, 2, `expected deduplicated citekeys, got ${keys.join(", ")}`);
+  assert.match(bib.bibtex, /10\.1038\/ng\/002/);
+  assert.match(bib.bibtex, /@article\{/);
+});
+
+test("buildMethodsAndDataDraft outputs bilingual EN + ZH sections and milestones merge into calendar", () => {
+  const entries = normalizeRunbookEntries([
+    { id: "r1", kind: "software", name: "hifiasm", versionOrAccession: "0.19.8", speciesOrStep: "haplotype assembly", paramsOrMetrics: "--h1 --h2 -t 64" },
+    { id: "r2", kind: "dataset", name: "Rainbow trout HiFi", versionOrAccession: "PRJNA123456", speciesOrStep: "Oncorhynchus mykiss", paramsOrMetrics: "N50=42Mb, BUSCO=98.6%" },
+  ]);
+  const draft = buildMethodsAndDataDraft({ title: "Trout T2T" }, entries);
+  assert.match(draft.english, /hifiasm v0\.19\.8/);
+  assert.match(draft.english, /PRJNA123456/);
+  assert.match(draft.chinese, /材料与方法/);
+  assert.match(draft.chinese, /数据与代码可用性声明/);
+
+  assert.ok(MILESTONE_TEMPLATES.nsfc.items.length >= 5);
+  assert.ok(normalizeMilestones([{ id: "m1", title: "Task 1", done: false, dueDate: "2027-01-10" }]).length === 1);
+  assert.ok(normalizeReviewItems([{ id: "rv1", reviewer: "R1", comment: "Fix Fig 2", status: "todo" }]).length === 1);
+  assert.equal(normalizeRadarConfig({ keywords: ["sdY", "sdY"], thinkHistory: [] }).keywords?.length, 1);
+
+  const events = mergeCalendarEvents({
+    today: "2026-12-31",
+    projects: [{
+      id: "p1",
+      title: "2027 NSFC",
+      kind: "grant",
+      status: "drafting",
+      deadline: "2027-03-15",
+      milestones: [
+        { id: "m1", title: "完成假说图", done: false, dueDate: "2027-01-05", category: "figure" },
+        { id: "m2", title: "已完成初稿", done: true, dueDate: "2026-12-20", category: "writing" },
+      ],
+    }],
+    reminders: [],
+  });
+  assert.equal(events.length, 3);
+  const msEvent = events.find((e) => e.id === "ms:p1:m1");
+  assert.ok(msEvent);
+  assert.equal(msEvent.daysLeft, 5);
+  assert.equal(msEvent.done, false);
+  assert.equal(msEvent.subtitle, "2027 NSFC");
+});

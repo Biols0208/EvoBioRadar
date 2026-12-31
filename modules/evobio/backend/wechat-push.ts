@@ -18,7 +18,7 @@ import {
   type WechatChannel,
   type WechatDigestInput,
 } from "./wechat-format.ts";
-import { queryCalendarOverview } from "./workspace.ts";
+import { queryActiveProjectMatchesForWechat, queryCalendarOverview } from "./workspace.ts";
 
 interface PushState {
   lastPushedDate: string | null;
@@ -384,7 +384,18 @@ async function composeDailyDigestPayload(opts: {
     if (updates.length >= 5) break;
   }
 
-  // 6. Monday-only rising trends & 7d token usage recap
+  // 6. Active workspace project radar matches (36h, deduplicated)
+  const rawProjectMatches = await queryActiveProjectMatchesForWechat(4).catch(() => []);
+  const myResearch: WechatDigestInput["myResearch"] = [];
+  for (const pm of rawProjectMatches) {
+    const key = `myproj:${pm.id}`;
+    if (opts.pushedSet.has(key)) continue;
+    myResearch.push(pm);
+    newKeys.push(key);
+    if (myResearch.length >= 4) break;
+  }
+
+  // 7. Monday-only rising trends & 7d token usage recap
   let risingTrends: WechatDigestInput["risingTrends"] = [];
   let weeklySummary: WechatDigestInput["weeklySummary"] = null;
   if (isMonday) {
@@ -423,6 +434,7 @@ async function composeDailyDigestPayload(opts: {
     counts.deadlines === 0
     && counts.piAndUpgrades === 0
     && counts.mustRead === 0
+    && myResearch.length === 0
     && counts.hotAlerts === 0
     && counts.updates === 0
     && counts.risingTrends === 0;
@@ -434,7 +446,7 @@ async function composeDailyDigestPayload(opts: {
     deadlines,
     piAndUpgrades,
     mustRead,
-    myResearch: [],
+    myResearch,
     hotAlerts,
     updates,
     risingTrends,

@@ -8,7 +8,7 @@ import { assertSupportedConfig } from "@aihot/backend/sources/config-keys";
 import { migrationDataPlacementViolations, migrationPlan } from "../../../scripts/migration-safety.ts";
 import { TOPIC_TAGS } from "../../../industry/taxonomy.ts";
 import { TAG_EN, TOPIC_EN } from "../../../industry/english.ts";
-import { computeMultiHorizonMetrics, loadResearchTopicsConfig } from "../backend/trends-math.ts";
+import { classifyCocoonSignal, computeMultiHorizonMetrics, loadResearchTopicsConfig } from "../backend/trends-math.ts";
 import { parseOpenAlexYearlyGroupBy } from "../backend/trends-baseline.ts";
 import {
   buildLabTrajectory,
@@ -50,9 +50,9 @@ test("expanded topics.json (49) and taxonomy tags have complete English parity",
   }
 });
 
-test("research_topics.json and focal_labs.json are unique and complete", () => {
+test("research_topics.json (30 curated) and focal_labs.json are unique and complete", () => {
   const rt = loadResearchTopicsConfig(REPO_ROOT);
-  assert.ok(rt.topics.length >= 25);
+  assert.ok(rt.topics.length >= 30);
   const rtSlugs = new Set<string>();
   for (const t of rt.topics) {
     assert.ok(!rtSlugs.has(t.slug), `dup topic ${t.slug}`);
@@ -97,6 +97,54 @@ test("computeMultiHorizonMetrics fuses local dates and OpenAlex 10y baselines ac
   assert.equal(mh.horizons["2y"].currentCount, 520);
   assert.equal(mh.horizons["2y"].previousCount, 220);
   assert.ok(mh.horizons["2y"].growthG > 0.8);
+
+  // Dual-track rolling baseline on 2027-01-01 must avoid Jan-1 cliff and separate local vs global horizons.
+  const dual = computeMultiHorizonMetrics({
+    localDates: [new Date("2026-12-20T00:00:00Z"), new Date("2026-12-28T00:00:00Z")],
+    baselineYearlyCounts: { "2024": 100, "2025": 150, "2026": 220, "2027": 0 },
+    baselineRollingCounts: {
+      d30: 24,
+      prev90: 36,
+      m6: 120,
+      prev6m: 100,
+      y1: 220,
+      prev1y: 150,
+      y2: 370,
+      prev2y: 200,
+    },
+    now: new Date("2027-01-01T00:00:00Z"),
+  });
+  assert.ok(dual.globalHorizons);
+  assert.equal(dual.globalHorizons["1m"].dataSource, "openalex_rolling");
+  assert.equal(dual.globalHorizons["1m"].currentCount, 24);
+  assert.equal(dual.globalHorizons["1m"].previousCount, 12);
+  assert.equal(dual.globalHorizons["1y"].currentCount, 220);
+  assert.equal(dual.globalHorizons["1y"].previousCount, 150);
+  assert.ok(dual.globalHorizons["1y"].growthPct > 40);
+  assert.equal(dual.localHorizons["1m"].dataSource, "local");
+  assert.equal(dual.localHorizons["1m"].currentCount, 2);
+
+  const macro = { d30: 1000, prev90: 3000, m6: 6000, prev6m: 6000, y1: 12000, prev1y: 12000, y2: 24000, prev2y: 24000 };
+  assert.equal(
+    classifyCocoonSignal({ localCount30d: 6, localGAdj: 0.9, globalRolling: { d30: 30, prev90: 36, m6: 120, prev6m: 100, y1: 220, prev1y: 150, y2: 370, prev2y: 200 }, macroFieldRolling: macro })?.signal,
+    "global_confirmed",
+  );
+  assert.equal(
+    classifyCocoonSignal({ localCount30d: 5, localGAdj: 0.8, globalRolling: { d30: 13, prev90: 36, m6: 120, prev6m: 100, y1: 220, prev1y: 150, y2: 370, prev2y: 200 }, macroFieldRolling: macro })?.signal,
+    "preprint_leading",
+  );
+  assert.equal(
+    classifyCocoonSignal({ localCount30d: 5, localGAdj: 0.8, globalRolling: { d30: 6, prev90: 36, m6: 120, prev6m: 100, y1: 220, prev1y: 150, y2: 370, prev2y: 200 }, macroFieldRolling: macro })?.signal,
+    "local_bias_only",
+  );
+  assert.equal(
+    classifyCocoonSignal({ localCount30d: 1, localGAdj: 0.0, globalRolling: { d30: 30, prev90: 36, m6: 120, prev6m: 100, y1: 220, prev1y: 150, y2: 370, prev2y: 200 }, macroFieldRolling: macro })?.signal,
+    "global_blindspot",
+  );
+  assert.equal(
+    classifyCocoonSignal({ localCount30d: 1, localGAdj: 0.0, globalRolling: { d30: 10, prev90: 30, m6: 60, prev6m: 60, y1: 120, prev1y: 120, y2: 240, prev2y: 240 }, macroFieldRolling: macro })?.signal,
+    "aligned_quiet",
+  );
 });
 
 test("parseOpenAlexAuthorCandidate and buildLabTrajectory construct 3-era chronological脉络", () => {

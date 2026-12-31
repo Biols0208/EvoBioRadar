@@ -250,6 +250,56 @@
       "tags": ["进化医学与肿瘤", "跨界迁移"],
       "keywords": ["clonal evolution", "cancer evolution", "somatic evolution", "tumor phylogeny", "evolutionary medicine", "肿瘤演化", "克隆演化"],
       "excludeKeywords": []
+    },
+    {
+      "slug": "metagenomics-virome-evolution",
+      "name": "宏基因组与病毒圈演化",
+      "nameEn": "Metagenomics & Virome Evolution",
+      "openalexQuery": "metagenomics virome virus evolution",
+      "description": "环境与宿主宏基因组、病毒圈多样性挖掘、RNA/巨型病毒起源及跨界演化。",
+      "tags": ["宏基因组", "病毒演化"],
+      "keywords": ["virome", "metagenomics", "viral evolution", "giant virus", "rna virus evolution", "phage evolution", "bacteriophage", "宏基因组", "病毒演化", "病毒圈"],
+      "excludeKeywords": []
+    },
+    {
+      "slug": "phenotypic-plasticity-climate",
+      "name": "表型可塑性与气候适应",
+      "nameEn": "Phenotypic Plasticity & Climate Adaptation",
+      "openalexQuery": "phenotypic plasticity climate adaptation evolution",
+      "description": "表型可塑性、表观遗传适应、热耐受演化及气候变化下的生态演化响应。",
+      "tags": ["表型可塑性", "气候适应"],
+      "keywords": ["phenotypic plasticity", "climate adaptation", "thermal tolerance", "local adaptation", "genetic assimilation", "eco-evolutionary", "range shift", "表型可塑性", "气候适应", "热耐受"],
+      "excludeKeywords": []
+    },
+    {
+      "slug": "somatic-lineage-evolution",
+      "name": "细胞谱系追踪与体细胞演化",
+      "nameEn": "Somatic Evolution & Lineage Tracing",
+      "openalexQuery": "somatic evolution lineage tracing mutation",
+      "description": "基于 CRISPR 条形码、单细胞体细胞突变与系统发育重建发育谱系与衰老演化。",
+      "tags": ["体细胞演化", "谱系追踪"],
+      "keywords": ["lineage tracing", "somatic mutation", "somatic evolution", "clonal dynamics", "crispr barcode", "cell phylogeny", "mosaicism", "谱系追踪", "体细胞突变", "体细胞演化"],
+      "excludeKeywords": []
+    },
+    {
+      "slug": "paleoproteomics-deep-time",
+      "name": "古蛋白质组与深时演化",
+      "nameEn": "Paleoproteomics & Deep-Time Evolution",
+      "openalexQuery": "paleoproteomics ancient proteins phylogeny evolution",
+      "description": "古牙釉质与化石蛋白质组、深时系统发育重建及已灭绝物种演化关系解析。",
+      "tags": ["古蛋白质组", "深时演化"],
+      "keywords": ["paleoproteomics", "palaeoproteomics", "ancient protein", "enamel proteome", "collagen mass fingerprinting", "zooms", "deep-time phylogeny", "古蛋白质组", "古蛋白", "深时演化"],
+      "excludeKeywords": []
+    },
+    {
+      "slug": "behavioral-ecological-genomics",
+      "name": "行为生态与感官演化基因组",
+      "nameEn": "Behavioral & Sensory Evolution Genomics",
+      "openalexQuery": "behavioral genomics sensory evolution adaptation",
+      "description": "求偶、迁徙、社会行为、色觉与嗅觉受体等行为与感官性状的遗传基础与趋同演化。",
+      "tags": ["行为演化", "感官演化"],
+      "keywords": ["behavioral genomics", "sensory evolution", "opsin evolution", "olfactory receptor evolution", "social evolution", "migration genetics", "vocal learning", "行为基因组", "感官演化", "视蛋白"],
+      "excludeKeywords": []
     }
   ]
 }

@@ -58,6 +58,11 @@ import {
 } from "../backend/workspace-math";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { UrlPaginationBar } from "./PaginationBar";
+import { ProjectLiveRadarPanel } from "./workspace/ProjectLiveRadarPanel";
+import { ProjectMatrixAndBibPanel } from "./workspace/ProjectMatrixAndBibPanel";
+import { ProjectMilestonesPanel } from "./workspace/ProjectMilestonesPanel";
+import { ReviewerResponsePanel } from "./workspace/ReviewerResponsePanel";
+import { MethodsDataLedgerPanel } from "./workspace/MethodsDataLedgerPanel";
 
 export const handle: Screen = { tab: "me", name: L("我的研究", "My Research") };
 export { pageHeaders as headers } from "@aihot/web/lib/api.server";
@@ -249,6 +254,7 @@ export default function MyResearchPage() {
   const [inTags, setInTags] = useState("");
 
   // DeepSeek Think deep reasoning workbench (manual trigger only, 0 background tokens)
+  const [projSubTab, setProjSubTab] = useState<"overview" | "materials" | "milestones" | "review" | "runbook" | "think">("overview");
   const [thinkMode, setThinkMode] = useState<ProjectThinkMode>("critique");
   const [thinkQuestion, setThinkQuestion] = useState("");
   const [thinkBusy, setThinkBusy] = useState(false);
@@ -577,24 +583,46 @@ export default function MyResearchPage() {
     }
   };
 
+  const saveProjectPatchField = async (patch: Record<string, unknown>, okMsg?: string) => {
+    if (!activeProject) return;
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/site/evobio/workspace/projects/${encodeURIComponent(activeProject.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      if (res.ok) {
+        await reloadWorkspace(activeProject.id);
+        if (okMsg) setMsg(okMsg);
+      } else {
+        setMsg(`保存失败（HTTP ${res.status}）`);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const attachMaterialToActive = async (payload: {
     itemKey: string;
     itemKind: string;
     title: string;
     url: string;
     sourceName: string;
+    role?: ProjectItemRole;
   }) => {
     if (!activeProject) return;
+    const role = payload.role ?? importRole;
     setBusy(true);
     try {
       const res = await fetch(`/api/site/evobio/workspace/projects/${encodeURIComponent(activeProject.id)}/items`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...payload, role: importRole }),
+        body: JSON.stringify({ ...payload, role }),
       });
       if (res.ok) {
         await reloadWorkspace(activeProject.id);
-        setMsg(`已将《${payload.title.slice(0, 42)}》归入「${activeRoleMeta[importRole].label}」。`);
+        setMsg(`已将《${payload.title.slice(0, 42)}》归入「${activeRoleMeta[role].label}」。`);
       }
     } finally {
       setBusy(false);
@@ -651,8 +679,8 @@ export default function MyResearchPage() {
 
   const runDeepThink = async (forceRefresh = false) => {
     if (!activeProject) return;
-    if (thinkMode === "qa" && !thinkQuestion.trim()) {
-      setThinkError("请先输入你想追问的具体科研问题。");
+    if ((thinkMode === "qa" || thinkMode === "rebuttal") && !thinkQuestion.trim()) {
+      setThinkError(thinkMode === "rebuttal" ? "请先粘贴需要回复的审稿/函评意见。" : "请先输入你想追问的具体科研问题。");
       return;
     }
     setThinkBusy(true);
@@ -663,7 +691,7 @@ export default function MyResearchPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           mode: thinkMode,
-          question: thinkMode === "qa" ? thinkQuestion.trim() : null,
+          question: thinkMode === "qa" || thinkMode === "rebuttal" ? thinkQuestion.trim() : null,
           forceRefresh,
         }),
       });
@@ -673,6 +701,7 @@ export default function MyResearchPage() {
         return;
       }
       setThinkResult(json);
+      void reloadWorkspace(activeProject.id);
     } catch {
       setThinkError("网络异常或思考超时（请确认网络稳定，或稍后点击重试）。");
     } finally {
@@ -1312,7 +1341,7 @@ export default function MyResearchPage() {
                       <button type="button" onClick={() => void handleExportProject(true)} className="rounded-lg border border-line bg-bg px-2.5 py-1 text-ink-2 hover:border-accent hover:text-accent">
                         下载素材包
                       </button>
-                      <button type="button" onClick={() => setShowImportPicker((v) => !v)} className="rounded-lg border border-accent/40 bg-accent/10 px-2.5 py-1 font-medium text-accent">
+                      <button type="button" onClick={() => { setProjSubTab("overview"); setShowImportPicker((v) => !v); }} className="rounded-lg border border-accent/40 bg-accent/10 px-2.5 py-1 font-medium text-accent">
                         {showImportPicker ? "收起导入" : "+ 导入素材"}
                       </button>
                       <button type="button" onClick={() => (editingProj ? setEditingProj(false) : openProjectEditor(activeProject))} className="rounded-lg border border-line px-2.5 py-1 text-ink-2 hover:text-ink">
@@ -1341,6 +1370,32 @@ export default function MyResearchPage() {
                     </div>
                   </div>
 
+                  {/* Compact 6-panel project sub-navigation */}
+                  <div className="flex flex-wrap items-center gap-1.5 border-b border-line-soft pb-2.5 text-ui-caption">
+                    {([
+                      ["overview", "概览与雷达"],
+                      ["materials", `素材与矩阵 (${activeItems.length})`],
+                      ["milestones", `子任务 (${activeProject.milestones?.filter((m) => m.done).length ?? 0}/${activeProject.milestones?.length ?? 0})`],
+                      ["review", `审稿/函评 (${activeProject.reviewItems?.length ?? 0})`],
+                      ["runbook", `生信台账 (${activeProject.runbookEntries?.length ?? 0})`],
+                      ["think", `推演与笔记 (${activeNotes.length})`],
+                    ] as const).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setProjSubTab(key)}
+                        className={`rounded-full px-3 py-1 font-medium transition-colors ${
+                          projSubTab === key ? "bg-ink text-bg" : "border border-line bg-bg text-ink-2 hover:text-ink"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Sub-tab 1: Stage stepper + readiness + core thinking + live radar */}
+                  {projSubTab === "overview" && (
+                  <div className="space-y-4">
                   {/* Clickable Stage Stepper Pipeline */}
                   <div className="space-y-2 rounded-lg border border-line-soft bg-bg-sunk/30 p-3">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
@@ -1648,6 +1703,64 @@ export default function MyResearchPage() {
                     </div>
                   )}
 
+                  <ProjectLiveRadarPanel
+                    project={activeProject}
+                    roleLabel={activeRoleMeta}
+                    defaultRole="evidence"
+                    onAttach={attachMaterialToActive}
+                    onSaveKeywords={(keywords) =>
+                      saveProjectPatchField(
+                        { radarConfig: { ...(activeProject.radarConfig ?? {}), keywords } },
+                        "已更新课题活体雷达追踪词。",
+                      )
+                    }
+                    onNotify={(m) => setMsg(m)}
+                  />
+                  </div>
+                  )}
+
+                  {/* Sub-tab 3: Actionable Milestones (auto-synced to Home Calendar & WeChat) */}
+                  {projSubTab === "milestones" && (
+                    <ProjectMilestonesPanel
+                      project={activeProject}
+                      onSave={(milestones) =>
+                        saveProjectPatchField({ milestones }, "已更新子任务里程碑（带日期任务已同步首页科研日历）。")
+                      }
+                    />
+                  )}
+
+                  {/* Sub-tab 4: Point-by-Point Reviewer / NSFC Panel Response Tracker */}
+                  {projSubTab === "review" && (
+                    <ReviewerResponsePanel
+                      project={activeProject}
+                      projectItems={activeItems}
+                      onSave={(reviewItems) =>
+                        saveProjectPatchField({ reviewItems }, "已保存审稿/函评回复进度。")
+                      }
+                      onAskThinkRebuttal={(commentText) => {
+                        setThinkMode("rebuttal");
+                        setThinkQuestion(commentText);
+                        setThinkError(null);
+                        setProjSubTab("think");
+                      }}
+                      onNotify={(m) => setMsg(m)}
+                    />
+                  )}
+
+                  {/* Sub-tab 5: Reproducible Methods & Data Ledger */}
+                  {projSubTab === "runbook" && (
+                    <MethodsDataLedgerPanel
+                      project={activeProject}
+                      onSave={(runbookEntries) =>
+                        saveProjectPatchField({ runbookEntries }, "已保存生信参数与样本数据台账。")
+                      }
+                      onNotify={(m) => setMsg(m)}
+                    />
+                  )}
+
+                  {/* Sub-tab 6: Isolated DeepSeek Think Workbench (with persisted history) + Notes */}
+                  {projSubTab === "think" && (
+                  <div className="space-y-4">
                   {/* Isolated DeepSeek Think Workbench */}
                   <section className="space-y-3 rounded-xl border border-indigo-500/30 bg-indigo-500/[0.03] p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1702,12 +1815,12 @@ export default function MyResearchPage() {
                       })}
                     </div>
 
-                    {thinkMode === "qa" && (
+                    {(thinkMode === "qa" || thinkMode === "rebuttal") && (
                       <textarea
-                        rows={2}
+                        rows={3}
                         value={thinkQuestion}
                         onChange={(e) => setThinkQuestion(e.target.value)}
-                        placeholder="输入你的深度追问，例如：结合已归入的文献，如何把 A 文献的分析流程迁移到我手头的物种数据并设计对照？"
+                        placeholder={thinkMode === "rebuttal" ? "粘贴单条审稿人或函评专家意见，Think 将结合已归入文献起草礼貌且有据的回复策略…" : "输入你的深度追问，例如：结合已归入的文献，如何把 A 文献的分析流程迁移到我手头的物种数据并设计对照？"}
                         className="w-full rounded-lg border border-line bg-surface px-3 py-2 text-ui-caption-lg text-ink placeholder:text-ink-4 focus:border-indigo-500 focus:outline-none"
                       />
                     )}
@@ -1794,7 +1907,109 @@ export default function MyResearchPage() {
                         <MarkdownPreview content={thinkResult.markdown} variant="article" />
                       </div>
                     )}
+
+                    {(activeProject.radarConfig?.thinkHistory?.length ?? 0) > 0 && (
+                      <details className="rounded-lg border border-line-soft bg-surface px-3 py-2 text-ui-caption">
+                        <summary className="cursor-pointer font-medium text-ink-2 hover:text-accent">
+                          查看本项目历史推演记录（已保存最近 {activeProject.radarConfig!.thinkHistory!.length} 次）
+                        </summary>
+                        <ul className="mt-2 space-y-1.5">
+                          {activeProject.radarConfig!.thinkHistory!.map((h, i) => (
+                            <li key={`${h.at}-${i}`} className="flex flex-wrap items-center justify-between gap-2 rounded bg-bg-sunk/40 px-2.5 py-1.5">
+                              <span className="min-w-0 flex-1 truncate font-medium text-ink">
+                                <span className="num mr-1.5 text-[10px] text-ink-4">{h.at.slice(0, 10)}</span>
+                                {h.title}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setThinkResult({
+                                  ok: true,
+                                  mode: h.mode,
+                                  projectId: activeProject.id,
+                                  projectTitle: activeProject.title,
+                                  modelUsed: h.modelUsed,
+                                  isThinkModel: true,
+                                  title: h.title,
+                                  markdown: h.markdown,
+                                  tokensIn: h.tokensIn ?? 0,
+                                  tokensOut: h.tokensOut ?? 0,
+                                  paperCount: activeItems.length,
+                                  noteCount: activeNotes.length,
+                                })}
+                                className="shrink-0 text-accent hover:underline"
+                              >
+                                回看
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    )}
                   </section>
+
+                  {/* Inline Project Notes inside think tab */}
+                  <div className="space-y-3 border-t border-line-soft pt-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-ui-body-sm font-semibold text-ink">
+                        本项目笔记（{activeNotes.length}）
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => setShowInlineNote((v) => !v)}
+                        className="rounded-lg border border-line bg-surface px-2.5 py-1 text-ui-caption font-medium text-ink-2 hover:border-accent hover:text-accent"
+                      >
+                        {showInlineNote ? "收起编辑框" : "+ 记一条项目笔记"}
+                      </button>
+                    </div>
+
+                    {showInlineNote && (
+                      <div className="space-y-2 rounded-lg border border-line bg-bg-sunk/40 p-3 text-ui-caption-lg">
+                        <div className="grid gap-2 sm:grid-cols-[auto_1fr]">
+                          <select value={inType} onChange={(e) => setInType(e.target.value as ResearchNoteType)} className="rounded-lg border border-line bg-surface px-2 py-1.5 text-ink">
+                            <option value="idea">灵感假说</option>
+                            <option value="reading">文献精读</option>
+                            <option value="grant">基金思路</option>
+                            <option value="experiment">分析/实验</option>
+                          </select>
+                          <input type="text" value={inTitle} onChange={(e) => setInTitle(e.target.value)} placeholder="笔记标题*" className="rounded-lg border border-line bg-surface px-2.5 py-1.5 text-ink" />
+                        </div>
+                        <textarea
+                          rows={3}
+                          value={inContent}
+                          onChange={(e) => setInContent(e.target.value)}
+                          placeholder="支持 Markdown 与 LaTeX 公式（$...$ / $$...$$）..."
+                          className="mono w-full rounded-lg border border-line bg-surface px-2.5 py-1.5 text-[13px] text-ink"
+                        />
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input type="text" value={inTags} onChange={(e) => setInTags(e.target.value)} placeholder="标签（空格或逗号分隔）" className="min-w-[160px] flex-1 rounded-lg border border-line bg-surface px-2.5 py-1 text-ui-caption text-ink" />
+                          <button type="button" disabled={busy} onClick={() => void submitNote(activeProject.id)} className="rounded-lg bg-accent px-3.5 py-1 text-ui-caption font-medium text-white">
+                            保存到本项目
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {activeNotes.length === 0 ? (
+                      <p className="text-ui-caption text-ink-4">暂无绑定到本项目的笔记，可直接点击上方「+ 记一条项目笔记」，或把「DeepSeek 深度推演」结果一键存为笔记。</p>
+                    ) : (
+                      <ul className="space-y-2.5">
+                        {activeNotes.map((n) => renderNoteCard(n, false))}
+                      </ul>
+                    )}
+                  </div>
+                  </div>
+                  )}
+
+                  {/* Sub-tab 2: Literature Matrix + BibTeX + Direct Add + Role-Grouped Cards */}
+                  {projSubTab === "materials" && (
+                  <div className="space-y-5">
+                  <ProjectMatrixAndBibPanel
+                    project={activeProject}
+                    roleMeta={activeRoleMeta}
+                    onReload={() => reloadWorkspace(activeProject.id)}
+                    onNotify={(m) => setMsg(m)}
+                    onAttachDirect={attachMaterialToActive}
+                  />
 
                   {/* Role-Grouped Evidence Matrix with inline takeaway editing */}
                   <div className="space-y-3">
@@ -1893,57 +2108,8 @@ export default function MyResearchPage() {
                       })
                     )}
                   </div>
-
-                  {/* Inline Project Notes */}
-                  <div className="space-y-3 border-t border-line-soft pt-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h3 className="text-ui-body-sm font-semibold text-ink">
-                        本项目笔记（{activeNotes.length}）
-                      </h3>
-                      <button
-                        type="button"
-                        onClick={() => setShowInlineNote((v) => !v)}
-                        className="rounded-lg border border-line bg-surface px-2.5 py-1 text-ui-caption font-medium text-ink-2 hover:border-accent hover:text-accent"
-                      >
-                        {showInlineNote ? "收起编辑框" : "+ 记一条项目笔记"}
-                      </button>
-                    </div>
-
-                    {showInlineNote && (
-                      <div className="space-y-2 rounded-lg border border-line bg-bg-sunk/40 p-3 text-ui-caption-lg">
-                        <div className="grid gap-2 sm:grid-cols-[auto_1fr]">
-                          <select value={inType} onChange={(e) => setInType(e.target.value as ResearchNoteType)} className="rounded-lg border border-line bg-surface px-2 py-1.5 text-ink">
-                            <option value="idea">灵感假说</option>
-                            <option value="reading">文献精读</option>
-                            <option value="grant">基金思路</option>
-                            <option value="experiment">分析/实验</option>
-                          </select>
-                          <input type="text" value={inTitle} onChange={(e) => setInTitle(e.target.value)} placeholder="笔记标题*" className="rounded-lg border border-line bg-surface px-2.5 py-1.5 text-ink" />
-                        </div>
-                        <textarea
-                          rows={3}
-                          value={inContent}
-                          onChange={(e) => setInContent(e.target.value)}
-                          placeholder="支持 Markdown 与 LaTeX 公式（$...$ / $$...$$）..."
-                          className="mono w-full rounded-lg border border-line bg-surface px-2.5 py-1.5 text-[13px] text-ink"
-                        />
-                        <div className="flex flex-wrap items-center gap-2">
-                          <input type="text" value={inTags} onChange={(e) => setInTags(e.target.value)} placeholder="标签（空格或逗号分隔）" className="min-w-[160px] flex-1 rounded-lg border border-line bg-surface px-2.5 py-1 text-ui-caption text-ink" />
-                          <button type="button" disabled={busy} onClick={() => void submitNote(activeProject.id)} className="rounded-lg bg-accent px-3.5 py-1 text-ui-caption font-medium text-white">
-                            保存到本项目
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {activeNotes.length === 0 ? (
-                      <p className="text-ui-caption text-ink-4">暂无绑定到本项目的笔记，可直接点击上方「+ 记一条项目笔记」，或把「DeepSeek 深度推演」结果一键存为笔记。</p>
-                    ) : (
-                      <ul className="space-y-2.5">
-                        {activeNotes.map((n) => renderNoteCard(n, false))}
-                      </ul>
-                    )}
                   </div>
+                  )}
                 </section>
               )}
             </div>

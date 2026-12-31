@@ -435,6 +435,35 @@ export type TrendStatus =
 
 export type TrendHorizonKey = "1m" | "6m" | "1y" | "2y";
 
+export interface TrendRollingCounts {
+  d30: number;
+  prev90: number;
+  m6: number;
+  prev6m: number;
+  y1: number;
+  prev1y: number;
+  y2: number;
+  prev2y: number;
+  asOf?: string;
+}
+
+export type TrendCocoonSignal =
+  | "global_confirmed"
+  | "preprint_leading"
+  | "local_bias_only"
+  | "global_blindspot"
+  | "aligned_quiet";
+
+export interface TrendCocoonInfo {
+  signal: TrendCocoonSignal;
+  label: string;
+  detail: string;
+  localGAdj: number;
+  globalGAdj: number;
+  globalCount30d: number;
+  globalGrowthFold: number;
+}
+
 export interface TrendHorizonMetric {
   horizon: TrendHorizonKey;
   label: string;
@@ -443,7 +472,7 @@ export interface TrendHorizonMetric {
   growthFold: number;
   growthPct: number;
   growthG: number;
-  dataSource: "local" | "openalex_baseline" | "fused";
+  dataSource: "local" | "openalex_baseline" | "openalex_rolling" | "fused";
 }
 
 export interface TrendHorizonBlock {
@@ -459,7 +488,7 @@ export interface TrendHorizonBlock {
     growthFold: number;
     growthPct: number;
     growthG: number;
-    dataSource: "local" | "openalex_baseline" | "fused";
+    dataSource: "local" | "openalex_baseline" | "openalex_rolling" | "fused";
   }>;
 }
 
@@ -493,6 +522,9 @@ export interface ResearchTrendItem {
     journal: string | null;
   }>;
   horizons?: Record<TrendHorizonKey, TrendHorizonMetric>;
+  localHorizons?: Record<TrendHorizonKey, TrendHorizonMetric>;
+  globalHorizons?: Record<TrendHorizonKey, TrendHorizonMetric> | null;
+  cocoon?: TrendCocoonInfo | null;
   yearlyCounts?: Record<string, number>;
   updatedAt: string;
 }
@@ -535,6 +567,7 @@ export interface TrendsResponse {
   status: TrendStatus | "all";
   source: "curated" | "discovered" | "all";
   horizon: TrendHorizonKey;
+  poolScope?: "unbiased_core";
   horizonBlocks: TrendHorizonBlock[];
   selectedTopic: ResearchTrendItem | null;
   counts: Record<TrendStatus, number>;
@@ -547,7 +580,38 @@ export type FocalLabDomain =
   | "sex_evolution"
   | "assembly_methods"
   | "regulatory_singlecell"
-  | "te_polyploidy_cross";
+  | "te_polyploidy_cross"
+  | "popgen_speciation"
+  | "phylogenetics_macro"
+  | "ai_protein_evo"
+  | "evo_devo"
+  | "aquaculture_breeding";
+
+export const FOCAL_LAB_DOMAINS: ReadonlyArray<{ key: FocalLabDomain; label: string }> = [
+  { key: "wgd_fish", label: "鲑科 / 鱼类 WGD" },
+  { key: "sex_evolution", label: "性别与性染色体演化" },
+  { key: "assembly_methods", label: "组装与生信算法" },
+  { key: "regulatory_singlecell", label: "调控与跨物种单细胞" },
+  { key: "te_polyploidy_cross", label: "TE / 多倍体 / 跨界方法" },
+  { key: "popgen_speciation", label: "群体遗传与物种形成" },
+  { key: "phylogenetics_macro", label: "系统发育与宏演化" },
+  { key: "ai_protein_evo", label: "AI 生物学与蛋白质演化" },
+  { key: "evo_devo", label: "演化发育与形态创新" },
+  { key: "aquaculture_breeding", label: "水产育种与海洋生态" },
+];
+
+export const FOCAL_LAB_DOMAIN_KEYS = [
+  "wgd_fish",
+  "sex_evolution",
+  "assembly_methods",
+  "regulatory_singlecell",
+  "te_polyploidy_cross",
+  "popgen_speciation",
+  "phylogenetics_macro",
+  "ai_protein_evo",
+  "evo_devo",
+  "aquaculture_breeding",
+] as const satisfies readonly FocalLabDomain[];
 
 export interface MatchedPiBadge {
   slug: string;
@@ -1089,7 +1153,140 @@ export type ResearchProjectStatus =
   | "closing";
 export type ProjectItemRole = "evidence" | "method" | "comparison" | "controversy" | "inspiration";
 export type ResearchNoteType = "idea" | "reading" | "grant" | "experiment";
-export type ProjectThinkMode = "critique" | "grant_outline" | "methods_plan" | "qa";
+export type ProjectThinkMode = "critique" | "grant_outline" | "methods_plan" | "qa" | "rebuttal";
+
+export type ProjectMilestoneCategory = "analysis" | "experiment" | "figure" | "writing" | "review" | "admin";
+
+export interface ProjectMilestoneItem {
+  id: string;
+  title: string;
+  done: boolean;
+  dueDate?: string | null;
+  category?: ProjectMilestoneCategory;
+  note?: string | null;
+}
+
+export type ProjectReviewStatus = "todo" | "analyzing" | "revised" | "done";
+
+export interface ProjectReviewCommentItem {
+  id: string;
+  reviewer: string;
+  severity?: "major" | "minor" | "general";
+  comment: string;
+  status: ProjectReviewStatus;
+  response?: string | null;
+  manuscriptChange?: string | null;
+  linkedItemKeys?: string[];
+  updatedAt?: string;
+}
+
+export type ProjectRunbookKind = "dataset" | "software";
+
+export interface ProjectRunbookEntry {
+  id: string;
+  kind: ProjectRunbookKind;
+  name: string;
+  versionOrAccession?: string | null;
+  speciesOrStep?: string | null;
+  paramsOrMetrics?: string | null;
+  url?: string | null;
+  note?: string | null;
+}
+
+export interface ProjectSavedThinkEntry {
+  at: string;
+  mode: ProjectThinkMode;
+  title: string;
+  modelUsed: string;
+  markdown: string;
+  tokensIn?: number;
+  tokensOut?: number;
+}
+
+export interface ProjectRadarConfig {
+  keywords?: string[];
+  taxa?: string[];
+  linkedTrendSlugs?: string[];
+  linkedLabSlugs?: string[];
+  thinkHistory?: ProjectSavedThinkEntry[];
+}
+
+export interface ProjectEnrichedMatrixRow {
+  itemId: string;
+  itemKey: string;
+  itemKind: string;
+  role: ProjectItemRole;
+  title: string;
+  originalTitle?: string | null;
+  author?: string | null;
+  journal?: string | null;
+  year?: string | null;
+  doi?: string | null;
+  url?: string | null;
+  sourceName?: string | null;
+  takeaway?: string | null;
+  isPreprint?: boolean;
+  versionStatus?: string | null;
+  publishedDoi?: string | null;
+  linkedArticleId?: string | null;
+  studyDesign?: string | null;
+  coreFindings?: string | null;
+  limitations?: string | null;
+  evidenceBoundary?: string | null;
+  summary?: string | null;
+}
+
+export interface ProjectLiveRadarResponse {
+  projectId: string;
+  keywords: string[];
+  papers: Array<{
+    articleId: string;
+    title: string;
+    journal: string | null;
+    publishedAt: string | null;
+    score: number | null;
+    relevanceScore: number | null;
+    matchedKeywords: string[];
+    isPreprint: boolean;
+  }>;
+  piWorks: Array<{
+    slug: string;
+    piName: string;
+    title: string;
+    titleZh: string | null;
+    journal: string | null;
+    doi: string | null;
+    year: number | null;
+    url: string | null;
+  }>;
+  software: Array<{
+    slug: string;
+    name: string;
+    latestVersion: string | null;
+    latestReleaseAt: string | null;
+    descriptionZh: string | null;
+    repo: string | null;
+    homepage: string | null;
+  }>;
+  datasets: Array<{
+    id: string;
+    accession: string | null;
+    repository: string;
+    title: string;
+    organism: string | null;
+    url: string;
+    publishedAt: string | null;
+  }>;
+  trends: Array<{
+    slug: string;
+    name: string;
+    status: TrendStatus;
+    count30d: number;
+    growthFold: number;
+    globalY1Count: number | null;
+    globalY1Pct: number | null;
+  }>;
+}
 
 export interface ProjectStageEntry {
   at: string;
@@ -1138,6 +1335,10 @@ export interface ResearchProjectSummary {
   targetVenue?: string | null;
   currentVersion?: string | null;
   stageHistory?: ProjectStageEntry[];
+  milestones?: ProjectMilestoneItem[];
+  reviewItems?: ProjectReviewCommentItem[];
+  runbookEntries?: ProjectRunbookEntry[];
+  radarConfig?: ProjectRadarConfig;
   itemCount: number;
   noteCount: number;
   roleCounts: Record<ProjectItemRole, number>;

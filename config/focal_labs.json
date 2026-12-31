@@ -5,7 +5,12 @@
     { "key": "sex_evolution", "label": "性别与性染色体演化" },
     { "key": "assembly_methods", "label": "组装与生信算法" },
     { "key": "regulatory_singlecell", "label": "调控与跨物种单细胞" },
-    { "key": "te_polyploidy_cross", "label": "TE / 多倍体 / 跨界方法" }
+    { "key": "te_polyploidy_cross", "label": "TE / 多倍体 / 跨界方法" },
+    { "key": "popgen_speciation", "label": "群体遗传与物种形成" },
+    { "key": "phylogenetics_macro", "label": "系统发育与宏演化" },
+    { "key": "ai_protein_evo", "label": "AI 生物学与蛋白质演化" },
+    { "key": "evo_devo", "label": "演化发育与形态创新" },
+    { "key": "aquaculture_breeding", "label": "水产育种与海洋生态" }
   ],
   "labs": [
     {

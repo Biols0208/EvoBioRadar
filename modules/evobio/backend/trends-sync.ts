@@ -7,6 +7,8 @@ import {
   computeTrendMetrics,
   discoverCandidatePhrases,
   extractAuthorTeamKey,
+  isPersonalBiasedTrendArticle,
+  isSyntheticJan1Date,
   loadResearchTopicsConfig,
   matchResearchTopics,
   type DiscoveryDoc,
@@ -44,6 +46,9 @@ interface TrendArticleRow {
   tags: string[] | null;
   observed_at: Date;
   author_team_id: string | null;
+  publication_time: string | null;
+  backfill_kind: string | null;
+  raw_via: string | null;
 }
 
 let activeTrendsRun: Promise<{
@@ -98,7 +103,10 @@ async function runRecomputeResearchTrends(now: Date): Promise<{
       coalesce(p.summary, a.excerpt, left(a.body_text, 1200)) AS text,
       p.tags AS tags,
       coalesce(a.published_at, a.discovered_at) AS observed_at,
-      e.author_team_id
+      e.author_team_id,
+      a.publication_time,
+      a.raw->'_aihot'->>'backfill' AS backfill_kind,
+      a.raw->>'via' AS raw_via
     FROM articles a
     JOIN sources s ON s.id = a.source_id
     LEFT JOIN publications p ON p.article_id = a.id
@@ -128,16 +136,26 @@ async function runRecomputeResearchTrends(now: Date): Promise<{
     observed_at: Date;
   }> = [];
 
+  const syntheticJan1Ids = new Set<string>();
   for (const row of rows) {
+    // Exclude personal-interest queries, targeted backfills, and manual DOI/PI imports from the unbiased trend pool.
+    if (isPersonalBiasedTrendArticle({ sourceId: row.source_id, backfillKind: row.backfill_kind, via: row.raw_via })) {
+      continue;
+    }
+    const syntheticJan1 = isSyntheticJan1Date(row.observed_at, row.publication_time, row.backfill_kind);
+    if (syntheticJan1) syntheticJan1Ids.add(row.article_id);
+
     const t = row.observed_at.getTime();
-    if (t >= since30.getTime()) totalField30d++;
-    else if (t >= since120.getTime()) totalFieldPrev90++;
+    if (!syntheticJan1) {
+      if (t >= since30.getTime()) totalField30d++;
+      else if (t >= since120.getTime()) totalFieldPrev90++;
+    }
 
     const teamKey = row.author_team_id || extractAuthorTeamKey(row.author, row.source_id);
     const taxonGroup = detectTaxonGroup(`${row.title}\n${row.text ?? ""}`);
     docMeta.set(row.article_id, { authorTeamKey: teamKey, taxonGroup, observedAt: row.observed_at });
 
-    if (t >= since120.getTime()) {
+    if (!syntheticJan1 && t >= since120.getTime()) {
       recentDiscoveryDocs.push({
         articleId: row.article_id,
         title: row.title,
@@ -272,16 +290,19 @@ async function runRecomputeResearchTrends(now: Date): Promise<{
     const st = statsMap.get(r.topic_slug);
     if (!st) continue;
     const t = r.observed_at.getTime();
+    const isSynthetic = syntheticJan1Ids.has(r.article_id);
     if (t >= since365.getTime()) st.a365.add(r.article_id);
-    if (t >= since90.getTime()) st.a90.add(r.article_id);
-    if (t >= since30.getTime()) {
-      st.a30.add(r.article_id);
-      st.teams30.add(r.author_team_key);
-      if (r.taxon_group && r.taxon_group !== "other") st.taxa30.add(r.taxon_group);
-    } else if (t >= since120.getTime()) {
-      st.aPrev90.add(r.article_id);
+    if (!isSynthetic) {
+      if (t >= since90.getTime()) st.a90.add(r.article_id);
+      if (t >= since30.getTime()) {
+        st.a30.add(r.article_id);
+        st.teams30.add(r.author_team_key);
+        if (r.taxon_group && r.taxon_group !== "other") st.taxa30.add(r.taxon_group);
+      } else if (t >= since120.getTime()) {
+        st.aPrev90.add(r.article_id);
+      }
+      if (t >= since7.getTime()) st.a7.add(r.article_id);
     }
-    if (t >= since7.getTime()) st.a7.add(r.article_id);
     st.samples.push({ id: r.article_id, t });
   }
 

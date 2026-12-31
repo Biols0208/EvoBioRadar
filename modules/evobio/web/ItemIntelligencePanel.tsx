@@ -6,8 +6,9 @@ import { invalidatePageReuse } from "@aihot/web/lib/page-reuse";
 import { SafeThumb } from "@aihot/web/components/ui/ScholarlyMicroCharts";
 import { ProjectAttachButton } from "@aihot/web/components/ui/ProjectAttachButton";
 import { MarkdownPreview } from "./MarkdownPreview";
-import type {
-  FeedbackLabel,
+import {
+  FOCAL_LAB_DOMAINS,
+  type FeedbackLabel,
   FocalLabDomain,
   ItemIntelligenceResponse,
   MatchedPiBadge,
@@ -790,11 +791,9 @@ export function ItemIntelligencePanel({ data, article }: { data: ItemIntelligenc
                   onChange={(e) => setFollowPiDomain(e.target.value as FocalLabDomain)}
                   className="rounded-md border border-line bg-surface px-2 py-1 text-ink"
                 >
-                  <option value="wgd_fish">鲑科 / 鱼类 WGD</option>
-                  <option value="sex_evolution">性别与性染色体演化</option>
-                  <option value="assembly_methods">组装与生信算法</option>
-                  <option value="regulatory_singlecell">调控与跨物种单细胞</option>
-                  <option value="te_polyploidy_cross">TE / 多倍体 / 跨界方法</option>
+                  {FOCAL_LAB_DOMAINS.map((d) => (
+                    <option key={d.key} value={d.key}>{d.label}</option>
+                  ))}
                 </select>
                 <button
                   type="button"

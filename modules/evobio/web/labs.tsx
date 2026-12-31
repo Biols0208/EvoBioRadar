@@ -483,7 +483,27 @@ const AVATAR_PALETTE: Record<FocalLabDomain, string> = {
   assembly_methods: "bg-indigo-500/15 text-indigo-700 border-indigo-500/30 dark:text-indigo-300",
   regulatory_singlecell: "bg-emerald-500/15 text-emerald-700 border-emerald-500/30 dark:text-emerald-300",
   te_polyploidy_cross: "bg-amber-500/15 text-amber-700 border-amber-500/30 dark:text-amber-300",
+  popgen_speciation: "bg-violet-500/15 text-violet-700 border-violet-500/30 dark:text-violet-300",
+  phylogenetics_macro: "bg-teal-500/15 text-teal-700 border-teal-500/30 dark:text-teal-300",
+  ai_protein_evo: "bg-fuchsia-500/15 text-fuchsia-700 border-fuchsia-500/30 dark:text-fuchsia-300",
+  evo_devo: "bg-orange-500/15 text-orange-700 border-orange-500/30 dark:text-orange-300",
+  aquaculture_breeding: "bg-cyan-500/15 text-cyan-700 border-cyan-500/30 dark:text-cyan-300",
 };
+
+const QUICK_PI_AREA_TAGS = [
+  "WGD/重二倍化",
+  "性染色体/性别决定",
+  "T2T/泛基因组",
+  "跨物种单细胞",
+  "顺式调控/增强子",
+  "转座元件",
+  "群体遗传/ARG",
+  "适应性渐渗/物种形成",
+  "系统发育/宏演化",
+  "AI基因组/蛋白模型",
+  "演化发育",
+  "水产遗传育种",
+] as const;
 
 function piInitials(piName: string): string {
   const clean = piName.replace(/\([^)]*\)/g, "").trim();
@@ -903,6 +923,28 @@ function LabDetailSection({
           <div className="grid gap-2 sm:grid-cols-2">
             <input type="text" value={edAreas} onChange={(e) => setEdAreas(e.target.value)} placeholder="研究方向（逗号分隔）" className="rounded border border-line bg-surface px-2.5 py-1.5 text-ink" />
             <input type="text" value={edTools} onChange={(e) => setEdTools(e.target.value)} placeholder="代表工具（逗号分隔，如 hifiasm, minimap2）" className="rounded border border-line bg-surface px-2.5 py-1.5 text-ink" />
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-ink-4">快捷标签：</span>
+            {QUICK_PI_AREA_TAGS.map((tag) => {
+              const current = edAreas.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+              const active = current.includes(tag);
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  onClick={() => {
+                    const next = active ? current.filter((s) => s !== tag) : [...current, tag];
+                    setEdAreas(next.join(", "));
+                  }}
+                  className={`rounded-full border px-2 py-0.5 text-[11px] transition-colors ${
+                    active ? "border-accent bg-accent/15 font-medium text-accent" : "border-line bg-surface text-ink-3 hover:text-ink"
+                  }`}
+                >
+                  {active ? "✓ " : "+ "}{tag}
+                </button>
+              );
+            })}
           </div>
           <input type="text" value={edRel} onChange={(e) => setEdRel(e.target.value)} placeholder="与我研究的相关性备注" className="w-full rounded border border-line bg-surface px-2.5 py-1.5 text-ink" />
           <div className="flex justify-end gap-2">
