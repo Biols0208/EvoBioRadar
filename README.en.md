@@ -16,6 +16,10 @@
   <a href="README.md">简体中文</a> · <b>English</b>
 </p>
 
+<p>
+  <img src="docs/assets/evobioradar-overview.png" alt="EvoBioRadar Workflow & Feature Overview" width="100%">
+</p>
+
 </div>
 
 ---

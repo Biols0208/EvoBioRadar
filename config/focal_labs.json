@@ -1,7 +1,7 @@
 {
   "version": "2026-v8.7",
   "domains": [
-    { "key": "wgd_fish", "label": "鲑科 / 鱼类 WGD" },
+    { "key": "wgd_fish", "label": "全基因组复制与比较基因组" },
     { "key": "sex_evolution", "label": "性别与性染色体演化" },
     { "key": "assembly_methods", "label": "组装与生信算法" },
     { "key": "regulatory_singlecell", "label": "调控与跨物种单细胞" },
@@ -24,7 +24,7 @@
       "searchQuery": "Dan Macqueen",
       "institutionHint": "Edinburgh",
       "focusAreas": ["Salmonid WGD", "Rediploidization (LORe/AORe)", "Aquaculture Genomics"],
-      "relevanceToMe": "鲑科全基因组复制与重二倍化（LORe/AORe）核心代表团队，与你的鱼类多倍化/重复基因分化研究直接相关。",
+      "relevanceToMe": "全基因组复制与重二倍化（LORe/AORe）核心代表团队，为多倍化与重复基因分化研究提供重要参照。",
       "keyTools": ["LORe/AORe frameworks", "Comparative salmonid atlases"]
     },
     {
@@ -164,7 +164,7 @@
       "searchQuery": "Detlef Weigel",
       "institutionHint": "Max Planck",
       "focusAreas": ["Pangenomes", "Rapid Adaptation", "Epigenetic & Regulatory Evolution"],
-      "relevanceToMe": "植物泛基因组、快速适应与表观调控演化标杆团队，研究设计与跨群体变异解析思路高度可迁移至鱼类。",
+      "relevanceToMe": "植物泛基因组、快速适应与表观调控演化标杆团队，研究设计与跨群体变异解析思路高度可跨类群迁移。",
       "keyTools": ["1001 Genomes", "Plant pangenome graphs"]
     },
     {
@@ -178,7 +178,7 @@
       "searchQuery": "Yves Van de Peer",
       "institutionHint": "Ghent",
       "focusAreas": ["Plant Polyploidy & WGD", "Duplicate Gene Retention", "Stress Adaptation"],
-      "relevanceToMe": "植物 WGD 与多倍体演化权威团队，跨界对比植物与鲑科重二倍化规律对凝练新假说极具启发。",
+      "relevanceToMe": "植物 WGD 与多倍体演化权威团队，跨界对比植物与动物重二倍化规律对凝练新假说极具启发。",
       "keyTools": ["wgd", "Ks age distribution methods"]
     },
     {
@@ -444,7 +444,7 @@
       "searchQuery": "Jonathan F. Wendel",
       "institutionHint": "Iowa State",
       "focusAreas": ["Polyploidy & Subgenome Dominance", "Homeolog Expression Bias", "Genome Duplication"],
-      "relevanceToMe": "多倍体亚基因组优势与重复基因表达偏倚经典学者，跨界植物视角可直接启发鱼类 WGD 研究。",
+      "relevanceToMe": "多倍体亚基因组优势与重复基因表达偏倚经典学者，跨界植物视角可直接启发动物 WGD 研究。",
       "keyTools": ["Homeolog expression bias analyses"]
     },
     {

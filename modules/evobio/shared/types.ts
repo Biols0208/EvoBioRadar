@@ -588,7 +588,7 @@ export type FocalLabDomain =
   | "aquaculture_breeding";
 
 export const FOCAL_LAB_DOMAINS: ReadonlyArray<{ key: FocalLabDomain; label: string }> = [
-  { key: "wgd_fish", label: "鲑科 / 鱼类 WGD" },
+  { key: "wgd_fish", label: "全基因组复制与比较基因组" },
   { key: "sex_evolution", label: "性别与性染色体演化" },
   { key: "assembly_methods", label: "组装与生信算法" },
   { key: "regulatory_singlecell", label: "调控与跨物种单细胞" },

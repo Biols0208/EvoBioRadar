@@ -1124,7 +1124,7 @@ export default function MyResearchPage() {
                   type="text"
                   value={pTitle}
                   onChange={(e) => setPTitle(e.target.value)}
-                  placeholder={isPaperProjectKind(pKind) ? "稿件标题*（如 鲑科性染色体演化与 TE 扩增）" : "项目/基金标题*（如 2027 国自然：鲑科 WGD 与性别决定）"}
+                  placeholder={isPaperProjectKind(pKind) ? "稿件标题*（如 比较基因组视角下的性染色体演化与 TE 扩增）" : "项目/基金标题*（如 2027 国自然：全基因组复制与调控演化）"}
                   className="rounded-lg border border-line bg-bg px-2.5 py-1.5 text-ink"
                 />
                 <select

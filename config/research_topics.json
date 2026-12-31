@@ -153,12 +153,12 @@
     },
     {
       "slug": "fish-aquaculture-genomics",
-      "name": "鱼类与水产基因组演化",
-      "nameEn": "Fish & Aquaculture Genomics",
-      "openalexQuery": "salmonid teleost fish comparative genomics aquaculture",
-      "description": "鲑科、硬骨鱼、鲤科与鲷科的基因组演化、驯化育种与环境适应。",
+      "name": "水生脊椎动物与比较基因组演化",
+      "nameEn": "Aquatic Vertebrate Genomics",
+      "openalexQuery": "teleost aquatic vertebrate comparative genomics adaptation",
+      "description": "硬骨鱼与水生脊椎动物的比较基因组演化、适应性辐射与环境适应。",
       "tags": ["水生与鱼类演化"],
-      "keywords": ["salmonid", "rainbow trout", "oncorhynchus", "salmo salar", "coho", "teleost", "cichlid", "cyprinid", "aquaculture genomics", "鲑科", "虹鳟", "银鲑", "硬骨鱼"],
+      "keywords": ["teleost", "cichlid", "zebrafish", "medaka", "aquatic vertebrate", "marine genomics", "fish genome", "硬骨鱼", "水生脊椎动物", "鱼类基因组"],
       "excludeKeywords": []
     },
     {

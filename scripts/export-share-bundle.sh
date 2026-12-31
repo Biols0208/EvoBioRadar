@@ -170,7 +170,7 @@ build_clean_bundle() {
   for f in ./.env ./.env.*; do
     [[ -e "$f" && "$f" != "./.env.example" ]] && env_excludes+=(--exclude="$f")
   done
-  tar -czf "$archive" \
+  COPYFILE_DISABLE=1 tar -czf "$archive" \
     --exclude='./.git' \
     --exclude='./node_modules' \
     --exclude='./apps/web/node_modules' \
@@ -183,6 +183,9 @@ build_clean_bundle() {
     ${env_excludes[@]+"${env_excludes[@]}"} \
     --exclude='./.privacy-deny.txt' \
     --exclude='./.deploy.macmini.local' \
+    --exclude='./GEMINI.md' \
+    --exclude='./AGENTS.local.md' \
+    --exclude='./CLAUDE.local.md' \
     --exclude='./share-bundle' \
     --exclude='./deploy/*.shortcut' \
     ${root_sql_excludes[@]+"${root_sql_excludes[@]}"} \
@@ -193,10 +196,16 @@ build_clean_bundle() {
     --exclude='*.pyc' \
     --exclude='*.pyo' \
     --exclude='.DS_Store' \
+    --exclude='._*' \
     .
 
   if ! tar -tzf "$archive" | grep -q '0365_evobio_hot_items_content_md.sql'; then
     echo "Error: migration 0365_evobio_hot_items_content_md.sql missing from archive!" >&2
+    exit 1
+  fi
+
+  if tar -tzf "$archive" | grep -Eq '^\./(GEMINI\.md|AGENTS\.local\.md|CLAUDE\.local\.md)$'; then
+    echo "Error: local agent rule file leaked into clean share archive!" >&2
     exit 1
   fi
 

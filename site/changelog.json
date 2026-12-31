@@ -1,6 +1,17 @@
 {
-  "latestVersion": "2026-12-31T10:35",
+  "latestVersion": "2026-12-31T21:00",
   "releases": [
+    {
+      "date": "2026-12-31",
+      "time": "21:00",
+      "kind": "优化",
+      "title": "EvoBioRadar V9.33 开源脱敏加固、默认配置泛化与 README 全景封面更新",
+      "body": [
+        "修复打包与部署脚本盲区：在 scripts/export-share-bundle.sh 与 scripts/deploy-macmini.sh 中显式排除 GEMINI.md、AGENTS.local.md、CLAUDE.local.md，并在打包后校验防泄漏断言。",
+        "泛化默认示范配置：将 config/personal_interests.json、config/research_topics.json、config/focal_labs.json 及界面占位文案调整为跨类群通用进化生物学示范关键词与表述（保留全部领域键名与 30 个主题 / 32 位学者结构兼容）。",
+        "清理 docs/assets/ 下 10 张未引用的上游旧图，仅保留新生成的 EvoBioRadar 全景封面海报 evobioradar-overview.png 并嵌入中英文 README 顶部。"
+      ]
+    },
     {
       "date": "2026-12-31",
       "time": "10:35",

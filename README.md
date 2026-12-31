@@ -24,6 +24,10 @@
   <a href="#目录结构与文档">文档</a>
 </p>
 
+<p>
+  <img src="docs/assets/evobioradar-overview.png" alt="EvoBioRadar 核心工作流与功能全景" width="100%">
+</p>
+
 </div>
 
 ---

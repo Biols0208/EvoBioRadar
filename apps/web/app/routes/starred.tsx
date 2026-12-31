@@ -1874,7 +1874,7 @@ export default function StarredPage() {
                                 void saveBookmarkMeta(s.id);
                               }
                             }}
-                            placeholder="一句话批注（Cmd/Ctrl + Enter 保存，如：可借鉴其对比思路用于鲑科 LORe 章节）"
+                            placeholder="一句话批注（Cmd/Ctrl + Enter 保存，如：可借鉴其比较基因组分析思路用于讨论部分）"
                             className="w-full rounded-md border border-line bg-surface px-2.5 py-1.5 text-ink"
                           />
                           <div className="flex gap-2">
