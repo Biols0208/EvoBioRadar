@@ -11,7 +11,7 @@ import {
   formatGithubRateLimitError,
   parseGithubRateLimitWaitSec,
 } from "../backend/github-stars-math.ts";
-import { applyAutoChangelog, summarizeChangedAreas, type ChangelogFile } from "../../../scripts/sync-changelog.ts";
+import { applyAutoChangelog, filterGitChangedCandidates, summarizeChangedAreas, type ChangelogFile } from "../../../scripts/sync-changelog.ts";
 import {
   buildLabTrajectory,
   extractDoiFromUrl,
@@ -387,4 +387,32 @@ test("V9.30 /labs disables stale HTTP origin-cache, drops oncology homonyms, and
   assert.match(labsSyncSrc, /translatingLabSlugs/);
   assert.match(labsSyncSrc, /invalidatePiMatcherCache\(\)/);
   assert.match(labsSyncSrc, /lastError = describeFetchError\(err\)/);
+});
+
+test("Batch C ops hardening: git-aware changelog filter, backupDirs hook, zero-privilege seed export, collector state, and adaptive launchd plist", () => {
+  // Without git metadata, keep all mtime candidates.
+  assert.deepEqual(filterGitChangedCandidates(["a.ts", "b.ts"], null), ["a.ts", "b.ts"]);
+  // Clean git tree after pull/checkout drops false mtime hits.
+  assert.deepEqual(filterGitChangedCandidates(["a.ts", "b.ts"], new Set()), []);
+  // Keep genuinely modified files only.
+  assert.deepEqual(filterGitChangedCandidates(["a.ts", "b.ts"], new Set(["b.ts"])), ["b.ts"]);
+
+  const backupSrc = readFileSync(path.join(REPO_ROOT, "packages/backend/src/operations/backup.ts"), "utf8");
+  assert.match(backupSrc, /serverModules\(\)/);
+  assert.match(backupSrc, /backupDirs/);
+  const srvSrc = readFileSync(path.join(REPO_ROOT, "modules/evobio/server.ts"), "utf8");
+  assert.match(srvSrc, /backupDirs:\s*\["bookmarks",\s*"clips",\s*"workspace"\]/);
+
+  const exportSrc = readFileSync(path.join(REPO_ROOT, "scripts/export-share-bundle.sh"), "utf8");
+  assert.doesNotMatch(exportSrc, /session_replication_role\s*=\s*'replica'/);
+  assert.doesNotMatch(exportSrc, /0365_evobio_hot_items_content_md\.sql/);
+  assert.match(exportSrc, /ON_ERROR_STOP=1/);
+
+  const composeMac = readFileSync(path.join(REPO_ROOT, "docker-compose.macmini.yml"), "utf8");
+  assert.match(composeMac, /\/api\/health/);
+  assert.match(composeMac, /service_healthy/);
+  assert.match(composeMac, /\.\/\.data\/collector:\/data\/collector/);
+
+  const plistSrc = readFileSync(path.join(REPO_ROOT, "deploy/macmini/com.evobioradar.stack.plist"), "utf8");
+  assert.match(plistSrc, /\/opt\/homebrew\/bin/);
 });

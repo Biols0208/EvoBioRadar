@@ -33,6 +33,8 @@ import { patchCachedFeedbackLabel, patchCachedFeedbackNote } from "../lib/schola
 import { buildBibtexEntry, buildMarkdownNote } from "../../../../modules/evobio/shared/citation";
 import type { BookmarkReadingStatus, ContentKind, PositiveFeedbackItem, PositiveFeedbackResponse, SynthesisResponse } from "../../../../modules/evobio/shared/types";
 import { ClientPaginationBar, LoadMoreBar } from "../../../../modules/evobio/web/PaginationBar";
+import { resolveEvobioDemandResponse } from "../../../../modules/evobio/web/client-utils";
+import { WriteProtectUnlockBanner } from "../../../../modules/evobio/web/WriteProtectUnlockBanner";
 
 const POS_PAGE_SIZE = 60;
 const STARRED_PAGE_SIZE = 36;
@@ -598,6 +600,7 @@ export default function StarredPage() {
     if (selectedIds.length === 0) return;
     setSynBusy(true);
     setSynResult(null);
+    setNotice({ kind: "ok", text: mode === "llm" ? "正在提交后台综述合成任务…" : "正在生成零 Token 综述草稿…" });
     try {
       const res = await fetch("/api/site/evobio/synthesis/generate", {
         method: "POST",
@@ -609,11 +612,17 @@ export default function StarredPage() {
           limit: Math.min(25, selectedIds.length),
         }),
       });
-      const json = (await res.json()) as SynthesisResponse;
-      setSynResult(json);
+      const resolved = await resolveEvobioDemandResponse<SynthesisResponse>(res, {
+        onStatus: (m) => setNotice({ kind: "ok", text: m }),
+      });
+      if (!resolved.ok || !resolved.data) {
+        setNotice({ kind: "error", text: resolved.error ?? `合并合成失败（HTTP ${resolved.status}）` });
+        return;
+      }
+      setSynResult(resolved.data);
       setNotice({
-        kind: json.ok ? "ok" : "error",
-        text: json.error ?? `已合并生成综述草稿（纳入 ${json.paperCount} 篇，消耗约 ${json.tokensUsed} tokens）。`,
+        kind: resolved.data.ok ? "ok" : "error",
+        text: resolved.data.error ?? `已合并生成综述草稿（纳入 ${resolved.data.paperCount} 篇，消耗约 ${resolved.data.tokensUsed} tokens）。`,
       });
     } catch {
       setNotice({ kind: "error", text: "合并合成请求失败，请稍后重试。" });
@@ -956,6 +965,7 @@ export default function StarredPage() {
   return (
     <div className="pb-12">
       <PhoneBar back={BACK} title={t("收藏", "Saved")} />
+      <WriteProtectUnlockBanner />
       <header className="flex flex-col gap-2 pb-4 pt-3 sm:flex-row sm:items-start sm:justify-between lg:pt-1">
         <div>
           <h1 data-page-title="" className="text-ui-heading-lg font-semibold leading-[1.3] text-ink">{t("收藏", "Saved")}</h1>

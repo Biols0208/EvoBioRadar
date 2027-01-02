@@ -19,29 +19,27 @@ services:
 
   api:
     logging: *default-logging
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
     environment:
-      NODE_ENV: production
-      DATABASE_URL: postgres://aihot:${POSTGRES_PASSWORD:-aihot}@db:5432/aihot
-      AIHOT_DATA_DIR: /data
-      API_HOST: 0.0.0.0
-      API_PORT: "3000"
-      SITE_URL: ${SITE_URL:-http://localhost:3000}
-      AIHOT_RELEASE: ${AIHOT_RELEASE:-}
       COLLECT_ENABLED: ${COLLECT_ENABLED:-true}
       MODEL_CALLS_ENABLED: ${MODEL_CALLS_ENABLED:-true}
       INGEST_RATE_LIMIT: ${INGEST_RATE_LIMIT:-30}
       EVOBIO_WRITE_PROTECT: ${EVOBIO_WRITE_PROTECT:-false}
+      EVOBIO_SCORE_CRITICAL_BAND: ${EVOBIO_SCORE_CRITICAL_BAND:-6}
 
   worker:
     logging: *default-logging
     environment:
-      NODE_ENV: production
-      DATABASE_URL: postgres://aihot:${POSTGRES_PASSWORD:-aihot}@db:5432/aihot
-      AIHOT_DATA_DIR: /data
       COLLECT_ENABLED: ${COLLECT_ENABLED:-true}
       MODEL_CALLS_ENABLED: ${MODEL_CALLS_ENABLED:-true}
       INGEST_RATE_LIMIT: ${INGEST_RATE_LIMIT:-30}
       EVOBIO_WRITE_PROTECT: ${EVOBIO_WRITE_PROTECT:-false}
+      EVOBIO_SCORE_CRITICAL_BAND: ${EVOBIO_SCORE_CRITICAL_BAND:-6}
 
   collector:
     build:
@@ -57,6 +55,9 @@ services:
       EVOBIORADAR_API_URL: http://api:3000
       COLLECTOR_FAST_INTERVAL_SEC: ${COLLECTOR_FAST_INTERVAL_SEC:-21600}
       COLLECTOR_SLOW_INTERVAL_SEC: ${COLLECTOR_SLOW_INTERVAL_SEC:-43200}
+      COLLECTOR_STATE_DIR: /data/collector
+    volumes:
+      - ./.data/collector:/data/collector
     depends_on:
       api:
-        condition: service_started
+        condition: service_healthy

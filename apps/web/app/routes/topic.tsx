@@ -7,6 +7,7 @@ import { data, redirect, useLoaderData, useNavigation } from "react-router";
 import type { Route } from "./+types/topic";
 import type { FeedItemSummary, TopicPage } from "@aihot/contracts/site";
 import type { SynthesisResponse, TopicPoolResponse, TopicsEnrichmentResponse } from "../../../../modules/evobio/shared/types";
+import { resolveEvobioDemandResponse } from "../../../../modules/evobio/web/client-utils";
 import { apiGet, cachedPage, loadOr404, pagePathname } from "../lib/api.server";
 import { pageReuse } from "../lib/page-reuse";
 import { breadcrumbLd, pageMeta, titled, topicLd } from "../lib/seo";
@@ -266,8 +267,20 @@ export default function TopicRoute() {
           limit: 15,
         }),
       });
-      const json = (await res.json()) as SynthesisResponse;
-      setSynResult(json);
+      const resolved = await resolveEvobioDemandResponse<SynthesisResponse>(res);
+      if (!resolved.ok || !resolved.data) {
+        setSynResult({
+          ok: false,
+          mode: "deterministic",
+          paperCount: 0,
+          title: `专题综述：${topic.name}`,
+          markdown: "",
+          tokensUsed: 0,
+          error: resolved.error ?? "生成失败，请稍后重试。",
+        });
+        return;
+      }
+      setSynResult(resolved.data);
     } catch {
       setSynResult({
         ok: false,

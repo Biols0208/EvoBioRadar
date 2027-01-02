@@ -18,6 +18,27 @@ import { z } from "zod";
 import { CATEGORY_KEYS } from "@aihot/contracts/taxonomy";
 import { CATEGORIES } from "@aihot/industry/taxonomy";
 import { SELECTION } from "@aihot/industry/selection";
+import {
+  effectiveCriticalBand,
+  effectiveScoreCalls,
+  SCORE_CALLS,
+  SCORE_CRITICAL_BAND,
+  scoreNeedsSecondVote,
+  scoresAtThreshold,
+  scoresSelect,
+  shownScore,
+} from "./score-band.ts";
+
+export {
+  effectiveCriticalBand,
+  effectiveScoreCalls,
+  SCORE_CALLS,
+  SCORE_CRITICAL_BAND,
+  scoreNeedsSecondVote,
+  scoresAtThreshold,
+  scoresSelect,
+  shownScore,
+};
 import { ITEM_COPY } from "@aihot/site";
 import { sql } from "../db.ts";
 import { editorialPolicy } from "../modules.ts";
@@ -61,27 +82,6 @@ export const ANALYZE_PROMPT_VERSION = Object.values(PROMPT_VERSIONS).join("+");
 
 // Scoring
 
-/** Maximum independent score calls per article; a second vote runs only inside the critical band around threshold. */
-export const SCORE_CALLS = 2;
-
-/**
- * Half-width of the critical band around the source's selection threshold (`[threshold - 12, threshold + 12]`).
- * Outside this band a single score decides immediately instead of running a second independent vote.
- */
-export const SCORE_CRITICAL_BAND = 12;
-
-function effectiveCriticalBand(): number {
-  const raw = process.env.EVOBIO_SCORE_CRITICAL_BAND;
-  if (!raw || raw.trim() === "") return 6;
-  const n = Number.parseInt(raw, 10);
-  if (!Number.isFinite(n)) return 6;
-  return Math.max(0, Math.min(20, n));
-}
-
-function effectiveScoreCalls(): number {
-  return process.env.EVOBIO_SCORE_SINGLE_VOTE === "true" ? 1 : SCORE_CALLS;
-}
-
 const DEDICATED_SCHOLARLY_SOURCE_RE =
   /^(?:epmc-pubmed-(?:evo|bioinfo)-journals|epmc-pubmed-evobio-focus|epmc-journals-(?:fish-aquaculture|genetics-evodevo)|rss-biorxiv-|rss-arxiv-qbio-|rss-nature-(?:ecolevol|methods|genetics|biotech)|rss-genome-biology|rss-plos-(?:compbiol|biology)|rss-elife-evobio|rss-trends-ecolevol|rss-current-biology|gh-|custom-j-|external-(?:pubmed|ncbi-datasets|evoldir))/;
 
@@ -89,11 +89,6 @@ const DEDICATED_SCHOLARLY_SOURCE_RE =
 export function isDedicatedScholarlySource(source: { id?: string; kind?: string }): boolean {
   if (!source.id) return false;
   return DEDICATED_SCHOLARLY_SOURCE_RE.test(source.id);
-}
-
-/** Whether the first score sits close enough to the source's threshold to require a second independent vote. */
-export function scoreNeedsSecondVote(firstScore: number, threshold: number): boolean {
-  return Math.abs(firstScore - threshold) <= SCORE_CRITICAL_BAND;
 }
 
 /**
@@ -606,46 +601,6 @@ async function runSummarize(a: AnalyzeInputArticle, opts: StepOpts, route?: { mo
 /** Only a title, and no displayable original post: nothing to judge until a material revision arrives. */
 export function awaitsMaterial(a: AnalyzeInputArticle): boolean {
   return missingEvidence(a) && !originalPostCopy(a.xPost, a.url);
-}
-
-/**
- * Projects a recorded score run onto `threshold` under the production critical-band rule:
- * outside `[threshold - 12, threshold + 12]` only vote 1 decides; inside the band both votes are required.
- */
-export function scoresAtThreshold(scores: AnalysisRun["scores"], threshold: number): AnalysisRun["scores"] {
-  if (!scores || scores.refused || scores.values.length === 0) return scores;
-  const values = scoreNeedsSecondVote(scores.values[0]!, threshold)
-    ? scores.values.slice(0, SCORE_CALLS)
-    : scores.values.slice(0, 1);
-  return { ...scores, threshold, values };
-}
-
-/** Valid complete score list (either two votes, or one early-stopped vote outside the critical band); null when refused or incomplete. */
-function completeScores(scores: AnalysisRun["scores"]): number[] | null {
-  if (!scores || scores.refused) return null;
-  if (scores.values.length === SCORE_CALLS) return scores.values;
-  if (scores.values.length === 1 && !scoreNeedsSecondVote(scores.values[0]!, scores.threshold)) return scores.values;
-  return null;
-}
-
-/** The score shown: floored mean of completed votes (single early-stopped score or mean of two votes). */
-export function shownScore(scores: AnalysisRun["scores"]): number | null {
-  const values = completeScores(scores);
-  if (!values) return null;
-  const sum = values.reduce((total, v) => total + v, 0);
-  return Math.floor(sum / values.length);
-}
-
-/**
- * The selection rule on the scores: completed votes average to at least the source's threshold (or `threshold`,
- * when an evaluation sweeps it), compared by exact integer sum (`sum >= threshold * votes`).
- * The item must also pass relevance (normalizeAnalysis).
- */
-export function scoresSelect(scores: AnalysisRun["scores"], threshold = scores?.threshold ?? null): boolean {
-  const values = completeScores(scores);
-  if (!values || threshold === null) return false;
-  const sum = values.reduce((total, v) => total + v, 0);
-  return sum >= threshold * values.length;
 }
 
 /** Whether `runSummarize` can finish without a model call (original post, Chinese short post, or tiny body). */

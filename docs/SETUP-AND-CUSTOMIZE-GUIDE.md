@@ -8,7 +8,7 @@
 
 ## 一、平台定位与目录地图
 
-EvoBioRadar 是基于 `KKKKhazix/AIHOT` 深度定制的**科研前沿情报与知识管理平台**，保留了工程底座（Node.js 24、React Router v7、Fastify、PostgreSQL 17、Docker Compose），并扩展了科研专属能力（学术双评分、个人相关性独立画像、版本追踪、软件 Release 追踪、数据资源聚合、趋势突变检测、PI/实验室脉络、剪藏收集箱、在研基金与精读笔记）。
+EvoBioRadar 是基于 `KKKKhazix/AIHOT` 深度定制的**科研前沿情报与知识管理平台**，保留了工程底座（Node.js 24、React Router v8、Fastify、PostgreSQL 17、Docker Compose），并扩展了科研专属能力（学术双评分、个人相关性独立画像、版本追踪、软件 Release 追踪、数据资源聚合、趋势突变检测、PI/实验室脉络、剪藏收集箱、在研基金与精读笔记）。
 
 | 目录 / 文件 | 作用 | 改学科时是否必改 |
 | :--- | :--- | :---: |
@@ -30,18 +30,25 @@ EvoBioRadar 是基于 `KKKKhazix/AIHOT` 深度定制的**科研前沿情报与�
 
 ### 1. 准备环境变量
 ```bash
-cp .env.example .env
+node scripts/init-env.ts --llm-key your-api-key
 ```
-编辑 `.env`，至少填写以下关键项：
+`init-env.ts` 会生成 `.env` 并自动填充随机 `SESSION_SECRET`、`IMG_PROXY_SIGN_SECRET` 与 `POSTGRES_PASSWORD`。若宿主机未安装 Node.js，可改用 `cp .env.example .env`，并用 `openssl rand -hex 32` 手动生成上述两项签名密钥。
+
+编辑 `.env`，确认以下关键项（生产模式缺少 `SESSION_SECRET` 或 `IMG_PROXY_SIGN_SECRET` 会拒绝启动）：
 
 ```env
 # 站点访问地址（本地用 localhost；局域网/Tailscale 可填对应 IP 或域名）
 SITE_URL=http://localhost:3000
 
+# 生产模式必填签名密钥（使用 init-env.ts 会自动生成）
+SESSION_SECRET=replace-with-openssl-rand-hex-32
+IMG_PROXY_SIGN_SECRET=replace-with-openssl-rand-hex-32
+
 # 数据库密码（建议改为随机字符串）
 POSTGRES_PASSWORD=change-me-strong-password
 
-# 大模型配置（推荐低价/快模型如 DeepSeek，并关闭思考模式以大幅省 Token）
+# 采集与大模型开关（仅小写 true 生效）
+COLLECT_ENABLED=true
 MODEL_CALLS_ENABLED=true
 LLM_BASE_URL=https://api.deepseek.com/v1
 LLM_API_KEY=your-api-key
@@ -56,6 +63,8 @@ INGEST_TOKEN=replace-with-at-least-16-random-chars
 # PYTHON_IMAGE=your-mirror.example.com/library/python:3.12-slim
 # POSTGRES_IMAGE=your-mirror.example.com/library/postgres:17-alpine
 # CADDY_IMAGE=your-mirror.example.com/library/caddy:2-alpine
+# 注：Dockerfile 默认使用清华 APT 源与 npmmirror；海外服务器构建可传：
+#   docker compose build --build-arg APT_MIRROR="" --build-arg NPM_REGISTRY="https://registry.npmjs.org"
 ```
 
 ### 2. 启动全栈服务
@@ -81,7 +90,7 @@ docker compose up -d --build
 docker compose ps   # 确认 db healthy、api Up
 
 # 2. 导入公共文献种子库（幂等执行，冲突自动跳过）
-gunzip -c evobioradar_public_literature_seed.sql.gz | docker compose exec -T db psql -U aihot -d aihot
+gunzip -c evobioradar_public_literature_seed.sql.gz | docker compose exec -T db psql -v ON_ERROR_STOP=1 -U aihot -d aihot
 ```
 
 ---
@@ -111,7 +120,7 @@ gunzip -c evobioradar_public_literature_seed.sql.gz | docker compose exec -T db 
 ```bash
 docker compose up -d --build
 ```
-`setup` 会自动同步信源与配置，`worker` 会在启动时重算趋势与相关度。
+注意：`scripts/seed.ts` 采用 `ON CONFLICT (id) DO NOTHING`，**仅自动插入新增 `id` 的信源**；若修改了已入库信源的 `url`/`config`/`tier`，需改用新 `id`、在 `/all` 或数据库中更新，或清库重建。`config/*.json`（软件、PI、趋势主题、个人画像）会在 `api` / `worker` 启动时自动同步并重算趋势与相关度。
 
 ---
 
@@ -152,9 +161,10 @@ docker compose up -d --build
 改造要求（请严格遵守仓库约束）：
 1. 只修改学科配置与提示词（site/site.ts、industry/sources.json、industry/taxonomy.ts、industry/topics.json、industry/selection.ts、industry/prompts/、config/personal_interests.json、config/research_topics.json、config/focal_labs.json、config/software_watchlist.json），尽量不要破坏核心框架结构。
 2. 所有后端 .ts 文件必须兼容 Node.js 24 原生 type-stripping（禁用 parameter properties、enum 等非 strip 语法），不要引入不必要的 npm 依赖。
-3. 如新增数据库迁移，必须通过 `node scripts/migration-safety.ts` 检查。
+3. 如新增数据库迁移，必须通过 `node scripts/check-migrations.ts` 检查。
 4. 禁止在任何受跟踪文件中写入我的个人邮箱、内网/Tailscale IP、API Key 或私有镜像域名。
 5. 完成后请运行以下自检并汇报结果：
+   - `node scripts/check-migrations.ts`
    - `bash scripts/export-share-bundle.sh --check`
    - `python3 -m py_compile collectors/*.py`
    - 用 Node `stripTypeScriptTypes` 检查你修改过的 `.ts` 文件无语法错误

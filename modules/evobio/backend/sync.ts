@@ -2,6 +2,8 @@
 import { createHash } from "node:crypto";
 import { REPO_ROOT } from "@aihot/backend/config";
 import { sql } from "@aihot/backend/db";
+import { scoresSelect, shownScore } from "@aihot/backend/editorial/score-band";
+import { queueProcessing } from "@aihot/backend/jobs/content";
 import { extractDoiFromRaw, extractDoiFromUrl, extractVenueFromRaw, isPreprintMaterial } from "@aihot/backend/lib/scholarly";
 import {
   detectTaxonGroup,
@@ -278,8 +280,84 @@ async function processSyncRow(row: SyncRow, activeProfile: PersonalInterestsConf
       updated_at = now()`;
 }
 
+let nullSingleVoteSweepDone = false;
+
+/**
+ * Heals historical latest-revision articles whose single-vote score was nulled before
+ * scoreNeedsSecondVote()/completeScores() aligned with EVOBIO_SCORE_SINGLE_VOTE / EVOBIO_SCORE_CRITICAL_BAND.
+ * Below-threshold rows are backfilled in SQL (0 tokens); above-threshold rows reset grouping state and
+ * re-enter queueProcessing() so existing score receipts are reused while reason/grouping/publish complete.
+ */
+export async function repairNullSingleVoteScores(
+  batchLimit = 50,
+): Promise<{ backfilledScores: number; requeuedSelected: number }> {
+  const candidates = await sql<{
+    article_id: string;
+    analysis_id: number;
+    raw_score: number;
+    threshold: number;
+  }[]>`
+    WITH latest_an AS (
+      SELECT DISTINCT ON (a.id)
+        a.id AS article_id,
+        a.processing_queued_at,
+        an.id AS analysis_id,
+        (an.output->'scores'->>0)::int AS raw_score,
+        (an.output->>'threshold')::numeric AS threshold
+      FROM articles a
+      JOIN sources s ON s.id = a.source_id
+      JOIN analyses an ON an.article_id = a.id AND an.input_revision = a.revision
+      WHERE s.participation_mode = 'editorial'
+        AND a.processing_state = 'analyzed'
+        AND an.relevance = 'pass'
+        AND an.score IS NULL
+        AND coalesce((an.output->>'scoreRefused')::boolean, false) = false
+        AND jsonb_typeof(an.output->'scores') = 'array'
+        AND jsonb_array_length(an.output->'scores') = 1
+        AND (an.output->>'threshold') IS NOT NULL
+      ORDER BY a.id, an.id DESC
+    )
+    SELECT article_id, analysis_id, raw_score, threshold::float8 AS threshold
+    FROM latest_an
+    WHERE processing_queued_at IS NULL
+    LIMIT ${batchLimit}`;
+
+  let backfilledScores = 0;
+  let requeuedSelected = 0;
+
+  for (const row of candidates) {
+    const scoreRun = {
+      model: "m",
+      threshold: row.threshold,
+      values: [row.raw_score],
+      receiptIds: [],
+      reused: true,
+    };
+    const resolved = shownScore(scoreRun);
+    if (resolved === null) continue;
+
+    if (scoresSelect(scoreRun)) {
+      await sql`UPDATE articles SET grouping_status = 'pending', selection_adds_value = NULL WHERE id = ${row.article_id}`;
+      await queueProcessing(row.article_id);
+      requeuedSelected++;
+    } else {
+      await sql`UPDATE analyses SET score = ${row.raw_score} WHERE id = ${row.analysis_id} AND score IS NULL`;
+      await sql`UPDATE publications SET score = ${row.raw_score}, updated_at = now() WHERE article_id = ${row.article_id} AND score IS NULL`;
+      backfilledScores++;
+    }
+  }
+
+  if (candidates.length < batchLimit || (backfilledScores === 0 && requeuedSelected === 0)) {
+    nullSingleVoteSweepDone = true;
+  }
+  return { backfilledScores, requeuedSelected };
+}
+
 /** Sync recently created or updated articles into the V2.0 intelligence tables. */
 export async function syncRecentArticles(limit = 80): Promise<{ synced: number }> {
+  if (!nullSingleVoteSweepDone) {
+    await repairNullSingleVoteScores(50);
+  }
   const rows = await sql<SyncRow[]>`
     SELECT
       a.id AS article_id,

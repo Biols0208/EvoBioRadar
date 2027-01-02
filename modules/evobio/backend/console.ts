@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { sql } from "@aihot/backend/db";
 import { modelRoute } from "@aihot/backend/editorial/models";
+import { effectiveCriticalBand } from "@aihot/backend/editorial/score-band";
 import { ingestItems } from "@aihot/backend/ingest/items";
 import { guardedFetch } from "@aihot/backend/lib/http-fetch";
 import { chatJson } from "@aihot/backend/providers/llm";
@@ -271,7 +272,6 @@ export async function queryConsoleOverview(days = 7): Promise<ConsoleOverviewRes
   );
   const scoreDistribution = computeScorePercentiles(scoreRows);
   const healthRow = healthRows[0];
-  const criticalBandRaw = Number.parseInt(process.env.EVOBIO_SCORE_CRITICAL_BAND ?? "6", 10);
 
   return {
     windowDays: safeDays,
@@ -282,7 +282,7 @@ export async function queryConsoleOverview(days = 7): Promise<ConsoleOverviewRes
       skipLowScoreSummary: process.env.EVOBIO_SKIP_LOW_SCORE_SUMMARY !== "false",
       skipLlmForBackfill: process.env.SKIP_LLM_FOR_BACKFILL !== "false",
       scoreSingleVote: process.env.EVOBIO_SCORE_SINGLE_VOTE === "true",
-      scoreCriticalBand: Number.isFinite(criticalBandRaw) ? Math.max(0, Math.min(20, criticalBandRaw)) : 6,
+      scoreCriticalBand: effectiveCriticalBand(),
     },
     systemHealth: {
       totalArticles: healthRow?.total_articles ?? 0,
@@ -883,13 +883,15 @@ const GrantSynthesisSchema = z.object({
   })).max(3).catch([]),
 });
 
-export async function synthesizeResearchGaps(input: {
+export interface SynthesisInput {
   mode: "deterministic" | "llm";
   sourceType: "bookmark_tag" | "trend_topic" | "bookmark_ids" | "industry_topic";
   sourceValue?: string;
   articleIds?: string[];
   limit?: number;
-}): Promise<SynthesisResponse> {
+}
+
+export async function synthesizeResearchGaps(input: SynthesisInput): Promise<SynthesisResponse> {
   const safeLimit = Math.max(1, Math.min(input.limit ?? 15, 25));
   const value = (input.sourceValue ?? "").trim();
   const pickedIds = (input.articleIds ?? []).map((s) => s.trim()).filter(Boolean).slice(0, 25);
@@ -1077,51 +1079,32 @@ export async function synthesizeResearchGaps(input: {
       schema: GrantSynthesisSchema,
       temperature: 0.3,
       maxTokens: 2000,
-      timeoutMs: 55_000,
+      timeoutMs: 90_000,
     });
   const formatSynthesisError = (err: unknown): string => {
     if (err instanceof ReceiptBusyError) return "当前合成任务正在执行中，请稍等片刻后重试。";
     if (err instanceof BudgetExceededError) return "当前模型调用已触及预算上限，可在 /console 调高预算后重试。";
+    if (
+      err instanceof ReceiptUnknownError
+      || (err instanceof Error && /Receipt (\d+) has an unknown outcome/.test(err.message))
+    ) {
+      return "上一次相同合成请求结果仍在确认中（防重复扣费保护期 30 分钟），系统稍后会自动恢复，也可在 /console 核对账单后手动放行。";
+    }
     return err instanceof Error ? err.message.slice(0, 220) : String(err);
   };
   let res: Awaited<ReturnType<typeof runSynthesisCall>>;
   try {
     res = await runSynthesisCall();
   } catch (err) {
-    const stuckId = err instanceof ReceiptUnknownError
-      ? err.receiptId
-      : err instanceof Error
-        ? (() => {
-            const m = /Receipt (\d+) has an unknown outcome/.exec(err.message);
-            return m ? Number.parseInt(m[1]!, 10) : null;
-          })()
-        : null;
-    if (stuckId !== null) {
-      await releaseUnknownReceipt(sql, stuckId, "released by manual grant synthesis retry");
-      try {
-        res = await runSynthesisCall();
-      } catch (retryErr) {
-        return {
-          ok: false,
-          mode: "llm",
-          paperCount: papers.length,
-          title,
-          markdown: fallbackMd,
-          tokensUsed: 0,
-          error: formatSynthesisError(retryErr),
-        };
-      }
-    } else {
-      return {
-        ok: false,
-        mode: "llm",
-        paperCount: papers.length,
-        title,
-        markdown: fallbackMd,
-        tokensUsed: 0,
-        error: formatSynthesisError(err),
-      };
-    }
+    return {
+      ok: false,
+      mode: "llm",
+      paperCount: papers.length,
+      title,
+      markdown: fallbackMd,
+      tokensUsed: 0,
+      error: formatSynthesisError(err),
+    };
   }
   await completeReceipt(sql, res.receiptId);
 

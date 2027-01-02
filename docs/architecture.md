@@ -11,13 +11,13 @@ flowchart LR
   P --> O["网页 · RSS · API v1 · MCP · llms.txt · 站点地图 · 分享图"]
 ```
 
-## 三个进程
+## 运行进程
 
 | 进程 | 位置 | 做什么 |
 |---|---|---|
-| api | `apps/api/` | Fastify。网站自用接口（`/api/site/`）、公开 API（`/api/v1/`）、RSS、MCP、后台接口、图片代理、分享图 |
-| worker | `apps/worker/` | pg-boss 任务队列和定时任务：抓信源、调模型、归组、热度、日报、告警、清理 |
-| web | `apps/web/` | React Router 服务端渲染的网页。只通过 HTTP 读 api，不碰数据库 |
+| api | `apps/api/`（内嵌 `apps/web/` SSR） | Fastify 单进程，同时提供 React Router 服务端渲染网页（进程内通过 `app.inject()` 调接口，不直连数据库）、网站自用接口（`/api/site/`）、公开 API（`/api/v1/`）、RSS、MCP、图片代理与分享图 |
+| worker | `apps/worker/` | pg-boss 任务队列和定时任务：抓信源、调模型、归组、热度、日报周报月报、三库元数据补全、趋势基线、微信早报、告警、备份与清理 |
+| collector（可选） | `collectors/` + `scripts/collector-loop.sh` | Python 标准库定时采集容器（`docker-compose.macmini.yml` 启用），周期拉取 PubMed、IMAP 邮件快讯、NCBI Datasets 与 EvolDir 并推送到 `/api/ingest/items` |
 
 业务代码都在 `packages/backend/`，前后端共用的类型和常量在 `packages/contracts/`。这个站自己的名字、文案、品牌和页面在 `site/`，行业的分类、信源、提示词和门槛在 `industry/`，只属于这个站的功能在 `modules/`（见下文“模块”）。
 
@@ -43,7 +43,11 @@ flowchart LR
 |---|---|
 | `site/` | 这个站自己的：站名文案、每一步的模型、品牌与 Logo、条款页、网站根目录的四个固定文件（`public/`，替换占位符后发布）、更新日志，以及启用哪些模块（`site/modules/`） |
 | `industry/` | 行业包：分类标签、主题、示范信源、提示词、门槛 |
-| `modules/` | 只属于这个站的功能，一个功能一个文件夹（见下文“模块”）；框架本身不带模块 |
+| `modules/evobio/` | EvoBioRadar 科研扩展功能：路由、定时任务、前端视图与迁移（`0310+`） |
+| `collectors/` | 零第三方依赖的 Python 外部采集、回填与 DOI 核查脚本（PubMed、IMAP 邮件、NCBI Datasets、EvolDir） |
+| `config/` | 个人研究画像、趋势追踪主题、重点 PI / 实验室与关注软件清单 |
+| `analysis/` | OpenAlex 10 年基线回填、趋势报告与 SelectBench 样本导出脚本 |
+| `deploy/` | 部署辅助配置（`Caddyfile` 与 Mac mini `launchd` `plist`） |
 | `packages/backend/src/sources/` | 六种信源的读取器，抓取调度（`collect.ts`） |
 | `packages/backend/src/content/` | 资料入库、判重、正文提取和清洗 |
 | `packages/backend/src/editorial/` | 判断与写作：`analyze.ts`（流程）、`prompts.ts`（读提示词）、`models.ts`（每一步用哪个模型） |
@@ -51,17 +55,17 @@ flowchart LR
 | `packages/backend/src/publication/` | 公开读取层 |
 | `packages/backend/src/reports/` | 日报、周报、月报 |
 | `packages/backend/src/providers/` | 模型、向量、X、公众号、Jina 的调用，回执与预算 |
-| `packages/backend/src/notify/` | 飞书推送 |
+| `packages/backend/src/notify/` | 飞书与钉钉推送（微信早报推送位于 `modules/evobio/backend/wechat-push.ts`） |
 | `packages/backend/src/operations/` | 告警、备份、清理、IndexNow、百度推送 |
 | `packages/backend/src/admin/` | 运维函数与预览/模块后台鉴权 |
 | `apps/web/app/routes/` | 每个页面一个文件，路由表在 `apps/web/app/routes.ts` |
 | `database/migrations/` | 数据库迁移，按完整文件名排序执行和记账 |
-| `scripts/` | 初始化、迁移、种子数据、评测、检查脚本 |
+| `scripts/` | 初始化、迁移、迁移安全检查（`check-migrations.ts`）、种子数据、评测、Mac mini 部署（`deploy-macmini.sh`）、脱敏打包与发布（`export-share-bundle.sh`、`publish-github.sh`）、更新日志同步（`sync-changelog.ts`） |
 | `tests/` | 后端测试（数据库名必须以 `_test` 或 `_ci` 结尾，见下文） |
 
 ## 模块
 
-框架里没有、只有你这个站要的功能（比如一个专门的榜单或监控页），做成模块：一个功能一个文件夹 `modules/<名字>/`，是一个名为 `@aihot/<名字>` 的 npm 包，装着它自己的后端、接口、页面、样式、数据库迁移和测试。
+框架里没有、只有这个站要的功能（如科研趋势、PI 脉络、剪藏、控制台等），放在 `modules/<名字>/` 目录下，装着它自己的后端、接口、页面、样式、数据库迁移和测试。
 
 | 文件 | 内容 |
 |---|---|
@@ -72,7 +76,7 @@ flowchart LR
 | `tests/` | 它的测试，`npm test` 一起跑 |
 | 其他文件 | 它自己的图片等静态文件也放在模块文件夹里：在 `server.ts` 的 `http` 插口里注册路由，用 `apps/api/src/routes/static.ts` 的 `sendFile` 发出（类型、ETag、缓存头和 404 都由它处理，文件名自己校验），地址写进 `module.ts` 的 `apiPaths` |
 
-写好以后在 `site/modules/` 的三份清单里列上它：`index.ts` 列地址，`server.ts` 列后端，`web.ts` 列网页，没有的那份不列；再在 `site/package.json` 的 `dependencies` 里写上它。用 Docker 部署的，在 `Dockerfile` 里照着其他包加一行 `COPY modules/<名字>/package.json modules/<名字>/`。框架的代码不导入任何模块，只读这三份清单，所以合并本仓库以后的更新时，不容易和你自己的功能冲突。插口不够用时，在框架里加一个通用的插口，而不是把这个功能写进框架。
+当前模块在 `site/modules/` 的三份清单里通过相对路径注册（`index.ts` 列地址，`server.ts` 列后端，`web.ts` 列网页，没有的那份不列），由 `modules/tsconfig.json` 纳入统一类型检查，并通过 `Dockerfile` 的 `COPY . .` 打入镜像（无需单独为模块建 `package.json` 或逐行修改 `Dockerfile`）。需要补充说明的是，EvoBioRadar 作为科研专仓演进，除 `modules/evobio/` 主模块外，也在部分核心链路（公开池过滤、热度窗口与卡片视图）直接集成了学术扩展字段与界面部件。
 
 模块通过 `agent.abilities` 提供 MCP 工具。`scripts/mcp-check.ts` 始终检查完整工具集合；模块可在 `mcp.checkArgs` 中提供能在空数据库上成功的检查参数。未提供时，只有入参 schema 接受 `{}` 的工具会用 `{}` 实际调用；其余工具只检查发现，不猜参数。模块工具的业务行为由模块自己的测试验证。
 
@@ -102,7 +106,8 @@ flowchart LR
 
 ```bash
 npm run typecheck
-DATABASE_URL=postgres://127.0.0.1:5432/myhot_test npm test
+npm run test:standalone
+DATABASE_URL=postgres://127.0.0.1:5432/evobioradar_test npm test
 npm run build -w @aihot/web && npm run test:web
 ```
 

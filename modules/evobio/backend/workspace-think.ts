@@ -11,7 +11,6 @@ import {
   completeReceipt,
   ReceiptBusyError,
   ReceiptUnknownError,
-  releaseUnknownReceipt,
 } from "@aihot/backend/providers/receipts";
 import type {
   ProjectThinkMode,
@@ -206,24 +205,18 @@ export async function runProjectDeepThink(
   try {
     res = await runCall();
   } catch (err) {
-    const stuckId = err instanceof ReceiptUnknownError
-      ? err.receiptId
-      : err instanceof Error
-        ? (() => {
-            const m = /Receipt (\d+) has an unknown outcome/.exec(err.message);
-            return m ? Number.parseInt(m[1]!, 10) : null;
-          })()
-        : null;
-    if (stuckId !== null) {
-      await releaseUnknownReceipt(sql, stuckId, "released by manual workspace deep think retry");
-      try {
-        res = await runCall();
-      } catch (retryErr) {
-        return { ok: false, ...emptyBase, title: prompt.title, error: formatThinkError(retryErr) };
-      }
-    } else {
-      return { ok: false, ...emptyBase, title: prompt.title, error: formatThinkError(err) };
+    if (
+      err instanceof ReceiptUnknownError
+      || (err instanceof Error && /Receipt (\d+) has an unknown outcome/.test(err.message))
+    ) {
+      return {
+        ok: false,
+        ...emptyBase,
+        title: prompt.title,
+        error: "上一次相同深度推演请求结果仍在确认中（防重复扣费保护期 30 分钟），请稍后再试或前往 /console 核对账单后手动放行。",
+      };
     }
+    return { ok: false, ...emptyBase, title: prompt.title, error: formatThinkError(err) };
   }
 
   await completeReceipt(sql, res.receiptId);

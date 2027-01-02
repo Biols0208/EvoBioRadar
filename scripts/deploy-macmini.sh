@@ -266,6 +266,14 @@ if [[ "$NO_BUILD" -eq 0 ]]; then
 fi
 if [[ -n "$SERVICES_CSV" ]]; then
   IFS=',' read -r -a SVC_ARR <<< "$SERVICES_CSV"
+  HAS_SETUP=0
+  for s in "${SVC_ARR[@]}"; do
+    [[ "$s" == "setup" ]] && HAS_SETUP=1
+  done
+  if [[ "$HAS_SETUP" -eq 0 ]]; then
+    echo "==> 检测到局部 --services 更新，先执行一次幂等 setup 迁移检查防止漏跑新迁移..."
+    docker compose -f docker-compose.yml -f docker-compose.macmini.yml run --rm setup
+  fi
   docker compose -f docker-compose.yml -f docker-compose.macmini.yml "${UP_ARR[@]}" "${SVC_ARR[@]}"
 else
   docker compose -f docker-compose.yml -f docker-compose.macmini.yml "${UP_ARR[@]}"
@@ -287,6 +295,15 @@ if [[ "$HEALTH_OK" -ne 1 ]]; then
   echo "HEALTH CHECK: 等待超时，请用 --logs 查看启动日志" >&2
   exit 1
 fi
+
+RUNNING_SVCS="$(docker compose -f docker-compose.yml -f docker-compose.macmini.yml ps --status running --services 2>/dev/null || true)"
+for core_svc in worker collector; do
+  if [[ -z "$SERVICES_CSV" || ",${SERVICES_CSV}," == *",${core_svc},"* ]]; then
+    if ! printf '%s\n' "$RUNNING_SVCS" | grep -qx "$core_svc"; then
+      echo "[WARN] 服务 ${core_svc} 当前未处于 running 状态，请检查日志。" >&2
+    fi
+  fi
+done
 
 if [[ "$SHOW_LOGS" -eq 1 ]]; then
   echo ""

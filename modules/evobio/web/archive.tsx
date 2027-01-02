@@ -23,7 +23,8 @@ import type {
   ClipItem,
   UnifiedArchiveResponse,
 } from "../shared/types";
-import { downloadTextFile, readJsonSafe } from "./client-utils";
+import { downloadTextFile, readJsonSafe, ssrCookieHeaders } from "./client-utils";
+import { WriteProtectUnlockBanner } from "./WriteProtectUnlockBanner";
 import {
   ARCHIVE_BUCKET_META,
   ARCHIVE_REASON_LABEL,
@@ -33,7 +34,9 @@ import { MarkdownPreview } from "./MarkdownPreview";
 import { LoadMoreBar } from "./PaginationBar";
 
 export const handle: Screen = { tab: "me", name: L("归档箱", "Archive") };
-export { pageHeaders as headers } from "@aihot/web/lib/api.server";
+export function headers() {
+  return { "Cache-Control": "private, no-store" };
+}
 
 const ARCHIVE_PAGE_SIZE = 48;
 
@@ -62,6 +65,25 @@ function toPreviewSummary(entry: ArchiveUnifiedEntry): FeedItemSummary {
   };
 }
 
+const EMPTY_ARCHIVE_LOCKED: UnifiedArchiveResponse & { authLocked: true } = {
+  authLocked: true,
+  type: "all",
+  bucket: "all",
+  reason: "all",
+  counts: {
+    total: 0,
+    byBucket: { filtered: 0, completed: 0, shelved: 0, hidden: 0 },
+    byType: {},
+  },
+  registeredTypes: [],
+  noiseInsights: [],
+  items: [],
+  total: 0,
+  limit: ARCHIVE_PAGE_SIZE,
+  offset: 0,
+  hasMore: false,
+};
+
 export async function loader({ request }: { request: Request }) {
   const url = new URL(request.url);
   const qs = new URLSearchParams({ limit: String(ARCHIVE_PAGE_SIZE), offset: "0" });
@@ -71,7 +93,8 @@ export async function loader({ request }: { request: Request }) {
   }
   const data = await apiGet<UnifiedArchiveResponse>(`/api/site/evobio/archive?${qs.toString()}`, {
     signal: request.signal,
-  });
+    headers: ssrCookieHeaders(request),
+  }).catch(() => EMPTY_ARCHIVE_LOCKED);
   return clientReusePage(15, data);
 }
 
@@ -378,6 +401,7 @@ export default function ArchivePage() {
   return (
     <div className="space-y-4 pb-12">
       <PhoneBar back={{ to: "/more", label: L("我的", "Me") }} title="归档中心" />
+      <WriteProtectUnlockBanner initialLocked={Boolean((initial as { authLocked?: boolean }).authLocked)} />
       <header className="pt-2">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h1 data-page-title="" className="text-ui-heading-lg font-semibold text-ink">

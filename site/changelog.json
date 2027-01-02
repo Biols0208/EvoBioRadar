@@ -1,6 +1,52 @@
 {
-  "latestVersion": "2026-12-31T21:00",
+  "latestVersion": "2027-01-02T11:35",
   "releases": [
+    {
+      "date": "2027-01-02",
+      "time": "11:35",
+      "kind": "优化",
+      "title": "EvoBioRadar V9.37 修复单票/窄临界带高分文献被置空 Bug 并自动回补精选",
+      "body": [
+        "修复 packages/backend/src/editorial/analyze.ts 中省 Token 单票模式（EVOBIO_SCORE_SINGLE_VOTE=true）与窄临界带（EVOBIO_SCORE_CRITICAL_BAND=6）和双票校验硬编码 ±12 冲突导致 T1 72–96 分 / T1_5 74–98 分高分文献全部落库为 score=null、selected=false 的 P0 缺陷。",
+        "抽取零依赖共享模块 packages/backend/src/editorial/score-band.ts，统一 runScores()、scoreNeedsSecondVote()、scoresAtThreshold()、shownScore() 与 scoresSelect() 的判定逻辑（裸测试环境未设变量时保持 ±12 上游契约，docker-compose.macmini.yml 显式默认 EVOBIO_SCORE_CRITICAL_BAND=6），console.ts 同步复用 effectiveCriticalBand()。",
+        "在 modules/evobio/backend/sync.ts 新增幂等自愈函数 repairNullSingleVoteScores()（随 worker evobio.sync 自动执行）：未达门槛的历史单票文献原地 0 Token 回填 analyses/publications 分数；达到精选门槛的文献重置 grouping_status='pending' / selection_adds_value=NULL 后重入 queueProcessing()，复用既有评分回执并补齐推荐理由、归组与精选发布。"
+      ]
+    },
+    {
+      "date": "2027-01-02",
+      "time": "11:00",
+      "kind": "优化",
+      "title": "EvoBioRadar V9.36 种子库事前真脱敏无特权导出、个人数据自动异地备份与采集/发版链路加固",
+      "body": [
+        "重构 scripts/export-share-bundle.sh：--db-only 改为临时库事前真脱敏 + 外键拓扑顺序逐表导出，彻底移除 session_replication_role = 'replica' 特权依赖；归档校验改为动态核验最新引擎/模块迁移文件，恢复提示补齐 ON_ERROR_STOP=1。",
+        "ServerModule 新增可选 backupDirs 插口并由 evobio 声明 [\"bookmarks\", \"clips\", \"workspace\"]，packages/backend/src/operations/backup.ts 每日自动将非空个人科研数据目录一并打入对象存储文件备份包（并同步更新 docs/deploy.md）。",
+        "docker-compose.macmini.yml 为 api 增加 /api/health healthcheck 并让 collector 等待 service_healthy；scripts/collector-loop.sh 持久化 LAST_SLOW 与 last-run.json 至 ./.data/collector 并显式记录失败退出码。",
+        "scripts/deploy-macmini.sh 在局部 --services 未含 setup 时自动补跑幂等迁移检查并核验 worker/collector 存活；com.evobioradar.stack.plist 兼容 Apple Silicon 与 Intel Docker 路径；scripts/sync-changelog.ts 结合 Git 状态过滤纯 mtime 抖动。"
+      ]
+    },
+    {
+      "date": "2027-01-02",
+      "time": "10:45",
+      "kind": "更新",
+      "title": "EvoBioRadar V9.35 私有空间读写鉴权闭环、手动大模型任务全量 Worker 队列异步化与防双重扣费加固",
+      "body": [
+        "新增 modules/evobio/backend/auth-guard.ts，支持独立 EVOBIO_ADMIN_TOKEN（未配置时平滑回退复用 INGEST_TOKEN），保持 Mac mini 默认 EVOBIO_WRITE_PROTECT=false 不变；开启 true 后同步保护 /console、/clips、/workspace、/bookmarks、/archive 的全部 GET/导出/写接口，并保留 INGEST_TOKEN 供外部采集推送与 EVOBIO_CLIP_TOKEN 供 iOS 剪藏快捷指令使用。",
+        "私有页面补齐 SSR Cookie 透传、Cache-Control: private, no-store 与 WriteProtectUnlockBanner 解锁面板（默认免密模式完全隐形），并在 clips.tsx 补充 tailscale funnel 公网暴露安全提示。",
+        "新增 modules/evobio/backend/demand-jobs.ts 注册原生 pg-boss 队列 evobio.demand-llm 与轮询接口 GET /api/site/evobio/jobs/:jobId；将单篇 10 字段拆解、AI 立项合成、课题深度推演及热点书签富化全部迁入 worker 异步执行并接入前端统一轮询。",
+        "消除双重扣费隐患：移除 console.ts 立项合成与 workspace-think.ts 课题推演中的内联 releaseUnknownReceipt 立即重试；insights.ts 强制要求全新请求且距上次未知回执满 30 分钟冷却期后才允许自动放行。"
+      ]
+    },
+    {
+      "date": "2027-01-02",
+      "time": "10:30",
+      "kind": "优化",
+      "title": "EvoBioRadar V9.34 核心架构与部署文档对齐校准及 Mac mini Compose 配置去重",
+      "body": [
+        "修复中英文 README 与 SETUP-AND-CUSTOMIZE-GUIDE.md 快速启动漏配生产必填密钥（init-env.ts / SESSION_SECRET / IMG_PROXY_SIGN_SECRET）与 COLLECT_ENABLED=true，种子库导入增加 ON_ERROR_STOP=1，修复 README 顶部失效锚点与 React Router 版本标注。",
+        "对齐 docs/macmini-deploy.md 与 collectors/README.md：移除已下线的 bluesky.py 说明，补齐 email_hot.py、backfill_papers.py、enrich_scholarly.py 与 scripts/deploy-macmini.sh；修正 SETUP-AND-CUSTOMIZE-GUIDE.md 中 check-migrations.ts 与 seed.ts 幂等同步说明。",
+        "更新 docs/architecture.md 单进程 SSR 进程模型、目录表与模块相对路径加载机制，精简 docs/deploy.md 中已退场的 /admin 教程与历史升级流水账并补充个人数据目录备份与 Linux 权限提示；清理 docker-compose.macmini.yml 中重复的基础环境变量。"
+      ]
+    },
     {
       "date": "2026-12-31",
       "time": "21:00",

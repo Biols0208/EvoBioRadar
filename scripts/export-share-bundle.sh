@@ -118,10 +118,10 @@ export_public_db() {
     publications
     pool_search
     evobio_custom_journals
+    evobio_research_topics
     evobio_paper_metadata
     evobio_paper_enrichment
     evobio_research_relevance
-    evobio_research_topics
     evobio_article_topics
     evobio_topic_cooccurrence
     evobio_topic_baselines
@@ -134,22 +134,56 @@ export_public_db() {
     table_flags+=(-t "$t")
   done
 
-  echo "==> Exporting ONLY public scholarly tables to $out_path ..."
+  local tmp_db="aihot_seed_export_tmp_$$"
+  cleanup_tmp_db() {
+    docker compose "${compose_args[@]}" exec -T db \
+      psql -U aihot -d postgres -c "DROP DATABASE IF EXISTS ${tmp_db} WITH (FORCE);" >/dev/null 2>&1 || true
+  }
+  trap cleanup_tmp_db EXIT INT TERM
+
+  echo "==> Preparing isolated temp DB (${tmp_db}) for pre-dump sanitization..."
+  docker compose "${compose_args[@]}" exec -T db \
+    psql -v ON_ERROR_STOP=1 -U aihot -d postgres \
+    -c "DROP DATABASE IF EXISTS ${tmp_db} WITH (FORCE);" \
+    -c "CREATE DATABASE ${tmp_db};" >/dev/null
+
+  {
+    docker compose "${compose_args[@]}" exec -T db \
+      pg_dump -U aihot -d aihot --section=pre-data --no-owner --no-privileges "${table_flags[@]}"
+    docker compose "${compose_args[@]}" exec -T db \
+      pg_dump -U aihot -d aihot --section=data --no-owner --no-privileges "${table_flags[@]}"
+  } | docker compose "${compose_args[@]}" exec -T db psql -v ON_ERROR_STOP=1 -q -U aihot -d "${tmp_db}" >/dev/null
+
+  docker compose "${compose_args[@]}" exec -T db psql -v ON_ERROR_STOP=1 -q -U aihot -d "${tmp_db}" <<'CLEAN_SQL' >/dev/null
+UPDATE articles SET grouping_receipt_id = NULL WHERE grouping_receipt_id IS NOT NULL;
+UPDATE evobio_paper_metadata m SET linked_article_id = NULL
+  WHERE linked_article_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM articles a WHERE a.id = m.linked_article_id);
+UPDATE evobio_software_packages s SET
+  starred_by = '{}',
+  latest_article_id = CASE WHEN latest_article_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM articles a WHERE a.id = s.latest_article_id) THEN NULL ELSE latest_article_id END,
+  discovered_from_article_id = CASE WHEN discovered_from_article_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM articles a WHERE a.id = s.discovered_from_article_id) THEN NULL ELSE discovered_from_article_id END;
+UPDATE evobio_data_resources d SET article_id = NULL
+  WHERE article_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM articles a WHERE a.id = d.article_id);
+UPDATE evobio_focal_labs SET relevance_to_me = NULL;
+UPDATE sources SET
+  config = coalesce(config, '{}'::jsonb) - 'headers' - 'token' - 'apiKey' - 'api_key' - 'authorization' - 'Authorization' - 'secret' - 'password',
+  last_error = NULL;
+CLEAN_SQL
+
+  echo "==> Exporting sanitized public scholarly tables (topological order, no superuser required) to $out_path ..."
   echo "    Excluded private tables: bookmarks, clips, notes, projects, feedback, calibration, archive_entries, github_star_accounts, receipts, budgets, hot_items, hot_feeds, admin_*"
   {
+    printf '%s\n' "-- EvoBioRadar sanitized public literature seed (zero privileges required)"
     printf '%s\n' "BEGIN;"
-    printf '%s\n' "SET session_replication_role = 'replica';"
-    docker compose "${compose_args[@]}" exec -T db \
-      pg_dump -U aihot -d aihot --data-only --no-owner --no-privileges --column-inserts --rows-per-insert=200 --on-conflict-do-nothing "${table_flags[@]}"
-    cat <<'SQL'
-UPDATE articles SET grouping_receipt_id = NULL WHERE grouping_receipt_id IS NOT NULL;
-UPDATE evobio_software_packages SET starred_by = '{}';
-UPDATE evobio_focal_labs SET relevance_to_me = NULL;
-UPDATE sources SET config = config - 'headers' - 'token' - 'apiKey' - 'api_key', last_error = NULL;
-SET session_replication_role = 'origin';
-COMMIT;
-SQL
+    for t in "${public_tables[@]}"; do
+      docker compose "${compose_args[@]}" exec -T db \
+        pg_dump -U aihot -d "${tmp_db}" --data-only --no-owner --no-privileges --column-inserts --rows-per-insert=200 --on-conflict-do-nothing -t "$t"
+    done
+    printf '%s\n' "COMMIT;"
   } | gzip -9 > "$out_path"
+
+  cleanup_tmp_db
+  trap - EXIT INT TERM
 
   ls -lh "$out_path"
   echo "Done. Share this sanitized public literature seed alongside the clean code bundle."
@@ -199,12 +233,18 @@ build_clean_bundle() {
     --exclude='._*' \
     .
 
-  if ! tar -tzf "$archive" | grep -q '0365_evobio_hot_items_content_md.sql'; then
-    echo "Error: migration 0365_evobio_hot_items_content_md.sql missing from archive!" >&2
-    exit 1
-  fi
+  local archive_list latest_core_mig latest_mod_mig req_mig
+  archive_list="$(tar -tzf "$archive")"
+  latest_core_mig="$(ls -1 database/migrations/*.sql | sort | tail -n 1)"
+  latest_mod_mig="$(ls -1 modules/evobio/migrations/*.sql | sort | tail -n 1)"
+  for req_mig in "$latest_core_mig" "$latest_mod_mig"; do
+    if [[ -n "$req_mig" ]] && ! printf '%s\n' "$archive_list" | grep -Fq "$req_mig"; then
+      echo "Error: latest migration $req_mig missing from archive!" >&2
+      exit 1
+    fi
+  done
 
-  if tar -tzf "$archive" | grep -Eq '^\./(GEMINI\.md|AGENTS\.local\.md|CLAUDE\.local\.md)$'; then
+  if printf '%s\n' "$archive_list" | grep -Eq '^\./(GEMINI\.md|AGENTS\.local\.md|CLAUDE\.local\.md)$'; then
     echo "Error: local agent rule file leaked into clean share archive!" >&2
     exit 1
   fi
@@ -221,7 +261,7 @@ build_clean_bundle() {
     fi
     ls -lh "$dest"
     echo "==> Recipient restore steps (after starting docker compose once so migrations finish):"
-    echo "    gunzip -c $(basename "$dest") | docker compose exec -T db psql -U aihot -d aihot"
+    echo "    gunzip -c $(basename "$dest") | docker compose exec -T db psql -v ON_ERROR_STOP=1 -U aihot -d aihot"
   fi
   echo "PASS: Clean share bundle ready in share-bundle/."
 }

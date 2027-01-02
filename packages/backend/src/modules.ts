@@ -288,6 +288,8 @@ export interface ServerModule {
   alerts?: (now: number, open?: ReadonlySet<string>) => Promise<Finding[]>;
   /** Its share of the daily retention run (operations/retention.ts): what it deleted or aggregated. */
   retention?: (now: Date) => Promise<Record<string, unknown>>;
+  /** Extra subdirectories under config.dataDir (e.g. ["bookmarks", "clips", "workspace"]) included in daily file backups when non-empty. */
+  backupDirs?: readonly string[];
   /** PostgreSQL tables owned by this module, classified for retention governance (tests/architecture.test.ts). */
   tables?: Readonly<Record<string, TableRetentionClass>>;
   /** Write-stopped legacy columns (`table.column`) awaiting blue/green drop after offloading to disk. */

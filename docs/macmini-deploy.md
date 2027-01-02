@@ -19,7 +19,7 @@ sudo pmset -a sleep 0 displaysleep 10 disksleep 0 autorestart 1
 
 ## 二、一键启动全自动 Stack（含 Python 定时采集器）
 
-使用新增的 `docker-compose.macmini.yml` 覆盖配置（自动开启日志轮转、定时抓取、LLM 分析与 Python `collector` 容器）：
+使用新增的 `docker-compose.macmini.yml` 覆盖配置（自动开启日志轮转、定时抓取、LLM 分析与 Python `collector` 容器）。首次启动前请先用 `node scripts/init-env.ts`（或手动编辑 `.env`）配置好必填的 `SESSION_SECRET`、`IMG_PROXY_SIGN_SECRET`、`LLM_API_KEY`，以及至少 16 位的 `INGEST_TOKEN`（`collector` 推送必填）：
 
 ```bash
 cd /path/to/EvoBioRadar
@@ -33,11 +33,11 @@ docker compose -f docker-compose.yml -f docker-compose.macmini.yml ps
 docker compose -f docker-compose.yml -f docker-compose.macmini.yml logs --tail=40 api worker collector
 ```
 
-`collector` 容器会自动执行：
-- 每 **6 小时**：`pubmed.py --days 3 --limit 40`、`bluesky.py --limit 30`
-- 每 **12 小时**：`ncbi_datasets.py --days 7 --limit 30`、`evoldir.py --limit 30`
+`collector` 容器会自动执行（调度逻辑与参数以 [`scripts/collector-loop.sh`](../scripts/collector-loop.sh) 为唯一真相源）：
+- 每 **6 小时**（`COLLECTOR_FAST_INTERVAL_SEC`，默认 `21600`）：`pubmed.py --days 3 --retmax 40`，以及配置了 IMAP 邮箱凭据时自动执行 `email_hot.py --days 3`
+- 每 **12 小时**（`COLLECTOR_SLOW_INTERVAL_SEC`，默认 `43200`）：`ncbi_datasets.py --days 7 --page-size 15`、`evoldir.py --limit 30`
 
-（可选）如需开机自动拉起 Compose，把 [com.evobioradar.stack.plist](../deploy/macmini/com.evobioradar.stack.plist) 中的 `YOUR_USERNAME` 和 Docker 路径改好，复制到 `~/Library/LaunchAgents/` 后执行 `launchctl load ~/Library/LaunchAgents/com.evobioradar.stack.plist`。
+（可选）如需开机自动拉起 Compose，把 [com.evobioradar.stack.plist](../deploy/macmini/com.evobioradar.stack.plist) 中的 `YOUR_USERNAME` 和 Docker 路径改好（Apple Silicon Mac mini 请先用 `which docker` 确认实际路径，常见为 `/opt/homebrew/bin/docker` 或 `/usr/local/bin/docker`），复制到 `~/Library/LaunchAgents/` 后执行 `launchctl load ~/Library/LaunchAgents/com.evobioradar.stack.plist`。
 
 ---
 
@@ -99,8 +99,12 @@ curl -s -X POST http://localhost:3000/api/site/evobio/notify/wechat/test
 
 ## 五、日常维护与备份
 
-- **本地收藏双保险**：所有收藏和标签/批注会自动落盘到宿主机 `./.data/bookmarks/evobio-bookmarks.json`，可顺手同步到 iCloud/网盘/NAS。
-- **每周安全清理冗余缓存**（绝不碰 Docker volumes 和收藏 JSON）：
+- **开发机一键增量部署到 Mac mini**：在开发机运行 `bash scripts/deploy-macmini.sh`，通过 `rsync` 同步代码并重建远端容器（自动保护 Mac mini 上的 `.env` 与 `.data/`）。
+- **个人科研数据本地双保险**：所有收藏、微信/网页剪藏 Markdown 原文与工作台数据都会持久化落盘到宿主机 `./.data/` 下的三个子目录，建议一并同步到 iCloud / 网盘 / NAS：
+  - `./.data/bookmarks/`（收藏、标签与批注）
+  - `./.data/clips/`（剪藏 Markdown 快照与附件）
+  - `./.data/workspace/`（基金项目与精读工作台快照）
+- **每周安全清理冗余缓存**（绝不碰 Docker volumes 和 `./.data/`）：
   ```bash
   ./scripts/cleanup.sh
   ```

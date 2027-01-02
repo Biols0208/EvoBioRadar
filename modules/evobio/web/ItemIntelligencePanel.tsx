@@ -21,7 +21,7 @@ import {
 import { buildBibtexEntry, buildMarkdownNote, makeCiteKey, type CitationInput } from "../shared/citation";
 import { extractCorrespondingAuthorName } from "../shared/labs-id";
 import { buildInsightStages } from "../shared/insights-stages";
-import { downloadTextFile } from "./client-utils";
+import { downloadTextFile, resolveEvobioDemandResponse } from "./client-utils";
 import { NOTE_TYPE_META } from "../backend/workspace-math";
 
 export function InsightLogicChain({
@@ -435,15 +435,17 @@ export function ItemIntelligencePanel({ data, article }: { data: ItemIntelligenc
 
   const generateInsightsNow = async () => {
     setGenBusy(true);
-    setGenMsg(null);
+    setGenMsg("正在提交后台拆解任务…");
     try {
       const res = await fetch(`/api/site/evobio/items/${encodeURIComponent(data.articleId)}/insights`, { method: "POST" });
-      const json = (await res.json()) as { ok: boolean; insights?: typeof insights; error?: string };
-      if (!res.ok || !json.ok || !json.insights) {
-        setGenMsg(json.error ?? `生成失败（HTTP ${res.status}）`);
+      const resolved = await resolveEvobioDemandResponse<{ ok: boolean; insights?: typeof insights; error?: string }>(res, {
+        onStatus: (m) => setGenMsg(m),
+      });
+      if (!resolved.ok || !resolved.data?.ok || !resolved.data.insights) {
+        setGenMsg(resolved.data?.error ?? resolved.error ?? `生成失败（HTTP ${resolved.status}）`);
         return;
       }
-      setLocalInsights(json.insights);
+      setLocalInsights(resolved.data.insights);
       setGenMsg("已按需生成 10 字段创新思路拆解。");
     } catch {
       setGenMsg("网络异常，请稍后重试。");

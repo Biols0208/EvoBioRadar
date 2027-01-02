@@ -17,7 +17,7 @@ import { patchCachedFeedbackNote } from "@aihot/web/lib/scholarly-badges";
 import { buildPiTrajectoryMarkdown, makePiWorkBookmarkId } from "../shared/labs-id";
 import { InsightLogicChain } from "./ItemIntelligencePanel";
 import { ClientPaginationBar } from "./PaginationBar";
-import { downloadTextFile, readJsonSafe } from "./client-utils";
+import { downloadTextFile, readJsonSafe, resolveEvobioDemandResponse } from "./client-utils";
 import type { Screen } from "@aihot/web/components/shell/screens";
 import type {
   FocalLabDetail,
@@ -158,15 +158,17 @@ function PiWorkCard({
   const generateInsightsNow = async () => {
     if (!promotedId) return;
     setGenBusy(true);
-    setGenMsg(null);
+    setGenMsg("正在提交后台拆解任务…");
     try {
       const res = await fetch(`/api/site/evobio/items/${encodeURIComponent(promotedId)}/insights`, { method: "POST" });
-      const json = await readJsonSafe<{ ok?: boolean; insights?: ResearchInsights; error?: string }>(res);
-      if (!res.ok || !json?.ok || !json.insights) {
-        setGenMsg(json?.error ?? `生成失败（HTTP ${res.status}）`);
+      const resolved = await resolveEvobioDemandResponse<{ ok?: boolean; insights?: ResearchInsights; error?: string }>(res, {
+        onStatus: (m) => setGenMsg(m),
+      });
+      if (!resolved.ok || !resolved.data?.ok || !resolved.data.insights) {
+        setGenMsg(resolved.data?.error ?? resolved.error ?? `生成失败（HTTP ${resolved.status}）`);
         return;
       }
-      setIntel(json.insights);
+      setIntel(resolved.data.insights);
       setHasInsights(true);
       setGenMsg("已按需生成 10 字段创新思路拆解。");
     } catch {

@@ -56,9 +56,13 @@
 ```bash
 git clone https://github.com/Biols0208/EvoBioRadar.git
 cd EvoBioRadar
-cp .env.example .env
-# Edit .env with POSTGRES_PASSWORD, LLM_BASE_URL, LLM_API_KEY, LLM_MODEL, INGEST_TOKEN
+node scripts/init-env.ts --llm-key <your-api-key>
+# Or without Node.js: cp .env.example .env and fill:
+#   SESSION_SECRET, IMG_PROXY_SIGN_SECRET (openssl rand -hex 32), POSTGRES_PASSWORD,
+#   COLLECT_ENABLED=true, MODEL_CALLS_ENABLED=true, LLM_BASE_URL, LLM_API_KEY, LLM_MODEL, INGEST_TOKEN (16+ chars)
 # Optional mirror overrides: NODE_IMAGE, PYTHON_IMAGE, POSTGRES_IMAGE, CADDY_IMAGE
+# Note: Dockerfile defaults to Tsinghua APT mirror & npmmirror; outside China build with:
+#   --build-arg APT_MIRROR="" --build-arg NPM_REGISTRY="https://registry.npmjs.org"
 
 # Standard stack
 docker compose up -d --build

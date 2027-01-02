@@ -32,7 +32,41 @@ wait_for_api() {
 }
 
 echo "[collector] Starting EvoBioRadar collector loop against ${API_URL}"
+STATE_DIR="${COLLECTOR_STATE_DIR:-/data/collector}"
+if ! mkdir -p "$STATE_DIR" 2>/dev/null; then
+  STATE_DIR="${TMPDIR:-/tmp}/evobioradar-collector"
+  mkdir -p "$STATE_DIR"
+fi
+STATE_FILE="${STATE_DIR}/state.env"
+STATUS_FILE="${STATE_DIR}/last-run.json"
+
 last_slow=0
+if [[ -f "$STATE_FILE" ]]; then
+  saved_slow="$(grep -E '^LAST_SLOW=[0-9]+$' "$STATE_FILE" | tail -n 1 | cut -d= -f2 || true)"
+  now_init="$(date +%s)"
+  if [[ -n "$saved_slow" && "$saved_slow" -le "$now_init" ]]; then
+    last_slow="$saved_slow"
+    echo "[collector] Restored persisted LAST_SLOW=${last_slow} from ${STATE_FILE}"
+  fi
+fi
+
+save_state() {
+  local tmp="${STATE_FILE}.tmp"
+  printf 'LAST_SLOW=%s\n' "$last_slow" > "$tmp" && mv -f "$tmp" "$STATE_FILE" || true
+}
+
+run_collector() {
+  local label="$1"
+  shift
+  local rc=0
+  if "$@"; then
+    echo "[collector] [OK] ${label} completed"
+  else
+    rc=$?
+    echo "[collector] [WARN] ${label} exited with code ${rc}" >&2
+    cycle_failures+=("${label}(exit=${rc})")
+  fi
+}
 
 while [[ "$STOP" -eq 0 ]]; do
   if [[ -z "${INGEST_TOKEN:-}" || "${#INGEST_TOKEN}" -lt 16 ]]; then
@@ -48,20 +82,31 @@ while [[ "$STOP" -eq 0 ]]; do
   fi
 
   now_ts="$(date +%s)"
+  cycle_failures=()
   echo "[collector] === Fast cycle ($(date '+%F %T')) ==="
-  python3 /app/collectors/pubmed.py --days 3 --retmax 40 --api-base "$API_URL" || echo "[collector] pubmed.py failed (ignored)"
+  run_collector "pubmed.py" python3 /app/collectors/pubmed.py --days 3 --retmax 40 --api-base "$API_URL"
   if [[ ( -n "${EMAIL_HOT_IMAP_HOST:-}" && -n "${EMAIL_HOT_IMAP_USER:-}" && -n "${EMAIL_HOT_IMAP_PASS:-}" ) || ( -n "${GMAIL_SCHOLAR_IMAP_USER:-}" && -n "${GMAIL_SCHOLAR_IMAP_PASS:-}" ) ]]; then
-    python3 /app/collectors/email_hot.py --days 3 --api-base "$API_URL" || echo "[collector] email_hot.py failed (ignored)"
+    run_collector "email_hot.py" python3 /app/collectors/email_hot.py --days 3 --api-base "$API_URL"
   fi
 
   if [[ $((now_ts - last_slow)) -ge "$SLOW_INTERVAL_SEC" ]]; then
     echo "[collector] === Slow cycle ($(date '+%F %T')) ==="
-    python3 /app/collectors/ncbi_datasets.py --days 7 --page-size 15 --api-base "$API_URL" || echo "[collector] ncbi_datasets.py failed (ignored)"
-    python3 /app/collectors/evoldir.py --limit 30 --api-base "$API_URL" || echo "[collector] evoldir.py failed (ignored)"
+    run_collector "ncbi_datasets.py" python3 /app/collectors/ncbi_datasets.py --days 7 --page-size 15 --api-base "$API_URL"
+    run_collector "evoldir.py" python3 /app/collectors/evoldir.py --limit 30 --api-base "$API_URL"
     last_slow="$now_ts"
+    save_state
   fi
 
-  echo "[collector] Cycle finished; sleeping ${FAST_INTERVAL_SEC}s..."
+  failures_joined="$(printf '%s,' "${cycle_failures[@]:-}" | sed 's/,$//')"
+  tmp_status="${STATUS_FILE}.tmp"
+  printf '{"lastRunAt":"%s","lastSlowEpoch":%s,"failures":"%s"}\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$last_slow" "$failures_joined" > "$tmp_status" \
+    && mv -f "$tmp_status" "$STATUS_FILE" || true
+
+  if [[ "${#cycle_failures[@]}" -gt 0 ]]; then
+    echo "[collector] Cycle finished with warnings: ${failures_joined}; sleeping ${FAST_INTERVAL_SEC}s..." >&2
+  else
+    echo "[collector] Cycle finished cleanly; sleeping ${FAST_INTERVAL_SEC}s..."
+  fi
   sleep_interruptible "$FAST_INTERVAL_SEC"
 done
 

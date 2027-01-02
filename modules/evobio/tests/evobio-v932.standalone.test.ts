@@ -6,6 +6,14 @@ import { test } from "node:test";
 import { migrationDataPlacementViolations, migrationPlan } from "../../../scripts/migration-safety.ts";
 import { mergeCalendarEvents } from "../backend/calendar-math.ts";
 import {
+  canReleaseUnknownReceipt,
+  evaluatePrivateAccess,
+  makeWriteSessionValue,
+  MANUAL_RECEIPT_RELEASE_COOLDOWN_MS,
+  resolveAdminWriteToken,
+  WRITE_SESSION_COOKIE,
+} from "../backend/auth-guard.ts";
+import {
   buildLiteratureMatrixCsv,
   buildLiteratureMatrixMarkdown,
   buildMethodsAndDataDraft,
@@ -179,4 +187,144 @@ test("buildMethodsAndDataDraft outputs bilingual EN + ZH sections and milestones
   assert.equal(msEvent.daysLeft, 5);
   assert.equal(msEvent.done, false);
   assert.equal(msEvent.subtitle, "2027 NSFC");
+});
+
+test("Batch B auth-guard isolates EVOBIO_ADMIN_TOKEN, guards private reads, and enforces receipt release cooldown", () => {
+  const ingest = "ingest-secret-token-1234567890";
+  const admin = "admin-secret-token-abcdefghij";
+
+  assert.equal(resolveAdminWriteToken({ adminToken: admin, ingestToken: ingest }), admin);
+  assert.equal(resolveAdminWriteToken({ adminToken: "", ingestToken: ingest }), ingest);
+  assert.equal(resolveAdminWriteToken({ adminToken: null, ingestToken: null }), "");
+
+  // Default Mac mini mode remains open without token.
+  assert.deepEqual(
+    evaluatePrivateAccess({ writeProtectEnabled: false, adminToken: "", ingestToken: "", headers: {} }),
+    { ok: true },
+  );
+
+  // Enabled without >=16-char token fails closed with 403.
+  assert.deepEqual(
+    evaluatePrivateAccess({ writeProtectEnabled: true, adminToken: "short", ingestToken: "", headers: {} }),
+    { ok: false, status: 403, code: "write_token_unconfigured" },
+  );
+
+  // Dedicated EVOBIO_ADMIN_TOKEN rejects INGEST_TOKEN on private routes.
+  assert.deepEqual(
+    evaluatePrivateAccess({
+      writeProtectEnabled: true,
+      adminToken: admin,
+      ingestToken: ingest,
+      headers: { authorization: `Bearer ${ingest}` },
+    }),
+    { ok: false, status: 401, code: "unauthorized" },
+  );
+  assert.deepEqual(
+    evaluatePrivateAccess({
+      writeProtectEnabled: true,
+      adminToken: admin,
+      ingestToken: ingest,
+      headers: { authorization: `Bearer ${admin}` },
+    }),
+    { ok: true },
+  );
+  assert.deepEqual(
+    evaluatePrivateAccess({
+      writeProtectEnabled: true,
+      adminToken: admin,
+      ingestToken: ingest,
+      headers: { cookie: `${WRITE_SESSION_COOKIE}=${makeWriteSessionValue(admin)}` },
+    }),
+    { ok: true },
+  );
+
+  // Same-request retry (attempt > 0) must NEVER release an unknown receipt.
+  const now = 1_800_000_000_000;
+  assert.equal(
+    canReleaseUnknownReceipt({ attempt: 1, updatedAtMs: now - MANUAL_RECEIPT_RELEASE_COOLDOWN_MS - 60_000, nowMs: now }),
+    false,
+  );
+  // Fresh request before cooldown (600ms or 5m) must NOT release.
+  assert.equal(canReleaseUnknownReceipt({ attempt: 0, updatedAtMs: now - 600, nowMs: now }), false);
+  assert.equal(canReleaseUnknownReceipt({ attempt: 0, updatedAtMs: now - 5 * 60_000, nowMs: now }), false);
+  // Fresh request after 30m cooldown may release.
+  assert.equal(
+    canReleaseUnknownReceipt({ attempt: 0, updatedAtMs: now - MANUAL_RECEIPT_RELEASE_COOLDOWN_MS, nowMs: now }),
+    true,
+  );
+
+  // Source wiring assertions for async pg-boss queue & private GET protection.
+  const srvSrc = readFileSync(path.join(REPO_ROOT, "modules/evobio/server.ts"), "utf8");
+  assert.match(srvSrc, /queues:\s*\[evobioDemandLlmQueue\]/);
+  assert.match(srvSrc, /app\.get\("\/api\/site\/evobio\/jobs\/:jobId"/);
+  assert.match(srvSrc, /enqueueEvobioDemandJob/);
+  assert.match(srvSrc, /checkPrivateReadAllowed/);
+
+  const consoleSrc = readFileSync(path.join(REPO_ROOT, "modules/evobio/backend/console.ts"), "utf8");
+  const synBlock = consoleSrc.slice(consoleSrc.indexOf("export async function synthesizeResearchGaps"));
+  assert.doesNotMatch(synBlock, /releaseUnknownReceipt/);
+
+  const thinkSrc = readFileSync(path.join(REPO_ROOT, "modules/evobio/backend/workspace-think.ts"), "utf8");
+  assert.doesNotMatch(thinkSrc, /releaseUnknownReceipt/);
+
+  const demandSrc = readFileSync(path.join(REPO_ROOT, "modules/evobio/backend/demand-jobs.ts"), "utf8");
+  assert.match(demandSrc, /defineQueue<EvobioDemandJobPayload>/);
+  assert.match(demandSrc, /evobio\.demand-llm/);
+  assert.doesNotMatch(demandSrc, /"cron\./);
+});
+
+test("V9.37: score-band honors EVOBIO_SCORE_SINGLE_VOTE and EVOBIO_SCORE_CRITICAL_BAND without nulling in-band scores", async () => {
+  const {
+    SCORE_CRITICAL_BAND,
+    effectiveCriticalBand,
+    effectiveScoreCalls,
+    scoreNeedsSecondVote,
+    scoresAtThreshold,
+    scoresSelect,
+    shownScore,
+  } = await import("../../../packages/backend/src/editorial/score-band.ts");
+
+  const mk = (values: number[], threshold: number) => ({
+    model: "m",
+    threshold,
+    values,
+    receiptIds: values.map((_, i) => i + 1),
+    reused: false,
+  });
+
+  // Default unset env preserves upstream ±12 contract.
+  assert.equal(SCORE_CRITICAL_BAND, 12);
+  assert.equal(effectiveCriticalBand({}), 12);
+  assert.equal(effectiveScoreCalls({}), 2);
+  assert.equal(scoreNeedsSecondVote(84 - 12, 84, {}), true);
+  assert.equal(shownScore(mk([84], 84), {}), null);
+  assert.equal(scoresSelect(mk([84], 84), undefined, {}), false);
+
+  // Single-vote mode resolves all single scores without nulling in-band articles.
+  const singleEnv: NodeJS.ProcessEnv = { EVOBIO_SCORE_SINGLE_VOTE: "true" };
+  assert.equal(effectiveScoreCalls(singleEnv), 1);
+  assert.equal(scoreNeedsSecondVote(84, 84, singleEnv), false);
+  assert.equal(shownScore(mk([78], 84), singleEnv), 78);
+  assert.equal(scoresSelect(mk([78], 84), undefined, singleEnv), false);
+  assert.equal(shownScore(mk([84], 84), singleEnv), 84);
+  assert.equal(scoresSelect(mk([84], 84), undefined, singleEnv), true);
+  assert.equal(shownScore(mk([88], 86), singleEnv), 88);
+  assert.equal(scoresSelect(mk([88], 86), undefined, singleEnv), true);
+  assert.deepEqual(scoresAtThreshold(mk([84, 70], 84), 84, singleEnv)?.values, [84]);
+
+  // Narrowed-band 2-vote mode (±6) keeps in-band fail-closed and early-stops outside ±6.
+  const band6Env: NodeJS.ProcessEnv = { EVOBIO_SCORE_CRITICAL_BAND: "6" };
+  assert.equal(effectiveCriticalBand(band6Env), 6);
+  assert.equal(scoreNeedsSecondVote(77, 84, band6Env), false);
+  assert.equal(shownScore(mk([77], 84), band6Env), 77);
+  assert.equal(scoreNeedsSecondVote(78, 84, band6Env), true);
+  assert.equal(shownScore(mk([78], 84), band6Env), null);
+  assert.equal(shownScore(mk([91], 84), band6Env), 91);
+  assert.equal(scoresSelect(mk([91], 84), undefined, band6Env), true);
+
+  // Worker sync wiring for historical null-score auto-healing.
+  const syncSrc = readFileSync(path.join(REPO_ROOT, "modules/evobio/backend/sync.ts"), "utf8");
+  assert.match(syncSrc, /export async function repairNullSingleVoteScores/);
+  assert.match(syncSrc, /grouping_status = 'pending'/);
+  assert.match(syncSrc, /queueProcessing\(row\.article_id\)/);
 });

@@ -6,7 +6,8 @@
 //   node scripts/sync-changelog.ts --force         # always append/refresh today's auto entry
 //   node scripts/sync-changelog.ts --note "说明"   # include a custom note line
 //   node scripts/sync-changelog.ts --check         # exit 1 if changelog is behind code (no write)
-import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -34,6 +35,56 @@ function isTrackedFile(relPosix: string): boolean {
   if (relPosix.endsWith(".test.ts") || relPosix.endsWith(".test.tsx") || relPosix.endsWith(".map")) return false;
   if (relPosix.includes("/tests/")) return false;
   return /\.(?:ts|tsx|js|mjs|cjs|py|sh|sql|json|svg|md|css)$/i.test(relPosix);
+}
+
+/** Keeps only candidates confirmed changed by Git when available; returns all candidates outside Git repos. */
+export function filterGitChangedCandidates(
+  mtimeCandidates: string[],
+  gitAllowedSet: ReadonlySet<string> | null,
+): string[] {
+  if (gitAllowedSet === null) return mtimeCandidates;
+  return mtimeCandidates.filter((rel) => gitAllowedSet.has(rel));
+}
+
+function collectGitGenuineChanges(repoRoot: string): ReadonlySet<string> | null {
+  if (!existsSync(path.join(repoRoot, ".git"))) return null;
+  try {
+    const out = new Set<string>();
+    const statusRaw = execFileSync("git", ["status", "--porcelain", "-uall"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    for (const line of statusRaw.split(/\r?\n/)) {
+      if (line.length < 4) continue;
+      let filePart = line.slice(3).trim();
+      const arrowIdx = filePart.indexOf(" -> ");
+      if (arrowIdx >= 0) filePart = filePart.slice(arrowIdx + 4).trim();
+      if (filePart.startsWith('"') && filePart.endsWith('"')) filePart = filePart.slice(1, -1);
+      if (filePart) out.add(filePart.replaceAll("\\", "/"));
+    }
+    if (!out.has("site/changelog.json")) {
+      const clCommit = execFileSync("git", ["log", "-1", "--format=%H", "--", "site/changelog.json"], {
+        cwd: repoRoot,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+      if (clCommit) {
+        const committedRaw = execFileSync("git", ["diff", "--name-only", `${clCommit}..HEAD`], {
+          cwd: repoRoot,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "ignore"],
+        });
+        for (const f of committedRaw.split(/\r?\n/)) {
+          const trimmed = f.trim();
+          if (trimmed) out.add(trimmed.replaceAll("\\", "/"));
+        }
+      }
+    }
+    return out;
+  } catch {
+    return null;
+  }
 }
 
 export function findModifiedFilesSince(repoRoot: string, sinceMs: number): string[] {
@@ -66,7 +117,10 @@ export function findModifiedFilesSince(repoRoot: string, sinceMs: number): strin
     walk(path.join(repoRoot, root), root);
   }
   changed.sort((a, b) => b.mtimeMs - a.mtimeMs || a.rel.localeCompare(b.rel));
-  return changed.map((c) => c.rel);
+  return filterGitChangedCandidates(
+    changed.map((c) => c.rel),
+    collectGitGenuineChanges(repoRoot),
+  );
 }
 
 const AREA_RULES: ReadonlyArray<{ test: (p: string) => boolean; label: string }> = [

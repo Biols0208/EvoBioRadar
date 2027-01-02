@@ -16,6 +16,7 @@ import {
 } from "@aihot/backend/providers/receipts";
 import { shutdownSignal } from "@aihot/backend/lib/shutdown";
 import type { ResearchInsights, VersionStatus } from "../shared/types.ts";
+import { canReleaseUnknownReceipt } from "./auth-guard.ts";
 import { titleFingerprint } from "./extractors.ts";
 
 export const INSIGHTS_VERSION = promptVersion("research-insights");
@@ -332,15 +333,15 @@ export async function generateInsightForArticle(articleId: string): Promise<{
   const spec = MODELS[route.model];
   const modelHint = spec?.model ? `${route.model}/${spec.model}` : route.model;
   const system = promptText("research-insights");
-  // Keep total wall-clock budget at 56s (strictly below Fastify's 65s requestTimeout) and use SSE streaming + fresh connections.
+  // Worker queue execution is no longer constrained by Fastify's 65s HTTP requestTimeout.
   const startedAt = Date.now();
-  const totalBudgetMs = 56_000;
+  const totalBudgetMs = 120_000;
   const backoffs = [600, 1400];
   let lastErr: unknown = null;
 
   for (let attempt = 0; attempt <= backoffs.length; attempt++) {
     const remaining = totalBudgetMs - (Date.now() - startedAt);
-    const attemptTimeout = Math.max(12_000, Math.min(48_000, remaining));
+    const attemptTimeout = Math.max(15_000, Math.min(90_000, remaining));
     // First attempt uses SSE streaming; retries fall back to non-streaming JSON in case gateways reset SSE+JSON.
     const useStream = attempt === 0;
     try {
@@ -355,7 +356,16 @@ export async function generateInsightForArticle(articleId: string): Promise<{
       lastErr = err;
       const stuckId = extractUnknownReceiptId(err);
       if (stuckId !== null) {
-        await releaseUnknownReceipt(sql, stuckId, "released by manual on-demand insights retry");
+        const [r] = await sql<{ updated_at: Date }[]>`
+          SELECT updated_at FROM receipts WHERE id = ${stuckId} AND status = 'unknown' LIMIT 1`;
+        const canRelease = Boolean(
+          r && canReleaseUnknownReceipt({ attempt, updatedAtMs: new Date(r.updated_at).getTime() }),
+        );
+        if (!canRelease) {
+          lastErr = new Error("上一次拆解请求结果仍在确认中（防重复扣费保护期 30 分钟），请稍后再试或前往 /console 核对账单后手动放行。");
+          break;
+        }
+        await releaseUnknownReceipt(sql, stuckId, "released by manual on-demand insights retry after 30m cooldown");
       }
       console.warn("[evobio.insights] manual insight attempt failed:", {
         articleId,

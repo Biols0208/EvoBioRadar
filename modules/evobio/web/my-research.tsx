@@ -23,7 +23,8 @@ import {
 } from "@aihot/web/components/ui/ProjectAttachButton";
 import { QuickNotePopover } from "@aihot/web/components/ui/QuickNotePopover";
 import type { Screen } from "@aihot/web/components/shell/screens";
-import { downloadTextFile, readJsonSafe } from "./client-utils";
+import { downloadTextFile, readJsonSafe, resolveEvobioDemandResponse, ssrCookieHeaders } from "./client-utils";
+import { WriteProtectUnlockBanner } from "./WriteProtectUnlockBanner";
 import type {
   ClipItem,
   ClipsListResponse,
@@ -65,7 +66,9 @@ import { ReviewerResponsePanel } from "./workspace/ReviewerResponsePanel";
 import { MethodsDataLedgerPanel } from "./workspace/MethodsDataLedgerPanel";
 
 export const handle: Screen = { tab: "me", name: L("我的研究", "My Research") };
-export { pageHeaders as headers } from "@aihot/web/lib/api.server";
+export function headers() {
+  return { "Cache-Control": "private, no-store" };
+}
 
 const EMPTY_WORKSPACE: WorkspaceOverviewResponse = {
   projects: [],
@@ -152,13 +155,14 @@ export async function loader({ request }: { request: Request }) {
   const rawTab = url.searchParams.get("tab");
   const initialProjectId = url.searchParams.get("project")?.trim() || null;
 
+  const cookieHeaders = ssrCookieHeaders(request);
   const [data, crossRes, workspace, thinkStatus] = await Promise.all([
     apiGet<MyResearchResponse>(`/api/site/evobio/my-research?strategy=${encodeURIComponent(strategy)}&limit=${RECOMMEND_PAGE_SIZE}&offset=${offset}`, {
       signal: request.signal,
     }),
     apiGet<{ items: CrossSpeciesOpportunity[] }>("/api/site/evobio/cross-links?limit=6", { signal: request.signal }).catch(() => ({ items: [] as CrossSpeciesOpportunity[] })),
-    apiGet<WorkspaceOverviewResponse>("/api/site/evobio/workspace", { signal: request.signal }).catch(() => EMPTY_WORKSPACE),
-    apiGet<WorkspaceThinkStatusResponse>("/api/site/evobio/workspace/think/status", { signal: request.signal }).catch(() => DEFAULT_THINK_STATUS),
+    apiGet<WorkspaceOverviewResponse>("/api/site/evobio/workspace", { signal: request.signal, headers: cookieHeaders }).catch(() => EMPTY_WORKSPACE),
+    apiGet<WorkspaceThinkStatusResponse>("/api/site/evobio/workspace/think/status", { signal: request.signal, headers: cookieHeaders }).catch(() => DEFAULT_THINK_STATUS),
   ]);
 
   const requestedProj = initialProjectId
@@ -685,6 +689,7 @@ export default function MyResearchPage() {
     }
     setThinkBusy(true);
     setThinkError(null);
+    setMsg("正在提交后台深度推演任务…");
     try {
       const res = await fetch(`/api/site/evobio/workspace/projects/${encodeURIComponent(activeProject.id)}/think`, {
         method: "POST",
@@ -695,12 +700,16 @@ export default function MyResearchPage() {
           forceRefresh,
         }),
       });
-      const json = await readJsonSafe<ProjectThinkResponse>(res);
-      if (!res.ok || !json?.ok) {
-        setThinkError(json?.error ?? `深度推演失败（HTTP ${res.status}）`);
+      const resolved = await resolveEvobioDemandResponse<ProjectThinkResponse>(res, {
+        onStatus: (m) => setMsg(m),
+        timeoutMs: 240_000,
+      });
+      if (!resolved.ok || !resolved.data?.ok) {
+        setThinkError(resolved.data?.error ?? resolved.error ?? `深度推演失败（HTTP ${resolved.status}）`);
         return;
       }
-      setThinkResult(json);
+      setThinkResult(resolved.data);
+      setMsg("深度推演完成（已写入项目历史记录）。");
       void reloadWorkspace(activeProject.id);
     } catch {
       setThinkError("网络异常或思考超时（请确认网络稳定，或稍后点击重试）。");
@@ -1046,6 +1055,7 @@ export default function MyResearchPage() {
   return (
     <div className="space-y-4 pb-12">
       <PhoneBar back={{ to: "/more", label: L("我的", "Me") }} title="我的研究" />
+      <WriteProtectUnlockBanner />
       <header className="pt-2">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h1 data-page-title="" className="text-ui-heading-lg font-semibold text-ink">

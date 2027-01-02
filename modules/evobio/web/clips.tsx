@@ -15,6 +15,8 @@ import { QuickNotePopover } from "@aihot/web/components/ui/QuickNotePopover";
 import type { Screen } from "@aihot/web/components/shell/screens";
 import type { ClipCategory, ClipItem, ClipKind, ClipsListResponse } from "../shared/types";
 import { MarkdownPreview } from "./MarkdownPreview";
+import { ssrCookieHeaders } from "./client-utils";
+import { WriteProtectUnlockBanner } from "./WriteProtectUnlockBanner";
 import { LoadMoreBar } from "./PaginationBar";
 import { downloadTextFile } from "./client-utils";
 
@@ -57,7 +59,9 @@ function clipCatsOf(clip: ClipItem): ClipCategory[] {
 }
 
 export const handle: Screen = { tab: "me", name: L("剪藏收集箱", "Clips") };
-export { pageHeaders as headers } from "@aihot/web/lib/api.server";
+export function headers() {
+  return { "Cache-Control": "private, no-store" };
+}
 
 const KIND_META: Record<ClipKind, { label: string; cls: string }> = {
   wechat: { label: "微信公众号", cls: "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" },
@@ -80,8 +84,10 @@ const EMPTY_CLIPS: ClipsListResponse = {
 };
 
 export async function loader({ request }: { request: Request }) {
-  const data = await apiGet<ClipsListResponse>(`/api/site/evobio/clips?limit=${CLIPS_PAGE_SIZE}&offset=0`, { signal: request.signal })
-    .catch(() => EMPTY_CLIPS);
+  const data = await apiGet<ClipsListResponse>(`/api/site/evobio/clips?limit=${CLIPS_PAGE_SIZE}&offset=0`, {
+    signal: request.signal,
+    headers: ssrCookieHeaders(request),
+  }).catch(() => ({ ...EMPTY_CLIPS, authLocked: true }));
   return clientReusePage(30, data);
 }
 
@@ -651,6 +657,7 @@ export default function ClipsPage() {
   return (
     <div className="space-y-4 pb-12">
       <PhoneBar back={{ to: "/", label: L("精选", "Top Picks") }} title="剪藏收集箱" />
+      <WriteProtectUnlockBanner initialLocked={Boolean((initial as { authLocked?: boolean }).authLocked)} />
       <header className="flex flex-wrap items-start justify-between gap-3 pt-2">
         <div>
           <h1 data-page-title="" className="text-ui-heading-lg font-semibold text-ink">
@@ -740,7 +747,7 @@ export default function ClipsPage() {
               </li>
               <li>
                 <strong className="text-ink">备选方案：</strong>
-                免开 Tailscale 可用 Mac mini <code className="mono">tailscale funnel --bg 3000</code> + <code className="mono">EVOBIO_CLIP_TOKEN</code>；同 Wi-Fi 局域网可直接用 <code className="mono">http://&lt;局域网IP&gt;:3000/api/site/evobio/clips/quick</code>。
+                同 Wi-Fi 局域网可直接用 <code className="mono">http://&lt;局域网IP&gt;:3000/api/site/evobio/clips/quick</code>。若确需公网暴露（如 <code className="mono">tailscale funnel --bg 3000</code>），<strong>务必先在 <code className="mono">.env</code> 开启 <code className="mono">EVOBIO_WRITE_PROTECT=true</code> 并配置独立的 <code className="mono">EVOBIO_ADMIN_TOKEN</code> 与 <code className="mono">EVOBIO_CLIP_TOKEN</code></strong>；日常仍最推荐仅用 Tailscale 组网内网访问。
               </li>
             </ul>
           </div>

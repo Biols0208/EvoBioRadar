@@ -13,6 +13,7 @@ import { promisify } from "node:util";
 import { beijingDate, beijingWeekday } from "@aihot/contracts/time";
 import { config } from "../config.ts";
 import { sql } from "../db.ts";
+import { serverModules } from "../modules.ts";
 import { FEEDBACK_SCREENSHOTS_DIR, screenshotsForwarded } from "./feedback.ts";
 
 const run = promisify(execFile);
@@ -222,7 +223,11 @@ export async function runBackup(now = new Date()) {
   // key remains). Without the internal chat they stay here for good, referred to as local: files.
   let filesError: string | null = null;
   try {
-    for (const d of screenshotsForwarded() ? ["uploads", "page-snapshots"] : ["uploads", "page-snapshots", FEEDBACK_SCREENSHOTS_DIR]) {
+    const baseDirs = screenshotsForwarded()
+      ? ["uploads", "page-snapshots"]
+      : ["uploads", "page-snapshots", FEEDBACK_SCREENSHOTS_DIR];
+    const moduleDirs = serverModules().flatMap((m) => m.backupDirs ?? []).filter((d) => /^[a-z0-9_-]+$/i.test(d));
+    for (const d of [...new Set([...baseDirs, ...moduleDirs])]) {
       const info = await stat(path.join(config.dataDir, d)).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT") return null;
         throw error;

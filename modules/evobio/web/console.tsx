@@ -9,16 +9,52 @@ import { PhoneBar } from "@aihot/web/components/shell/PhoneBar";
 import type { Screen } from "@aihot/web/components/shell/screens";
 import type { ConsoleOverviewResponse, SynthesisResponse, WechatDigestPreviewResponse } from "../shared/types";
 import { MarkdownPreview } from "./MarkdownPreview";
-import { downloadTextFile, fmtTokens, readJsonSafe } from "./client-utils";
+import { downloadTextFile, fmtTokens, readJsonSafe, resolveEvobioDemandResponse, ssrCookieHeaders } from "./client-utils";
+import { WriteProtectUnlockBanner } from "./WriteProtectUnlockBanner";
 
 export const handle: Screen = { tab: "me", name: L("运维控制台", "Console") };
-export { pageHeaders as headers } from "@aihot/web/lib/api.server";
+export function headers() {
+  return { "Cache-Control": "private, no-store" };
+}
+
+const EMPTY_CONSOLE_OVERVIEW: ConsoleOverviewResponse & { authLocked: true } = {
+  authLocked: true,
+  windowDays: 7,
+  modelCallsEnabled: false,
+  insightsPolicy: { enabled: false, minScore: 84, minRelevance: 0, maxAgeDays: 14, dailyCap: 0 },
+  tokenUsage: {
+    calls24h: 0,
+    tokens24h: 0,
+    calls7d: 0,
+    tokens7d: 0,
+    calls30d: 0,
+    tokens30d: 0,
+    windowTokensIn: 0,
+    windowTokensOut: 0,
+    windowCachedTokens: 0,
+    windowTotalTokens: 0,
+    windowCalls: 0,
+    topPurpose: null,
+    byPurpose: [],
+    byModel: [],
+    dailySeries: [],
+  },
+  budgets: [],
+  sourcesSummary: { total: 0, ok: 0, degraded: 0, failing: 0, paused: 0, unknown: 0 },
+  sources: [],
+  wechat: { configured: false, channel: null, lastPushedDate: null, lastPushedAt: null },
+  availableBookmarkTags: [],
+  availableTrendTopics: [],
+};
 
 export async function loader({ request }: { request: Request }) {
   const url = new URL(request.url);
   const daysRaw = Number.parseInt(url.searchParams.get("days") ?? "7", 10);
   const days = daysRaw === 1 || daysRaw === 30 ? daysRaw : 7;
-  const data = await apiGet<ConsoleOverviewResponse>(`/api/site/evobio/console?days=${days}`, { signal: request.signal });
+  const data = await apiGet<ConsoleOverviewResponse>(`/api/site/evobio/console?days=${days}`, {
+    signal: request.signal,
+    headers: ssrCookieHeaders(request),
+  }).catch(() => EMPTY_CONSOLE_OVERVIEW);
   return clientReusePage(30, data);
 }
 
@@ -317,21 +353,23 @@ export default function ConsolePage() {
       return;
     }
     setSynBusy(true);
-    setSynMsg(null);
+    setSynMsg(synMode === "llm" ? "正在提交后台立项合成任务…" : "正在生成零 Token 结构化合成…");
     try {
       const res = await fetch("/api/site/evobio/synthesis/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ mode: synMode, sourceType: synSourceType, sourceValue: synSourceValue, limit: 15 }),
       });
-      const json = await readJsonSafe<SynthesisResponse>(res);
-      if (!res.ok || !json) {
-        setSynMsg(`合成失败（HTTP ${res.status}）`);
+      const resolved = await resolveEvobioDemandResponse<SynthesisResponse>(res, {
+        onStatus: (m) => setSynMsg(m),
+      });
+      if (!resolved.ok || !resolved.data) {
+        setSynMsg(resolved.error ?? `合成失败（HTTP ${resolved.status}）`);
         return;
       }
-      setSynResult(json);
-      if (json.error) setSynMsg(json.error);
-      else setSynMsg(`合成完成：纳入 ${json.paperCount} 篇，消耗约 ${json.tokensUsed} tokens。`);
+      setSynResult(resolved.data);
+      if (resolved.data.error) setSynMsg(resolved.data.error);
+      else setSynMsg(`合成完成：纳入 ${resolved.data.paperCount} 篇，消耗约 ${resolved.data.tokensUsed} tokens。`);
     } catch {
       setSynMsg("合成请求失败，请稍后重试。");
     } finally {
@@ -349,6 +387,7 @@ export default function ConsolePage() {
   return (
     <div className="space-y-5 pb-12">
       <PhoneBar back={{ to: "/more", label: L("我的", "Me") }} title="运维控制台" />
+      <WriteProtectUnlockBanner initialLocked={Boolean((initial as { authLocked?: boolean }).authLocked)} />
       <header className="pt-2">
         <h1 data-page-title="" className="text-ui-heading-lg font-semibold text-ink">
           EvoBioRadar 运维与研究控制台

@@ -9,6 +9,7 @@ import { getStarred, markRead, toggleStar } from "../../lib/local-state";
 import { invalidatePageReuse } from "../../lib/page-reuse";
 import { patchCachedFeedbackLabel, patchCachedFeedbackNote, useScholarlyBadge } from "../../lib/scholarly-badges";
 import { InsightLogicChain } from "../../../../../modules/evobio/web/ItemIntelligencePanel";
+import { resolveEvobioDemandResponse } from "../../../../../modules/evobio/web/client-utils";
 import { ScoreLabel } from "../../components/ui/Score";
 import { ProjectAttachButton } from "../../components/ui/ProjectAttachButton";
 import { StarButton } from "./parts";
@@ -118,15 +119,17 @@ export function QuickPeekDrawer({
 
   const generateInsights = async () => {
     setGenBusy(true);
-    setGenMsg(null);
+    setGenMsg("正在提交后台拆解任务…");
     try {
       const res = await fetch(`/api/site/evobio/items/${encodeURIComponent(item.id)}/insights`, { method: "POST" });
-      const json = (await res.json().catch(() => null)) as { ok: boolean; insights?: ResearchInsights; error?: string } | null;
-      if (!res.ok || !json?.ok || !json.insights) {
-        setGenMsg(json?.error ?? `生成失败（HTTP ${res.status}）`);
+      const resolved = await resolveEvobioDemandResponse<{ ok: boolean; insights?: ResearchInsights; error?: string }>(res, {
+        onStatus: (m) => setGenMsg(m),
+      });
+      if (!resolved.ok || !resolved.data?.ok || !resolved.data.insights) {
+        setGenMsg(resolved.data?.error ?? resolved.error ?? `生成失败（HTTP ${resolved.status}）`);
         return;
       }
-      setInsights(json.insights);
+      setInsights(resolved.data.insights);
       setGenMsg("已按需生成 10 字段拆解。");
     } catch {
       setGenMsg("网络异常，请稍后重试。");

@@ -42,11 +42,15 @@
 4. **哪些新发布的生信软件、算法和公开数据集值得尝试？**
 5. **哪些其他类群/跨学科的研究思路可以迁移到自己的课题中？**
 
+<a id="项目渊源与致谢"></a>
+
 > **项目渊源与致谢**  
 > EvoBioRadar 基于 **数字生命卡兹克** 开源的 **[AIHOT](https://github.com/KKKKhazix/AIHOT)** 项目深度二次开发而成。衷心感谢 AIHOT 提供了极其出色的工程底座——包括多信源采集、LLM 预筛与双次独立评分流水线、事件聚簇、日报/周报/月报汇编、预算熔断、MCP/Agent 接口以及优雅的 Web 阅读界面。  
 > 本仓库严格保留原项目的 [`LICENSE`](LICENSE)（MIT）与 [`NOTICE`](NOTICE) 声明，未沿用 AIHOT 的名称与 Logo，并将核心业务重构为适合学术文献追踪与个人科研工作流的版本。
 
 ---
+
+<a id="核心功能"></a>
 
 ## 核心功能（基于 AIHOT 的科研定制扩展）
 
@@ -74,20 +78,25 @@
 ```bash
 git clone https://github.com/Biols0208/EvoBioRadar.git
 cd EvoBioRadar
-cp .env.example .env
+node scripts/init-env.ts --llm-key your-api-key
 ```
-编辑 `.env`，填写基础必填项：
+`init-env.ts` 会从 `.env.example` 生成 `.env`，并自动填充随机 `SESSION_SECRET`、`IMG_PROXY_SIGN_SECRET` 与 `POSTGRES_PASSWORD`（宿主机未安装 Node.js 时可改用 `cp .env.example .env`，并用 `openssl rand -hex 32` 生成上述两项签名密钥）。
+
+编辑 `.env`，确认以下关键项（生产模式缺少 `SESSION_SECRET` 或 `IMG_PROXY_SIGN_SECRET` 会拒绝启动）：
 ```env
 SITE_URL=http://localhost:3000
+SESSION_SECRET=replace-with-openssl-rand-hex-32
+IMG_PROXY_SIGN_SECRET=replace-with-openssl-rand-hex-32
 POSTGRES_PASSWORD=change-me-strong-password
 
+COLLECT_ENABLED=true
 MODEL_CALLS_ENABLED=true
 LLM_BASE_URL=https://api.deepseek.com/v1
 LLM_API_KEY=your-api-key
 LLM_MODEL=deepseek-flash
 LLM_EXTRA_JSON={"thinking":{"type":"disabled"}}
 
-# 外部采集脚本推送密钥（至少 16 位）
+# 外部采集脚本推送密钥（至少 16 位；启用 collector 容器或 Python 采集脚本时必填）
 INGEST_TOKEN=replace-with-at-least-16-random-chars
 
 # 可选：中国大陆可填写自己的 Docker 镜像代理地址
@@ -95,6 +104,8 @@ INGEST_TOKEN=replace-with-at-least-16-random-chars
 # PYTHON_IMAGE=your-mirror.example.com/library/python:3.12-slim
 # POSTGRES_IMAGE=your-mirror.example.com/library/postgres:17-alpine
 # CADDY_IMAGE=your-mirror.example.com/library/caddy:2-alpine
+# 注：Dockerfile 默认使用清华 APT 源与 npmmirror；海外服务器构建可传：
+#   docker compose build --build-arg APT_MIRROR="" --build-arg NPM_REGISTRY="https://registry.npmjs.org"
 ```
 
 ### 2. 启动服务
@@ -110,7 +121,7 @@ docker compose -f docker-compose.yml -f docker-compose.macmini.yml up -d --build
 ### 3. 导入脱敏公共文献种子库（可选）
 若从 Releases 获取了 `evobioradar_public_literature_seed.sql.gz`（仅含公开论文元数据、主题趋势、软件/数据资源与 PI 公开轨迹，不含任何个人数据或密钥）：
 ```bash
-gunzip -c evobioradar_public_literature_seed.sql.gz | docker compose exec -T db psql -U aihot -d aihot
+gunzip -c evobioradar_public_literature_seed.sql.gz | docker compose exec -T db psql -v ON_ERROR_STOP=1 -U aihot -d aihot
 ```
 
 ---
@@ -134,7 +145,7 @@ EvoBioRadar 将**学科知识与工程代码解耦**。只需调整以下 6 处�
 
 ```text
 .
-├── apps/               # Web 前端（React Router v7）、API 服务（Fastify）、Worker 后台任务
+├── apps/               # Web 前端（React Router v8）、API 服务（Fastify，生产内嵌 SSR）、Worker 后台任务
 ├── packages/           # 共享契约与核心后端引擎（沿用并扩展自 AIHOT）
 ├── modules/evobio/     # EvoBioRadar 核心科研扩展（后端 API、定时任务、页面、迁移 0310+）
 ├── collectors/         # 零第三方依赖 Python 采集器（PubMed、NCBI Datasets、EvolDir、IMAP 邮件）
@@ -151,6 +162,7 @@ EvoBioRadar 将**学科知识与工程代码解耦**。只需调整以下 6 处�
 - [`docs/architecture.md`](docs/architecture.md) · [`docs/selection.md`](docs/selection.md) · [`docs/sources.md`](docs/sources.md) — 底层引擎文档（来自上游 AIHOT）
 
 常用维护脚本：
+- `bash scripts/deploy-macmini.sh` — 开发机向 Mac mini 增量同步与容器重建（自动保护远端 `.env` 与 `.data/`）
 - `bash scripts/export-share-bundle.sh --check` — 隐私泄密扫描
 - `bash scripts/export-share-bundle.sh --db-only` — 仅导出脱敏公共文献种子库
 - `bash scripts/publish-github.sh` — 脱敏导出并发布到独立 GitHub 目录的交互向导
