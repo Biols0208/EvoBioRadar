@@ -23,7 +23,7 @@ import {
 } from "@aihot/web/components/ui/ProjectAttachButton";
 import { QuickNotePopover } from "@aihot/web/components/ui/QuickNotePopover";
 import type { Screen } from "@aihot/web/components/shell/screens";
-import { readJsonSafe, resolveEvobioDemandResponse, ssrCookieHeaders } from "./client-utils";
+import { downloadTextFile, readJsonSafe, resolveEvobioDemandResponse, ssrCookieHeaders } from "./client-utils";
 import { WriteProtectUnlockBanner } from "./WriteProtectUnlockBanner";
 import type {
   ClipItem,
@@ -205,6 +205,7 @@ export default function MyResearchPage() {
   });
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [mobileListOpen, setMobileListOpen] = useState(false);
 
   // Create project form
   const [showNewProj, setShowNewProj] = useState(false);
@@ -1085,7 +1086,7 @@ export default function MyResearchPage() {
         </p>
       </header>
 
-      <nav className="flex flex-wrap gap-2 border-b border-line-soft pb-2.5 text-ui-caption-lg">
+      <nav className="flex gap-2 overflow-x-auto border-b border-line-soft pb-2.5 text-ui-caption-lg sm:flex-wrap">
         {([
           ["papers", `论文写作与投稿 (${paperProjects.length})`],
           ["grants", `基金申报与在研 (${grantProjects.length})`],
@@ -1097,12 +1098,13 @@ export default function MyResearchPage() {
             type="button"
             onClick={() => {
               setTab(key);
+              setMobileListOpen(false);
               setEditingProj(false);
               setShowStageLogForm(false);
               setThinkResult(null);
               setThinkError(null);
             }}
-            className={`rounded-full px-3.5 py-1.5 font-medium transition-colors ${
+            className={`shrink-0 rounded-full px-3.5 py-1.5 font-medium transition-colors ${
               tab === key ? "bg-ink text-bg" : "border border-line bg-surface text-ink-2 hover:text-ink"
             }`}
           >
@@ -1192,7 +1194,7 @@ export default function MyResearchPage() {
           )}
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-[296px_minmax(0,1fr)]">
-            <aside className="space-y-3 lg:sticky lg:top-4 lg:self-start">
+            <aside className={`${activeProject && !mobileListOpen && !showNewProj ? "hidden lg:block" : "block"} space-y-3 lg:sticky lg:top-4 lg:self-start`}>
               <div className="space-y-2">
                 <button
                   type="button"
@@ -1248,6 +1250,7 @@ export default function MyResearchPage() {
                         type="button"
                         onClick={() => {
                           setActiveProjId(p.id);
+                          setMobileListOpen(false);
                           setEditingProj(false);
                           setShowStageLogForm(false);
                           setThinkResult(null);
@@ -1318,6 +1321,26 @@ export default function MyResearchPage() {
                     : "点击左侧模板建起基金申报或在研项目工作台，即可按角色归拢立项证据、方法与数据资源，并用 DeepSeek 思考模式做函评诊断。"}
                 </div>
               ) : (
+                <>
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-line bg-surface px-3 py-2 text-ui-caption lg:hidden">
+                  <button
+                    type="button"
+                    onClick={() => setMobileListOpen((v) => !v)}
+                    className="font-medium text-accent"
+                  >
+                    {mobileListOpen ? "▴ 收起项目列表" : `← 切换项目 (${displayedProjects.length})`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      applyTemplate(tab === "papers" ? "paper" : "nsfc");
+                      setMobileListOpen(true);
+                    }}
+                    className="shrink-0 rounded-full border border-line bg-bg px-2.5 py-0.5 font-medium text-ink-2"
+                  >
+                    + 新建{tab === "papers" ? "稿件" : "项目"}
+                  </button>
+                </div>
                 <section className="card space-y-4 border-accent/30 p-4 lg:p-5">
                   <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line-soft pb-3">
                     <div className="min-w-0 space-y-1">
@@ -1381,7 +1404,7 @@ export default function MyResearchPage() {
                   </div>
 
                   {/* Compact 6-panel project sub-navigation */}
-                  <div className="flex flex-wrap items-center gap-1.5 border-b border-line-soft pb-2.5 text-ui-caption">
+                  <div className="flex items-center gap-1.5 overflow-x-auto border-b border-line-soft pb-2.5 text-ui-caption sm:flex-wrap">
                     {([
                       ["overview", "概览与雷达"],
                       ["materials", `素材与矩阵 (${activeItems.length})`],
@@ -1394,7 +1417,7 @@ export default function MyResearchPage() {
                         key={key}
                         type="button"
                         onClick={() => setProjSubTab(key)}
-                        className={`rounded-full px-3 py-1 font-medium transition-colors ${
+                        className={`shrink-0 rounded-full px-3 py-1 font-medium transition-colors ${
                           projSubTab === key ? "bg-ink text-bg" : "border border-line bg-bg text-ink-2 hover:text-ink"
                         }`}
                       >
@@ -2121,6 +2144,7 @@ export default function MyResearchPage() {
                   </div>
                   )}
                 </section>
+                </>
               )}
             </div>
           </div>
@@ -2139,7 +2163,7 @@ export default function MyResearchPage() {
                 <option value="grant">基金思路</option>
                 <option value="experiment">分析/实验</option>
               </select>
-              <select value={nProjectId} onChange={(e) => setNProjectId(e.target.value)} className="rounded-lg border border-line bg-bg px-2 py-1.5 text-ink">
+              <select value={nProjectId} onChange={(e) => setNProjectId(e.target.value)} className="min-w-0 max-w-full rounded-lg border border-line bg-bg px-2 py-1.5 text-ink">
                 <option value="">不绑定特定项目</option>
                 {ws.projects.map((p) => (
                   <option key={p.id} value={p.id}>绑定：{p.title}</option>
@@ -2164,7 +2188,7 @@ export default function MyResearchPage() {
               <option value="grant">基金思路</option>
               <option value="experiment">分析/实验</option>
             </select>
-            <select value={noteFilterProj} onChange={(e) => setNoteFilterProj(e.target.value)} className="rounded-full border border-line bg-surface px-3 py-1 text-ink-2">
+            <select value={noteFilterProj} onChange={(e) => setNoteFilterProj(e.target.value)} className="min-w-0 max-w-full rounded-full border border-line bg-surface px-3 py-1 text-ink-2">
               <option value="all">全部项目</option>
               <option value="__none__">未绑定项目</option>
               {ws.projects.map((p) => (
@@ -2194,7 +2218,7 @@ export default function MyResearchPage() {
                     value={promoteTargetProj}
                     onChange={(e) => setPromoteTargetProj(e.target.value)}
                     aria-label="转为笔记的目标项目"
-                    className="rounded-full border border-line bg-surface px-2.5 py-0.5 text-ink"
+                    className="min-w-0 max-w-full rounded-full border border-line bg-surface px-2.5 py-0.5 text-ink"
                   >
                     <option value="">当前活跃项目（{activeProject?.title ?? "不绑定"}）</option>
                     <option value="__none__">不绑定项目（独立笔记）</option>
@@ -2309,7 +2333,7 @@ export default function MyResearchPage() {
       {/* TAB 3: UPGRADED 2-COL SMART RECOMMENDATIONS */}
       {tab === "recommend" && (
         <div className="space-y-4">
-          <nav className="flex flex-wrap gap-2">
+          <nav className="flex gap-2 overflow-x-auto pb-0.5 sm:flex-wrap sm:pb-0">
             {STRATEGY_TABS.map((st) => {
               const active = data.strategy === st.key;
               const count = st.key === "all" ? totalRecommend : data.counts[st.key];
@@ -2317,7 +2341,7 @@ export default function MyResearchPage() {
                 <Link
                   key={st.key}
                   to={st.key === "all" ? "/my-research?tab=recommend" : `/my-research?tab=recommend&strategy=${st.key}`}
-                  className={`rounded-full px-3 py-1.5 text-ui-caption-lg font-medium transition-colors ${
+                  className={`shrink-0 rounded-full px-3 py-1.5 text-ui-caption-lg font-medium transition-colors ${
                     active ? "bg-ink text-bg" : "border border-line bg-surface text-ink-2 hover:text-ink"
                   }`}
                 >

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useLoaderData } from "react-router";
 import { apiGet } from "@aihot/web/lib/api.server";
+import { tryCopyText } from "@aihot/web/lib/clipboard";
 import { Link } from "@aihot/web/lib/link";
 import { L } from "@aihot/web/lib/i18n";
 import { PhoneBar } from "@aihot/web/components/shell/PhoneBar";
@@ -212,8 +213,17 @@ export default function CalibrationPage() {
         </div>
 
         <div className="rounded-lg bg-bg-sunk px-3 py-2 text-ui-caption text-ink-2">
-          <div className="font-medium text-ink-3">本地运行 AIHOT SelectBench 命令：</div>
-          <code className="mono mt-1 block overflow-x-auto text-ink">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium text-ink-3">本地运行 SelectBench 命令：</span>
+            <button
+              type="button"
+              onClick={() => void tryCopyText("python3 analysis/export_selectbench_gold.py --base-url http://127.0.0.1:3000 && node --env-file=.env scripts/eval-selection.ts --gold .data/evobio-gold.jsonl").then((ok) => setMessage(ok ? "已复制 SelectBench 命令。" : "复制失败，请手动复制。"))}
+              className="shrink-0 rounded border border-line bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-2 hover:border-accent hover:text-accent"
+            >
+              复制命令
+            </button>
+          </div>
+          <code className="mono mt-1 block overflow-x-auto whitespace-nowrap text-ink">
             python3 analysis/export_selectbench_gold.py --base-url http://127.0.0.1:3000 &amp;&amp; node --env-file=.env scripts/eval-selection.ts --gold .data/evobio-gold.jsonl
           </code>
         </div>

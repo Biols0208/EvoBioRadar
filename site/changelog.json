@@ -1,6 +1,18 @@
 {
-  "latestVersion": "2027-01-02T17:30",
+  "latestVersion": "2027-01-02T21:00",
   "releases": [
+    {
+      "date": "2027-01-02",
+      "time": "21:00",
+      "kind": "修复",
+      "title": "EvoBioRadar V9.40 修复热点与剪藏页面崩溃，成批优化深层子模块手机端显示与交互",
+      "body": [
+        "修复 /hot（apps/web/app/routes/hot.tsx）meta() 中 breadcrumbLd 参数顺序写反与 jsonLd 字段名错误导致的整页崩溃；补齐 /clips（modules/evobio/web/clips.tsx）缺失的 useMemo 导入修复收集箱白屏；补齐研究工作台（modules/evobio/web/my-research.tsx）缺失的 downloadTextFile 导入修复笔记导出。",
+        "研究工作台与深层面板手机端优化：my-research.tsx 在 < lg 屏幕支持项目列表与详情视图切换，主/子 Tab 与推荐策略条窄屏单行横滑，项目下拉框防长标题撑破；ProjectMatrixAndBibPanel.tsx 文献证据矩阵在 < md 渲染纵向卡片视图；MethodsDataLedgerPanel.tsx 生信台账补齐 min-w-0 与长命令横滑换行。",
+        "剪藏收集箱、趋势与 PI 追踪移动端优化：clips.tsx 手机端左上角返回修正为 /more，默认折叠录入表单并向手机端开放阅读抽屉「下载 .md」；trends.tsx 共现图窄屏保留可读最小宽度横向拖看、周期柱状图补触屏点击切换、选中方向自动定位并保留筛选条件；labs.tsx 推荐 PI 区默认折叠、领域胶囊单行横滑、年度柱状图支持点击查看数值、详情关闭保留筛选并新增底部返回按钮。",
+        "抽屉气泡与工具页细节加固：QuickPeekDrawer.tsx 长 DOI 自动折行、无上下篇时隐藏灰显翻页键、手机端空批注框默认折叠；ProjectAttachButton 与 QuickNotePopover 支持 placement=top 在抽屉底栏向上弹出避免横屏裁剪；console.tsx 预算表冻结首列并修复微信预览顶栏挤压；ItemIntelligencePanel / software / calibration / versions / archive 完成窄屏防溢出与命令一键复制。"
+      ]
+    },
     {
       "date": "2027-01-02",
       "time": "17:30",

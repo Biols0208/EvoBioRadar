@@ -615,12 +615,12 @@ export default function SoftwarePage() {
       )}
       {msg && <p className="mb-4 rounded-lg bg-bg-sunk px-3 py-2 text-ui-caption-lg text-ink-2">{msg}</p>}
 
-      <div className="mb-3 flex flex-wrap gap-2">
+      <div className="mb-3 flex gap-2 overflow-x-auto pb-0.5 sm:flex-wrap sm:pb-0">
         {MODE_TABS.map((m) => (
           <Link
             key={m.key}
             to={buildHref(m.key, "all", { sort: m.key === "github_top" ? "stars" : "release", coreOnly: data.coreOnly })}
-            className={`rounded-full px-3 py-1.5 text-ui-caption-lg font-medium transition-colors ${
+            className={`shrink-0 rounded-full px-3 py-1.5 text-ui-caption-lg font-medium transition-colors ${
               data.mode === m.key ? "bg-ink text-bg" : "border border-line bg-surface text-ink-2 hover:text-ink"
             }`}
           >
@@ -672,10 +672,10 @@ export default function SoftwarePage() {
         </button>
       </div>
 
-      <div className="mb-5 flex flex-wrap gap-1.5">
+      <div className="mb-5 flex gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:pb-0">
         <Link
           to={buildHref(data.mode, "all", { q: data.q, sort: data.sort, coreOnly: data.coreOnly })}
-          className={`chip ${data.category === "all" ? "border-ink text-ink" : ""}`}
+          className={`chip shrink-0 ${data.category === "all" ? "border-ink text-ink" : ""}`}
         >
           全部分类
         </Link>
@@ -683,7 +683,7 @@ export default function SoftwarePage() {
           <Link
             key={cat.key}
             to={buildHref(data.mode, cat.key, { q: data.q, sort: data.sort, coreOnly: data.coreOnly })}
-            className={`chip ${data.category === cat.key ? "border-ink text-ink" : ""}`}
+            className={`chip shrink-0 ${data.category === cat.key ? "border-ink text-ink" : ""}`}
           >
             {cat.label}
           </Link>

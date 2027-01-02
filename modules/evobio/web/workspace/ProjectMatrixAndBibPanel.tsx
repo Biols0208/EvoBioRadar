@@ -279,57 +279,100 @@ export function ProjectMatrixAndBibPanel({
       ) : rows.length === 0 ? (
         <p className="rounded-lg border border-dashed border-line p-5 text-center text-ink-4">暂无素材，可通过上方 DOI 直添或站内搜索直接归入。</p>
       ) : (
-        <div className="overflow-x-auto rounded-lg border border-line-soft bg-surface">
-          <table className="w-full min-w-[780px] border-collapse text-left text-[12px]">
-            <thead>
-              <tr className="border-b border-line bg-bg-sunk/50 text-ink-3">
-                <th className="w-[82px] px-2.5 py-2 font-semibold">角色</th>
-                <th className="w-[240px] px-2.5 py-2 font-semibold">文献 / 期刊 / 年份</th>
-                <th className="px-2.5 py-2 font-semibold">研究设计 / 方法</th>
-                <th className="px-2.5 py-2 font-semibold">主要发现</th>
-                <th className="px-2.5 py-2 font-semibold">局限 / 证据边界</th>
-                <th className="w-[150px] px-2.5 py-2 font-semibold">对本课题用处</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => (
-                <tr key={r.itemId} className="border-b border-line-soft align-top last:border-b-0">
-                  <td className="px-2.5 py-2">
+        <>
+          <ul className="space-y-2.5 md:hidden">
+            {rows.map((r) => {
+              const limits = [r.limitations, r.evidenceBoundary].filter(Boolean).join(" / ");
+              return (
+                <li key={r.itemId} className="space-y-1.5 rounded-lg border border-line-soft bg-surface p-3 text-[12px]">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <span className={`inline-block rounded-full border px-1.5 py-0 text-[10px] ${roleMeta[r.role].cls}`}>
                       {roleMeta[r.role].label}
                     </span>
-                  </td>
-                  <td className="space-y-1 px-2.5 py-2">
-                    {r.url?.startsWith("/") ? (
-                      <Link to={r.url} className="line-clamp-2 font-medium text-ink hover:text-accent">{r.title}</Link>
-                    ) : r.url ? (
-                      <a href={r.url} target="_blank" rel="noopener noreferrer" className="line-clamp-2 font-medium text-ink hover:text-accent">{r.title}</a>
-                    ) : (
-                      <span className="line-clamp-2 font-medium text-ink">{r.title}</span>
-                    )}
-                    <div className="num text-[10px] text-ink-4">
-                      {r.journal || r.sourceName || r.itemKind} {r.year ? `· ${r.year}` : ""} {r.doi ? `· ${r.doi}` : ""}
-                    </div>
-                    {r.versionStatus === "preprint_and_published" && (
-                      <button
-                        type="button"
-                        disabled={upgradingId === r.itemId}
-                        onClick={() => void handleUpgradePreprint(r.itemId)}
-                        className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 hover:bg-emerald-500/25 dark:text-emerald-300"
-                      >
-                        {upgradingId === r.itemId ? "更新中..." : "已转正 · 更新正式引用"}
-                      </button>
-                    )}
-                  </td>
-                  <td className="px-2.5 py-2 leading-relaxed text-ink-2">{r.studyDesign || "—"}</td>
-                  <td className="px-2.5 py-2 leading-relaxed text-ink-2">{r.coreFindings || r.summary?.slice(0, 140) || "—"}</td>
-                  <td className="px-2.5 py-2 leading-relaxed text-ink-3">{[r.limitations, r.evidenceBoundary].filter(Boolean).join(" / ") || "—"}</td>
-                  <td className="px-2.5 py-2 leading-relaxed text-ink-2">{r.takeaway || "—"}</td>
+                    <span className="num text-[10px] text-ink-4">
+                      {r.journal || r.sourceName || r.itemKind}{r.year ? ` · ${r.year}` : ""}
+                    </span>
+                  </div>
+                  {r.url?.startsWith("/") ? (
+                    <Link to={r.url} className="line-clamp-2 font-medium text-ink hover:text-accent">{r.title}</Link>
+                  ) : r.url ? (
+                    <a href={r.url} target="_blank" rel="noopener noreferrer" className="line-clamp-2 font-medium text-ink hover:text-accent">{r.title}</a>
+                  ) : (
+                    <span className="line-clamp-2 font-medium text-ink">{r.title}</span>
+                  )}
+                  {r.doi && <div className="mono break-all text-[10px] text-ink-4">{r.doi}</div>}
+                  {r.versionStatus === "preprint_and_published" && (
+                    <button
+                      type="button"
+                      disabled={upgradingId === r.itemId}
+                      onClick={() => void handleUpgradePreprint(r.itemId)}
+                      className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 hover:bg-emerald-500/25 dark:text-emerald-300"
+                    >
+                      {upgradingId === r.itemId ? "更新中..." : "已转正 · 更新正式引用"}
+                    </button>
+                  )}
+                  <dl className="space-y-1 border-t border-line-soft pt-1.5 text-[11px] leading-relaxed">
+                    {r.studyDesign && <div><dt className="inline font-semibold text-ink-3">设计：</dt><dd className="inline text-ink-2">{r.studyDesign}</dd></div>}
+                    {(r.coreFindings || r.summary) && <div><dt className="inline font-semibold text-ink-3">发现：</dt><dd className="inline text-ink-2">{r.coreFindings || r.summary?.slice(0, 140)}</dd></div>}
+                    {limits && <div><dt className="inline font-semibold text-ink-3">局限：</dt><dd className="inline text-ink-3">{limits}</dd></div>}
+                    {r.takeaway && <div><dt className="inline font-semibold text-accent">用处：</dt><dd className="inline text-ink-2">{r.takeaway}</dd></div>}
+                  </dl>
+                </li>
+              );
+            })}
+          </ul>
+          <div className="hidden overflow-x-auto rounded-lg border border-line-soft bg-surface md:block">
+            <table className="w-full min-w-[780px] border-collapse text-left text-[12px]">
+              <thead>
+                <tr className="border-b border-line bg-bg-sunk/50 text-ink-3">
+                  <th className="w-[82px] px-2.5 py-2 font-semibold">角色</th>
+                  <th className="w-[240px] px-2.5 py-2 font-semibold">文献 / 期刊 / 年份</th>
+                  <th className="px-2.5 py-2 font-semibold">研究设计 / 方法</th>
+                  <th className="px-2.5 py-2 font-semibold">主要发现</th>
+                  <th className="px-2.5 py-2 font-semibold">局限 / 证据边界</th>
+                  <th className="w-[150px] px-2.5 py-2 font-semibold">对本课题用处</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.itemId} className="border-b border-line-soft align-top last:border-b-0">
+                    <td className="px-2.5 py-2">
+                      <span className={`inline-block rounded-full border px-1.5 py-0 text-[10px] ${roleMeta[r.role].cls}`}>
+                        {roleMeta[r.role].label}
+                      </span>
+                    </td>
+                    <td className="space-y-1 px-2.5 py-2">
+                      {r.url?.startsWith("/") ? (
+                        <Link to={r.url} className="line-clamp-2 font-medium text-ink hover:text-accent">{r.title}</Link>
+                      ) : r.url ? (
+                        <a href={r.url} target="_blank" rel="noopener noreferrer" className="line-clamp-2 font-medium text-ink hover:text-accent">{r.title}</a>
+                      ) : (
+                        <span className="line-clamp-2 font-medium text-ink">{r.title}</span>
+                      )}
+                      <div className="num text-[10px] text-ink-4">
+                        {r.journal || r.sourceName || r.itemKind} {r.year ? `· ${r.year}` : ""} {r.doi ? `· ${r.doi}` : ""}
+                      </div>
+                      {r.versionStatus === "preprint_and_published" && (
+                        <button
+                          type="button"
+                          disabled={upgradingId === r.itemId}
+                          onClick={() => void handleUpgradePreprint(r.itemId)}
+                          className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 hover:bg-emerald-500/25 dark:text-emerald-300"
+                        >
+                          {upgradingId === r.itemId ? "更新中..." : "已转正 · 更新正式引用"}
+                        </button>
+                      )}
+                    </td>
+                    <td className="px-2.5 py-2 leading-relaxed text-ink-2">{r.studyDesign || "—"}</td>
+                    <td className="px-2.5 py-2 leading-relaxed text-ink-2">{r.coreFindings || r.summary?.slice(0, 140) || "—"}</td>
+                    <td className="px-2.5 py-2 leading-relaxed text-ink-3">{[r.limitations, r.evidenceBoundary].filter(Boolean).join(" / ") || "—"}</td>
+                    <td className="px-2.5 py-2 leading-relaxed text-ink-2">{r.takeaway || "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
     </section>
   );

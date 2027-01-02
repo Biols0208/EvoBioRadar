@@ -78,6 +78,8 @@ export function ProjectAttachButton({
   defaultRole = "evidence",
   compact = true,
   ultraCompact = false,
+  placement = "bottom",
+  align = "right",
 }: {
   itemKey: string;
   itemKind?: string;
@@ -87,6 +89,8 @@ export function ProjectAttachButton({
   defaultRole?: ItemRole;
   compact?: boolean;
   ultraCompact?: boolean;
+  placement?: "bottom" | "top";
+  align?: "left" | "right";
 }) {
   const [open, setOpen] = useState(false);
   const [, setTick] = useState(0);
@@ -247,7 +251,7 @@ export function ProjectAttachButton({
               e.preventDefault();
               e.stopPropagation();
             }}
-            className="fixed inset-x-3 bottom-[max(16px,env(safe-area-inset-bottom))] z-[60] max-h-[78dvh] space-y-2.5 overflow-y-auto rounded-2xl border border-line bg-surface p-3.5 text-left text-ui-caption shadow-2xl sm:absolute sm:inset-x-auto sm:bottom-auto sm:right-0 sm:top-full sm:z-50 sm:mt-1.5 sm:max-h-none sm:w-[290px] sm:max-w-[calc(100vw-2rem)] sm:rounded-xl sm:p-3 sm:shadow-xl"
+            className={`fixed inset-x-3 bottom-[max(16px,env(safe-area-inset-bottom))] z-[60] max-h-[78dvh] space-y-2.5 overflow-y-auto rounded-2xl border border-line bg-surface p-3.5 text-left text-ui-caption shadow-2xl sm:absolute sm:inset-x-auto ${align === "left" ? "sm:left-0 sm:right-auto" : "sm:right-0 sm:left-auto"} ${placement === "top" ? "sm:bottom-full sm:top-auto sm:mb-1.5" : "sm:bottom-auto sm:top-full sm:mt-1.5"} sm:z-50 sm:max-h-none sm:w-[290px] sm:max-w-[calc(100vw-2rem)] sm:rounded-xl sm:p-3 sm:shadow-xl`}
           >
             <div className="flex items-center justify-between">
               <span className="font-semibold text-ink">归入项目 / 基金</span>
@@ -297,7 +301,7 @@ export function ProjectAttachButton({
               <select
                 value={selectedId}
                 onChange={(e) => setSelectedId(e.target.value)}
-                className="w-full rounded-lg border border-line bg-bg px-2 py-1.5 text-ink"
+                className="w-full min-w-0 max-w-full rounded-lg border border-line bg-bg px-2 py-1.5 text-ink"
               >
                 {choices.map((c) => (
                   <option key={c.id} value={c.id}>

@@ -274,7 +274,7 @@ export default function VersionsPage() {
                     <div className="flex flex-1 flex-col items-center px-1">
                       <div className={`h-0.5 w-full ${isUpgraded ? "bg-emerald-500/70" : "bg-line"}`} />
                       {typeof item.lagDays === "number" && (
-                        <span className="num mt-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                        <span className="num mt-0.5 whitespace-nowrap text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
                           {item.lagDays} 天
                         </span>
                       )}

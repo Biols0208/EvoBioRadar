@@ -442,7 +442,7 @@ export default function ConsolePage() {
         )}
       </header>
 
-      <nav className="flex flex-wrap gap-2">
+      <nav className="flex gap-2 overflow-x-auto pb-1 sm:flex-wrap sm:pb-0">
         {([
           ["tokens", "Token 与预算"],
           ["sources", `信源管理 (${sources.length})`],
@@ -453,7 +453,7 @@ export default function ConsolePage() {
             key={key}
             type="button"
             onClick={() => switchTab(key)}
-            className={`rounded-full px-3.5 py-1.5 text-ui-caption-lg font-medium transition-colors ${
+            className={`shrink-0 rounded-full px-3.5 py-1.5 text-ui-caption-lg font-medium transition-colors ${
               tab === key ? "bg-ink text-bg" : "border border-line bg-surface text-ink-2 hover:text-ink"
             }`}
           >
@@ -639,7 +639,7 @@ export default function ConsolePage() {
               <table className="w-full min-w-[600px] text-left text-ui-caption">
                 <thead>
                   <tr className="border-b border-line text-ink-4">
-                    <th className="py-2 pr-3">服务</th>
+                    <th className="sticky left-0 z-10 bg-surface py-2 pr-3">服务</th>
                     <th className="py-2 pr-3">近1h/24h已用</th>
                     <th className="py-2 pr-2">每分钟上限</th>
                     <th className="py-2 pr-2">每小时上限</th>
@@ -652,7 +652,7 @@ export default function ConsolePage() {
                     const draft = budgetDrafts[b.service] ?? { perMinute: String(b.perMinute), perHour: String(b.perHour), perDay: String(b.perDay) };
                     return (
                       <tr key={b.service} className="border-b border-line-soft last:border-0">
-                        <td className="py-2 pr-3">
+                        <td className="sticky left-0 z-10 bg-surface py-2 pr-3">
                           <div className="font-medium text-ink">{b.service}</div>
                           {b.note && <div className="text-ink-4">{b.note}</div>}
                         </td>
@@ -873,14 +873,14 @@ export default function ConsolePage() {
                     </span>
                   )}
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="text-[11px] text-ink-4">
                     节点 {wechatPreview.counts.deadlines} · PI/转正 {wechatPreview.counts.piAndUpgrades} · 必读 {wechatPreview.counts.mustRead} · 热点 {wechatPreview.counts.hotAlerts} · 软/数 {wechatPreview.counts.updates}
                   </span>
                   <button
                     type="button"
                     onClick={() => void copyText(wechatPreview.markdown).then(() => setWechatResult("已复制早报 Markdown。"))}
-                    className="rounded border border-line bg-surface px-2 py-0.5 text-[11px] text-ink-2 hover:border-accent hover:text-accent"
+                    className="shrink-0 rounded border border-line bg-surface px-2 py-0.5 text-[11px] text-ink-2 hover:border-accent hover:text-accent"
                   >
                     复制 MD
                   </button>

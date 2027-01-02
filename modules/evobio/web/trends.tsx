@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useLoaderData } from "react-router";
 import { apiGet, cachedPage } from "@aihot/web/lib/api.server";
 import { pageReuse } from "@aihot/web/lib/page-reuse";
@@ -223,7 +223,7 @@ function HorizonComparisonSvg({ horizons }: { horizons: NonNullable<ResearchTren
           const curH = r.m.currentCount > 0 ? Math.max(3, Math.round((r.m.currentCount / maxVal) * chartH)) : 1;
           const isHover = hoverKey === r.key;
           return (
-            <g key={r.key} className="cursor-pointer" onMouseEnter={() => setHoverKey(r.key)}>
+            <g key={r.key} className="cursor-pointer" onMouseEnter={() => setHoverKey(r.key)} onClick={() => setHoverKey(r.key)}>
               <rect x={padX + idx * groupW} y={padTop} width={groupW} height={chartH + padBottom} fill="transparent" />
               <rect x={cx - barW - 2} y={padTop + chartH - prevH} width={barW} height={prevH} rx={2} fill="currentColor" className={isHover ? "text-slate-500" : "text-slate-300 dark:text-slate-600"} />
               <rect x={cx + 2} y={padTop + chartH - curH} width={barW} height={curH} rx={2} fill="currentColor" className={isHover ? "text-accent" : "text-accent/80"} />
@@ -280,7 +280,7 @@ function CooccurrenceSvg({
     <div className="overflow-x-auto rounded-xl border border-line-soft bg-surface p-2">
       <svg
         viewBox={`0 0 ${width} ${height}`}
-        className="mx-auto block w-full max-w-[760px]"
+        className="mx-auto block min-w-[600px] w-full max-w-[760px]"
         role="img"
         aria-label="研究主题共现关系网络"
       >
@@ -356,10 +356,16 @@ function CooccurrenceSvg({
 function SelectedTopicCard({
   topic,
   topicLink,
+  closeHref,
 }: {
   topic: ResearchTrendItem;
   topicLink?: { slug: string; name: string } | null;
+  closeHref: string;
 }) {
+  const cardRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    cardRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, [topic.slug]);
   const meta = STATUS_META[topic.status];
   const bars = [
     { label: "近 7 天", value: topic.count7d },
@@ -371,7 +377,7 @@ function SelectedTopicCard({
   const maxVal = Math.max(1, ...bars.map((b) => b.value));
 
   return (
-    <section className="card mb-6 space-y-4 border-accent/40 p-4 lg:p-5">
+    <section ref={cardRef} className="card mb-6 space-y-4 border-accent/40 p-4 lg:p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <div className="flex flex-wrap items-center gap-2">
@@ -408,7 +414,7 @@ function SelectedTopicCard({
           <Link to={`/all?q=${encodeURIComponent(topic.nameEn || topic.name)}`} className="font-medium text-accent hover:underline">
             去全部动态检索该方向 →
           </Link>
-          <Link to="/trends" className="text-ink-3 hover:text-ink">
+          <Link to={closeHref} className="text-ink-3 hover:text-ink">
             清除选中 ×
           </Link>
         </div>
@@ -705,6 +711,7 @@ export default function TrendsPage() {
         <SelectedTopicCard
           topic={trends.selectedTopic}
           topicLink={trendToTopic[trends.selectedTopic.slug] ?? null}
+          closeHref={buildTrendsUrl({ status: trends.status, source: trends.source, horizon: trends.horizon, topic: null })}
         />
       )}
 
@@ -786,7 +793,7 @@ export default function TrendsPage() {
             />
           </div>
 
-          <div className="flex flex-wrap gap-1.5 text-ui-caption">
+          <div className="flex gap-1.5 overflow-x-auto pb-0.5 text-ui-caption sm:flex-wrap sm:pb-0">
             {STATUS_TABS.map((tab) => {
               const active = trends.status === tab.key;
               const count = tab.key === "all" ? totalCount : trends.counts[tab.key];
@@ -794,7 +801,7 @@ export default function TrendsPage() {
                 <Link
                   key={tab.key}
                   to={buildTrendsUrl({ status: tab.key, source: trends.source, horizon: trends.horizon, topic: selectedSlug })}
-                  className={`rounded-md px-2 py-0.5 transition-colors ${
+                  className={`shrink-0 rounded-md px-2 py-0.5 transition-colors ${
                     active ? "bg-accent/15 font-medium text-accent" : "bg-bg-sunk/70 text-ink-3 hover:text-ink"
                   }`}
                 >

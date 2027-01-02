@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLoaderData, useRevalidator } from "react-router";
 import type { FeedItemSummary } from "@aihot/contracts/site";
 import { apiGet, clientReusePage } from "@aihot/web/lib/api.server";
@@ -561,7 +561,7 @@ function YearlyWorksSvg({ yearlyWorks }: { yearlyWorks: Record<string, number> }
           const y = padTop + chartH - h;
           const isHover = hoverIdx === idx;
           return (
-            <g key={year} className="cursor-pointer" onMouseEnter={() => setHoverIdx(idx)}>
+            <g key={year} className="cursor-pointer" onMouseEnter={() => setHoverIdx(idx)} onClick={() => setHoverIdx(idx)}>
               <rect x={padX + idx * slotW} y={padTop} width={slotW} height={chartH + padBottom} fill="transparent" />
               <rect x={x} y={y} width={barW} height={h} rx={3} fill="currentColor" className={isHover ? "text-accent" : "text-accent/75"} />
               <text x={x + barW / 2} y={Math.max(11, y - 4)} textAnchor="middle" fontSize={isHover ? 10 : 9} fontWeight={isHover ? 700 : 400} fill="currentColor" className={isHover ? "text-ink" : "text-ink-3"}>
@@ -633,6 +633,7 @@ function LabEvolutionTimelineSvg({ eras }: { eras: FocalLabDetail["topicEvolutio
 function LabDetailSection({
   lab,
   domains,
+  closeHref,
   busy,
   starredIds,
   onToggleWorkStar,
@@ -646,6 +647,7 @@ function LabDetailSection({
 }: {
   lab: FocalLabDetail;
   domains: Array<{ key: FocalLabDomain; label: string }>;
+  closeHref: string;
   busy: boolean;
   starredIds: ReadonlySet<string>;
   onToggleWorkStar: (w: LabWorkItem, piName: string) => void;
@@ -658,6 +660,10 @@ function LabDetailSection({
   onNotify: (text: string) => void;
 }) {
   const [openEras, setOpenEras] = useState<Record<string, boolean>>({});
+  const detailRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    detailRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [lab.slug]);
   const [editing, setEditing] = useState(false);
   const [showBibImport, setShowBibImport] = useState(false);
   const [bibText, setBibText] = useState("");
@@ -760,7 +766,7 @@ function LabDetailSection({
   };
 
   return (
-    <section className="card mb-6 min-w-0 space-y-4 border-accent/40 p-3.5 sm:space-y-5 sm:p-4 lg:p-5">
+    <section ref={detailRef} className="card mb-6 min-w-0 space-y-4 border-accent/40 p-3.5 sm:space-y-5 sm:p-4 lg:p-5">
       <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
         <div className="min-w-0 flex-1 break-words">
           <div className="flex flex-wrap items-center gap-2">
@@ -848,7 +854,7 @@ function LabDetailSection({
           <button type="button" disabled={busy} onClick={() => onRemove(lab.slug)} className="rounded-lg border border-line px-2.5 py-1 text-ink-3 hover:border-hot hover:text-hot disabled:opacity-50">
             移除/隐藏
           </button>
-          <Link to="/labs" className="ml-1 text-ui-caption-lg text-ink-3 hover:text-ink">
+          <Link to={closeHref} className="ml-1 text-ui-caption-lg text-ink-3 hover:text-ink">
             关闭 ×
           </Link>
         </div>
@@ -1125,6 +1131,11 @@ function LabDetailSection({
           </ul>
         </div>
       )}
+      <div className="flex justify-end border-t border-line-soft pt-3">
+        <Link to={closeHref} className="rounded-full border border-line bg-surface px-3 py-1 text-ui-caption font-medium text-ink-2 hover:border-accent hover:text-accent">
+          ↑ 收起详情 · 返回团队列表
+        </Link>
+      </div>
     </section>
   );
 }
@@ -1506,7 +1517,7 @@ export default function FocalLabsPage() {
 
   const hiddenLabs = data.hiddenLabs ?? [];
   const recommendedPis = data.recommendedPis ?? [];
-  const [showRecs, setShowRecs] = useState(true);
+  const [showRecs, setShowRecs] = useState(false);
   const [recBusyName, setRecBusyName] = useState<string | null>(null);
 
   const followRecommendedPi = async (rec: RecommendedPiCandidate) => {
@@ -1701,12 +1712,12 @@ export default function FocalLabsPage() {
       )}
       {msg && <p className="mb-4 rounded-lg bg-bg-sunk px-3 py-2 text-ui-caption-lg text-ink-2">{msg}</p>}
 
-      <nav className="mb-5 flex flex-wrap gap-2">
-        <Link to="/labs" className={`rounded-full px-3 py-1.5 text-ui-caption-lg font-medium transition-colors ${data.domain === "all" ? "bg-ink text-bg" : "border border-line bg-surface text-ink-2 hover:text-ink"}`}>
+      <nav className="mb-5 flex gap-2 overflow-x-auto pb-1 sm:flex-wrap sm:pb-0">
+        <Link to="/labs" className={`shrink-0 rounded-full px-3 py-1.5 text-ui-caption-lg font-medium transition-colors ${data.domain === "all" ? "bg-ink text-bg" : "border border-line bg-surface text-ink-2 hover:text-ink"}`}>
           全部团队 <span className="num ml-1 opacity-70">{totalLabs}</span>
         </Link>
         {data.domains.map((d) => (
-          <Link key={d.key} to={`/labs?domain=${d.key}`} className={`rounded-full px-3 py-1.5 text-ui-caption-lg font-medium transition-colors ${data.domain === d.key ? "bg-ink text-bg" : "border border-line bg-surface text-ink-2 hover:text-ink"}`}>
+          <Link key={d.key} to={`/labs?domain=${d.key}`} className={`shrink-0 rounded-full px-3 py-1.5 text-ui-caption-lg font-medium transition-colors ${data.domain === d.key ? "bg-ink text-bg" : "border border-line bg-surface text-ink-2 hover:text-ink"}`}>
             {d.label} <span className="num ml-1 opacity-70">{d.count}</span>
           </Link>
         ))}
@@ -1716,6 +1727,7 @@ export default function FocalLabsPage() {
         <LabDetailSection
           lab={data.selectedLab}
           domains={data.domains}
+          closeHref={data.domain !== "all" ? `/labs?domain=${encodeURIComponent(data.domain)}` : "/labs"}
           busy={busy}
           starredIds={starredIds}
           onToggleWorkStar={toggleWorkStar}

@@ -7,6 +7,7 @@ export function QuickNotePopover({
   placeholder = "写一句批注（支持 Cmd/Ctrl + Enter 保存）…",
   compact = true,
   align = "right",
+  placement = "bottom",
   triggerLabel,
   triggerClassName,
   children,
@@ -16,6 +17,7 @@ export function QuickNotePopover({
   placeholder?: string;
   compact?: boolean;
   align?: "left" | "right";
+  placement?: "bottom" | "top";
   triggerLabel?: string;
   triggerClassName?: string;
   children?: ReactNode;
@@ -134,7 +136,7 @@ export function QuickNotePopover({
               e.preventDefault();
               e.stopPropagation();
             }}
-            className={`fixed inset-x-3 bottom-[max(16px,env(safe-area-inset-bottom))] z-[60] space-y-2.5 rounded-2xl border border-line bg-surface p-3.5 text-left text-ui-caption shadow-2xl sm:absolute ${align === "left" ? "sm:left-0 sm:right-auto" : "sm:left-auto sm:right-0"} sm:bottom-auto sm:top-full sm:z-50 sm:mt-1.5 sm:w-[300px] sm:max-w-[calc(100vw-2rem)] sm:rounded-xl sm:p-3 sm:shadow-xl`}
+            className={`fixed inset-x-3 bottom-[max(16px,env(safe-area-inset-bottom))] z-[60] space-y-2.5 rounded-2xl border border-line bg-surface p-3.5 text-left text-ui-caption shadow-2xl sm:absolute ${align === "left" ? "sm:left-0 sm:right-auto" : "sm:left-auto sm:right-0"} ${placement === "top" ? "sm:bottom-full sm:top-auto sm:mb-1.5" : "sm:bottom-auto sm:top-full sm:mt-1.5"} sm:z-50 sm:w-[300px] sm:max-w-[calc(100vw-2rem)] sm:rounded-xl sm:p-3 sm:shadow-xl`}
           >
             <div className="flex items-center justify-between">
               <span className="font-semibold text-ink">{hasNote ? "修改批注" : "速写批注"}</span>

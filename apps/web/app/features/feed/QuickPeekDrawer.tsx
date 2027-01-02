@@ -43,6 +43,7 @@ export function QuickPeekDrawer({
   const [savedNote, setSavedNote] = useState<string | null>(null);
   const [noteMsg, setNoteMsg] = useState<string | null>(null);
   const [noteBusy, setNoteBusy] = useState(false);
+  const [mobileNoteOpen, setMobileNoteOpen] = useState(false);
   const noteDirtyRef = useRef(false);
 
   useEffect(() => {
@@ -50,6 +51,7 @@ export function QuickPeekDrawer({
     const ctrl = new AbortController();
     const initialNote = badge?.feedbackNote ?? "";
     noteDirtyRef.current = false;
+    setMobileNoteOpen(false);
     setLoading(true);
     setDetail(null);
     setInsights(null);
@@ -275,7 +277,7 @@ export function QuickPeekDrawer({
                   href={`https://doi.org/${doi}`}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="mono rounded-full border border-line-soft bg-bg-sunk/60 px-2 py-0.5 text-ink-2 hover:border-accent hover:text-accent"
+                  className="mono max-w-full break-all rounded-full border border-line-soft bg-bg-sunk/60 px-2 py-0.5 text-ink-2 hover:border-accent hover:text-accent"
                 >
                   DOI: {doi}
                 </a>
@@ -374,17 +376,27 @@ export function QuickPeekDrawer({
               </button>
             ))}
             <span className="ml-auto flex flex-wrap items-center gap-2">
+              {!mobileNoteOpen && !savedNote && !noteDraft && (
+                <button
+                  type="button"
+                  onClick={() => setMobileNoteOpen(true)}
+                  className="rounded-full border border-line bg-surface px-2.5 py-1 text-[11px] font-medium text-ink-2 sm:hidden"
+                >
+                  ✎ 批注
+                </button>
+              )}
               <ProjectAttachButton
                 itemKey={item.id}
                 itemKind="paper"
                 title={item.title}
                 url={`/items/${item.id}`}
                 sourceName={journal || item.source.name}
+                placement="top"
               />
               {noteMsg && <span className="text-accent">{noteMsg}</span>}
             </span>
           </div>
-          <div className="space-y-1">
+          <div className={`${mobileNoteOpen || savedNote || noteDraft ? "block" : "hidden sm:block"} space-y-1`}>
             {savedNote && (
               <div className="text-[11px] text-ink-4">已有批注 · 可直接修改（不会覆盖未保存内容，清空后点保存可移除）</div>
             )}
@@ -417,28 +429,30 @@ export function QuickPeekDrawer({
             </div>
           </div>
           <div className="flex items-center justify-between gap-2 border-t border-line-soft pt-2 sm:hidden">
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={!hasPrev}
-                onClick={onPrev}
-                className="inline-flex min-h-10 items-center rounded-lg border border-line bg-surface px-3 py-1.5 font-medium text-ink-2 active:bg-bg-sunk disabled:opacity-40"
-              >
-                ← 上一篇
-              </button>
-              <button
-                type="button"
-                disabled={!hasNext}
-                onClick={onNext}
-                className="inline-flex min-h-10 items-center rounded-lg border border-line bg-surface px-3 py-1.5 font-medium text-ink-2 active:bg-bg-sunk disabled:opacity-40"
-              >
-                下一篇 →
-              </button>
-            </div>
+            {(hasPrev || hasNext) && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={!hasPrev}
+                  onClick={onPrev}
+                  className="inline-flex min-h-10 items-center rounded-lg border border-line bg-surface px-3 py-1.5 font-medium text-ink-2 active:bg-bg-sunk disabled:opacity-40"
+                >
+                  ← 上一篇
+                </button>
+                <button
+                  type="button"
+                  disabled={!hasNext}
+                  onClick={onNext}
+                  className="inline-flex min-h-10 items-center rounded-lg border border-line bg-surface px-3 py-1.5 font-medium text-ink-2 active:bg-bg-sunk disabled:opacity-40"
+                >
+                  下一篇 →
+                </button>
+              </div>
+            )}
             <button
               type="button"
               onClick={onClose}
-              className="inline-flex min-h-10 items-center rounded-lg border border-line-strong bg-ink px-4 py-1.5 font-semibold text-bg active:opacity-85"
+              className="ml-auto inline-flex min-h-10 items-center rounded-lg border border-line-strong bg-ink px-4 py-1.5 font-semibold text-bg active:opacity-85"
             >
               ✕ 关闭返回
             </button>

@@ -585,7 +585,7 @@ export function ItemIntelligencePanel({ data, article }: { data: ItemIntelligenc
             <span className={`rounded-full px-2 py-0.5 font-medium ${metadata.isPreprint && metadata.versionStatus !== "preprint_and_published" ? "bg-amber-500/15 text-amber-700 dark:text-amber-300" : "bg-bg-sunk text-ink-2"}`}>
               {VERSION_LABEL[metadata.versionStatus] ?? metadata.versionStatus}
             </span>
-            {metadata.doi && <span className="mono text-ink-4">DOI: {metadata.doi}</span>}
+            {metadata.doi && <span className="mono break-all text-ink-4">DOI: {metadata.doi}</span>}
           </div>
         )}
       </div>
@@ -1022,7 +1022,7 @@ export function ItemIntelligencePanel({ data, article }: { data: ItemIntelligenc
                           <option value="grant">基金思路</option>
                           <option value="experiment">分析/实验</option>
                         </select>
-                        <select value={editNoteProjectId} onChange={(e) => setEditNoteProjectId(e.target.value)} className="w-full min-w-0 rounded border border-line bg-surface px-2 py-1 text-ink">
+                        <select value={editNoteProjectId} onChange={(e) => setEditNoteProjectId(e.target.value)} className="w-full min-w-0 max-w-full rounded border border-line bg-surface px-2 py-1 text-ink">
                           <option value="">不绑定项目</option>
                           {projectChoices.map((p) => <option key={p.id} value={p.id}>{p.title}</option>)}
                         </select>
@@ -1070,7 +1070,7 @@ export function ItemIntelligencePanel({ data, article }: { data: ItemIntelligenc
               <option value="grant">基金思路</option>
               <option value="experiment">分析/实验</option>
             </select>
-            <select value={noteProjectId} onChange={(e) => setNoteProjectId(e.target.value)} className="min-w-[160px] flex-1 rounded-lg border border-line bg-surface px-2 py-1.5 text-ink">
+            <select value={noteProjectId} onChange={(e) => setNoteProjectId(e.target.value)} className="min-w-0 max-w-full flex-1 rounded-lg border border-line bg-surface px-2 py-1.5 text-ink">
               <option value="">不绑定项目/基金（独立笔记）</option>
               {projectChoices.map((p) => <option key={p.id} value={p.id}>{p.title}</option>)}
             </select>

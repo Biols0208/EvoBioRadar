@@ -158,7 +158,7 @@ export function MethodsDataLedgerPanel({
       </div>
 
       <div className="grid gap-3 md:grid-cols-2">
-        <div className="space-y-1.5 rounded-lg border border-line-soft bg-surface p-3">
+        <div className="min-w-0 space-y-1.5 rounded-lg border border-line-soft bg-surface p-3">
           <div className="font-semibold text-ink-2">核心软件与参数（{software.length}）</div>
           {software.length === 0 ? (
             <p className="text-ink-4">暂无记录。</p>
@@ -173,14 +173,14 @@ export function MethodsDataLedgerPanel({
                     <button type="button" onClick={() => void persist(entries.filter((x) => x.id !== s.id))} className="text-ink-4 hover:text-hot">移除</button>
                   </div>
                   {s.speciesOrStep && <div className="text-[11px] text-ink-3">环节：{s.speciesOrStep}</div>}
-                  {s.paramsOrMetrics && <code className="mono block rounded bg-bg-sunk px-1.5 py-0.5 text-[11px] text-ink-2">{s.paramsOrMetrics}</code>}
+                  {s.paramsOrMetrics && <code className="mono block overflow-x-auto break-all rounded bg-bg-sunk px-1.5 py-0.5 text-[11px] text-ink-2">{s.paramsOrMetrics}</code>}
                 </li>
               ))}
             </ul>
           )}
         </div>
 
-        <div className="space-y-1.5 rounded-lg border border-line-soft bg-surface p-3">
+        <div className="min-w-0 space-y-1.5 rounded-lg border border-line-soft bg-surface p-3">
           <div className="font-semibold text-ink-2">样本与公共数据 Accession（{datasets.length}）</div>
           {datasets.length === 0 ? (
             <p className="text-ink-4">暂无记录。</p>
@@ -195,7 +195,7 @@ export function MethodsDataLedgerPanel({
                     <button type="button" onClick={() => void persist(entries.filter((x) => x.id !== d.id))} className="text-ink-4 hover:text-hot">移除</button>
                   </div>
                   {d.speciesOrStep && <div className="text-[11px] text-ink-3">{d.speciesOrStep}</div>}
-                  {d.paramsOrMetrics && <div className="num text-[11px] text-ink-2">QC：{d.paramsOrMetrics}</div>}
+                  {d.paramsOrMetrics && <div className="num break-words text-[11px] text-ink-2">QC：{d.paramsOrMetrics}</div>}
                 </li>
               ))}
             </ul>

@@ -1,6 +1,6 @@
 // EvoBioRadar V9.9 /clips: local inbox for WeChat OA articles (single quick-save + chat-log batch import),
 // ChatGPT/AI chat links & Markdown transcripts, local .md uploads, and web clips.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLoaderData } from "react-router";
 import { apiGet, clientReusePage } from "@aihot/web/lib/api.server";
 import { invalidatePageReuse, pageReuse } from "@aihot/web/lib/page-reuse";
@@ -125,6 +125,7 @@ export default function ClipsPage() {
   const [filterTag, setFilterTag] = useState<string>("all");
   const [searchQ, setSearchQ] = useState("");
   const [showGuide, setShowGuide] = useState(false);
+  const [mobileComposerOpen, setMobileComposerOpen] = useState(false);
 
   // Single WeChat / web URL form
   const [singleUrl, setSingleUrl] = useState("");
@@ -656,7 +657,7 @@ export default function ClipsPage() {
 
   return (
     <div className="space-y-4 pb-12">
-      <PhoneBar back={{ to: "/", label: L("精选", "Top Picks") }} title="剪藏收集箱" />
+      <PhoneBar back={{ to: "/more", label: L("我的", "Me") }} title="剪藏收集箱" />
       <WriteProtectUnlockBanner initialLocked={Boolean((initial as { authLocked?: boolean }).authLocked)} />
       <header className="flex flex-wrap items-start justify-between gap-3 pt-2">
         <div>
@@ -754,8 +755,17 @@ export default function ClipsPage() {
         </section>
       )}
 
-      <section className="card space-y-3 p-4 text-ui-caption-lg">
-        <div className="flex flex-wrap gap-1.5 text-ui-caption">
+      <button
+        type="button"
+        onClick={() => setMobileComposerOpen((v) => !v)}
+        className="flex w-full items-center justify-between rounded-xl border border-accent/35 bg-accent/10 px-3.5 py-2 text-ui-caption-lg font-medium text-accent sm:hidden"
+      >
+        <span>+ 新增剪藏 / 微信群批量导入 / 上传 .md</span>
+        <span>{mobileComposerOpen ? "收起 ▴" : "展开 ▾"}</span>
+      </button>
+
+      <section className={`${mobileComposerOpen ? "block" : "hidden sm:block"} card space-y-3 p-4 text-ui-caption-lg`}>
+        <div className="flex gap-1.5 overflow-x-auto pb-0.5 text-ui-caption sm:flex-wrap">
           {([
             ["wechat", "微信公众号 / 网页"],
             ["batch", "微信群聊天记录批量提取"],
@@ -766,7 +776,7 @@ export default function ClipsPage() {
               key={key}
               type="button"
               onClick={() => setActiveTab(key)}
-              className={`rounded-full px-3 py-1.5 font-medium transition-colors ${
+              className={`shrink-0 rounded-full px-3 py-1.5 font-medium transition-colors ${
                 activeTab === key ? "bg-ink text-bg" : "border border-line bg-bg text-ink-2 hover:text-ink"
               }`}
             >
@@ -978,26 +988,28 @@ export default function ClipsPage() {
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-2 text-ui-caption">
-        {([
-          ["all", `全部 (${counts.total})`],
-          ["wechat", `微信公众号 (${counts.wechat})`],
-          ["ai_chat", `AI 对话 (${counts.ai_chat})`],
-          ["markdown", `Markdown (${counts.markdown})`],
-          ["web", `网页剪藏 (${counts.web})`],
-        ] as Array<["all" | ClipKind, string]>).map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            onClick={() => setFilterKind(key)}
-            className={`rounded-full px-3 py-1.5 font-medium transition-colors ${
-              filterKind === key ? "bg-ink text-bg" : "border border-line bg-surface text-ink-2 hover:text-ink"
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-        <div className="flex min-w-[220px] flex-1 items-center gap-1.5">
+      <div className="space-y-2 text-ui-caption sm:flex sm:flex-wrap sm:items-center sm:gap-2 sm:space-y-0">
+        <div className="flex gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:pb-0">
+          {([
+            ["all", `全部 (${counts.total})`],
+            ["wechat", `微信公众号 (${counts.wechat})`],
+            ["ai_chat", `AI 对话 (${counts.ai_chat})`],
+            ["markdown", `Markdown (${counts.markdown})`],
+            ["web", `网页剪藏 (${counts.web})`],
+          ] as Array<["all" | ClipKind, string]>).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setFilterKind(key)}
+              className={`shrink-0 rounded-full px-3 py-1.5 font-medium transition-colors ${
+                filterKind === key ? "bg-ink text-bg" : "border border-line bg-surface text-ink-2 hover:text-ink"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:min-w-[220px]">
           <input
             type="search"
             value={searchQ}
@@ -1024,11 +1036,11 @@ export default function ClipsPage() {
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-1.5 text-ui-caption">
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 text-ui-caption sm:flex-wrap sm:pb-0">
         <button
           type="button"
           onClick={() => setFilterCategory("all")}
-          className={`rounded-full px-2.5 py-1 transition-colors ${
+          className={`shrink-0 rounded-full px-2.5 py-1 transition-colors ${
             filterCategory === "all" ? "bg-accent font-medium text-white" : "border border-line bg-surface text-ink-3 hover:text-ink"
           }`}
         >
@@ -1042,7 +1054,7 @@ export default function ClipsPage() {
               key={catKey}
               type="button"
               onClick={() => setFilterCategory(filterCategory === catKey ? "all" : catKey)}
-              className={`rounded-full px-2.5 py-1 transition-colors ${
+              className={`shrink-0 rounded-full px-2.5 py-1 transition-colors ${
                 filterCategory === catKey
                   ? "bg-accent font-medium text-white"
                   : "border border-line bg-surface text-ink-3 hover:border-accent hover:text-ink"
@@ -1055,11 +1067,11 @@ export default function ClipsPage() {
       </div>
 
       {allTags.length > 0 && (
-        <div className="flex flex-wrap gap-1.5 text-ui-caption">
+        <div className="flex gap-1.5 overflow-x-auto pb-0.5 text-ui-caption sm:flex-wrap sm:pb-0">
           <button
             type="button"
             onClick={() => setFilterTag("all")}
-            className={`rounded-full px-2.5 py-0.5 ${filterTag === "all" ? "bg-accent font-medium text-white" : "border border-line bg-surface text-ink-3"}`}
+            className={`shrink-0 rounded-full px-2.5 py-0.5 ${filterTag === "all" ? "bg-accent font-medium text-white" : "border border-line bg-surface text-ink-3"}`}
           >
             全部标签
           </button>
@@ -1068,7 +1080,7 @@ export default function ClipsPage() {
               key={tg}
               type="button"
               onClick={() => setFilterTag(filterTag === tg ? "all" : tg)}
-              className={`rounded-full px-2.5 py-0.5 ${filterTag === tg ? "bg-accent font-medium text-white" : "border border-line bg-surface text-ink-3 hover:border-accent"}`}
+              className={`shrink-0 rounded-full px-2.5 py-0.5 ${filterTag === tg ? "bg-accent font-medium text-white" : "border border-line bg-surface text-ink-3 hover:border-accent"}`}
             >
               #{tg}
             </button>
@@ -1404,7 +1416,7 @@ export default function ClipsPage() {
                     type="button"
                     disabled={readerLoading && !readerContentMd}
                     onClick={() => void handleDownloadMarkdown({ ...readerClip, contentMd: readerContentMd })}
-                    className="hidden rounded-md border border-line bg-surface px-2 py-1 text-ink-2 hover:border-accent hover:text-accent disabled:opacity-50 sm:inline-flex"
+                    className="inline-flex rounded-md border border-line bg-surface px-2 py-1 text-ink-2 hover:border-accent hover:text-accent disabled:opacity-50"
                   >
                     下载 .md
                   </button>
@@ -1483,6 +1495,7 @@ export default function ClipsPage() {
                   <QuickNotePopover
                     note={readerClip.note}
                     align="left"
+                    placement="top"
                     onSave={(nextNote) => saveClipNoteOnly(readerClip.id, nextNote)}
                   />
                   <ProjectAttachButton
@@ -1492,6 +1505,7 @@ export default function ClipsPage() {
                     title={readerClip.title}
                     url={readerClip.url ?? "/clips"}
                     sourceName={readerClip.sourceName}
+                    placement="top"
                   />
                   <button
                     type="button"

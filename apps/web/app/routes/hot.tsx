@@ -127,7 +127,7 @@ export const meta: MetaFunction = ({ location }) => {
     title: t("生命科学热点", "Life Science Hot News"),
     description: t("汇聚生命科学与进化基因组学最新学术快讯、高分提醒与社区动态。", "Live life-science and evolutionary genomics research alerts and community updates."),
     path: "/hot",
-    ld: breadcrumbLd(locale, [{ name: t("生命科学热点", "Life Science Hot News"), path: "/hot" }]),
+    jsonLd: breadcrumbLd([{ name: t("生命科学热点", "Life Science Hot News"), path: "/hot" }], locale),
   });
 };
 
@@ -1630,6 +1630,7 @@ export default function HotPage() {
                     </button>
                     <QuickNotePopover
                       note={readerHot.feedbackNote ?? null}
+                      placement="top"
                       onSave={async (nextNote) => {
                         return saveHotFeedback(readerHot, readerHot.feedbackLabel ?? null, nextNote);
                       }}
@@ -1641,6 +1642,7 @@ export default function HotPage() {
                       title={readerHot.titleZh || readerHot.title}
                       url={targetUrl}
                       sourceName={readerHot.feedName}
+                      placement="top"
                     />
                     <a
                       href={targetUrl}

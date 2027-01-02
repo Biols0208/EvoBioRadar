@@ -820,8 +820,6 @@ export default function ArchivePage() {
           onClick={() => setClipModal(null)}
         >
           <div
-            onTouchStart={modalTouch.onTouchStart}
-            onTouchEnd={modalTouch.onTouchEnd}
             className="flex max-h-[90dvh] w-full max-w-3xl flex-col overflow-hidden rounded-t-2xl border border-line bg-surface shadow-xl sm:max-h-[85vh] sm:rounded-2xl"
             onClick={(e) => e.stopPropagation()}
           >
