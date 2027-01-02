@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
-import { useLoaderData, useNavigate, useRevalidator } from "react-router";
+import { useLoaderData, useRevalidator } from "react-router";
 import type { FeedItemSummary } from "@aihot/contracts/site";
 import { apiGet, clientReusePage } from "@aihot/web/lib/api.server";
 import { invalidatePageReuse, pageReuse } from "@aihot/web/lib/page-reuse";
-import { copyText } from "@aihot/web/lib/clipboard";
-import { Link } from "@aihot/web/lib/link";
+import { tryCopyText } from "@aihot/web/lib/clipboard";
+import { Link, useNavigate } from "@aihot/web/lib/link";
 import { L } from "@aihot/web/lib/i18n";
 import { PhoneBar } from "@aihot/web/components/shell/PhoneBar";
 import { QuickPeekDrawer } from "@aihot/web/features/feed/QuickPeekDrawer";
@@ -104,7 +104,7 @@ export default function DatasetsPage() {
   const taxonLabels = Object.fromEntries(TAXA.map((t) => [t.key, t.label]));
 
   const copyAccession = async (id: string, acc: string) => {
-    const ok = await copyText(acc);
+    const ok = await tryCopyText(acc);
     if (ok) {
       setCopiedId(id);
       setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1500);

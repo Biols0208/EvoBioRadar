@@ -319,11 +319,11 @@ export async function runSelectionPrefilter(
   a: AnalyzeInputArticle,
   opts: StepOpts = {},
   onReceipt?: ReceiptObserver,
-): Promise<NonNullable<AnalysisRun["prefilter"]> & { receiptId: number }> {
+): Promise<NonNullable<AnalysisRun["prefilter"]>> {
   try {
     const result = await runPrefilter(a, opts);
-    onReceipt?.(result.receiptId);
-    return result as NonNullable<AnalysisRun["prefilter"]> & { receiptId: number };
+    if (result.receiptId !== null) onReceipt?.(result.receiptId);
+    return result;
   } catch (error) {
     const receiptId = failedReceiptId(error);
     if (receiptId !== null) onReceipt?.(receiptId);

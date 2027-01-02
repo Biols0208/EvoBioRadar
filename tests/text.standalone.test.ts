@@ -115,10 +115,9 @@ test("a few Han characters in a long English body do not make it Chinese", () =>
 });
 
 test("displayTag maps slash tags to clean labels, hides internal filter tags, and keeps ordinary tags", () => {
-  assert.equal(displayTag("开源/仓库"), "开源");
-  assert.equal(displayTag("部署/工程"), "工程部署");
-  assert.equal(displayTag("非AI/通用工具"), null);
-  assert.equal(displayTag("OpenAI"), "OpenAI");
+  assert.equal(displayTag("新方法/软件"), "新方法与软件");
+  assert.equal(displayTag("理论/综述"), "综述与观点");
+  assert.equal(displayTag("全基因组复制"), "全基因组复制");
 });
 
 test("numbers of written copy are held against the original in either language, unit and spelling", () => {

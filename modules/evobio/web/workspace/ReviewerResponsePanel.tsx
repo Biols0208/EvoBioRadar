@@ -1,9 +1,9 @@
 import { useState } from "react";
-import { copyText } from "@aihot/web/lib/clipboard";
+import { tryCopyText } from "@aihot/web/lib/clipboard";
 import {
   buildReviewerResponseMarkdown,
   splitRawReviewerComments,
-} from "../../backend/workspace-math";
+} from "../../shared/workspace-math";
 import type {
   ProjectReviewCommentItem,
   ProjectReviewStatus,
@@ -88,7 +88,7 @@ export function ReviewerResponsePanel({
       downloadTextFile("Response_to_Reviewers.md", md);
       onNotify("已导出 Response_to_Reviewers.md（0 Token）。");
     } else {
-      void copyText(md).then((ok) => onNotify(ok ? "已复制返修回复信 Markdown。" : "复制失败。"));
+      void tryCopyText(md).then((ok) => onNotify(ok ? "已复制返修回复信 Markdown。" : "复制失败。"));
     }
   };
 

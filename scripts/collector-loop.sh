@@ -69,6 +69,12 @@ run_collector() {
 }
 
 while [[ "$STOP" -eq 0 ]]; do
+  if [[ "${COLLECT_ENABLED:-false}" != "true" ]]; then
+    echo "[collector] COLLECT_ENABLED is not true (current: ${COLLECT_ENABLED:-unset}); sleeping 300s..."
+    sleep_interruptible 300
+    continue
+  fi
+
   if [[ -z "${INGEST_TOKEN:-}" || "${#INGEST_TOKEN}" -lt 16 ]]; then
     echo "[collector] INGEST_TOKEN missing or shorter than 16 chars; sleeping 600s..."
     sleep_interruptible 600
@@ -91,10 +97,15 @@ while [[ "$STOP" -eq 0 ]]; do
 
   if [[ $((now_ts - last_slow)) -ge "$SLOW_INTERVAL_SEC" ]]; then
     echo "[collector] === Slow cycle ($(date '+%F %T')) ==="
+    slow_before="${#cycle_failures[@]}"
     run_collector "ncbi_datasets.py" python3 /app/collectors/ncbi_datasets.py --days 7 --page-size 15 --api-base "$API_URL"
     run_collector "evoldir.py" python3 /app/collectors/evoldir.py --limit 30 --api-base "$API_URL"
-    last_slow="$now_ts"
-    save_state
+    if [[ "${#cycle_failures[@]}" -eq "$slow_before" ]]; then
+      last_slow="$now_ts"
+      save_state
+    else
+      echo "[collector] [WARN] Slow cycle had failure(s); retaining previous LAST_SLOW=${last_slow} for retry next cycle" >&2
+    fi
   fi
 
   failures_joined="$(printf '%s,' "${cycle_failures[@]:-}" | sed 's/,$//')"

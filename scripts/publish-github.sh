@@ -181,41 +181,43 @@ if [[ -z "$RESOLVED_PUBLISH" || "$RESOLVED_PUBLISH" == "/" || "$RESOLVED_PUBLISH
   echo "错误：发布目录路径不安全（${RESOLVED_PUBLISH}），严禁指向根目录、HOME 或当前开发目录，已中止。" >&2
   exit 1
 fi
+DIRTY_BEFORE="$(git -C "$RESOLVED_PUBLISH" status --porcelain || true)"
+if [[ -n "$DIRTY_BEFORE" && "$ASSUME_YES" -eq 0 ]]; then
+  echo "警告：目标发布目录 ${RESOLVED_PUBLISH} 存在未提交或未跟踪的本地文件：" >&2
+  printf '%s\n' "$DIRTY_BEFORE" >&2
+  read -r -p "继续同步将清空该目录下除 .git 外的所有内容，是否继续？[y/N]: " WIPE_CONFIRM || true
+  if [[ ! "$WIPE_CONFIRM" =~ ^[Yy]$ ]]; then
+    echo "已取消同步，未修改 ${RESOLVED_PUBLISH}。"
+    exit 0
+  fi
+fi
 find "$RESOLVED_PUBLISH" -mindepth 1 -maxdepth 1 ! -name '.git' -exec rm -rf {} +
 tar -xzf "$ARCHIVE_PATH" -C "$RESOLVED_PUBLISH"
 
 echo ""
 echo "==> [5/6] 在发布目录二次扫描隐私并检查改动..."
-(
-  cd "$RESOLVED_PUBLISH"
-  bash scripts/export-share-bundle.sh --check
-  git config http.version HTTP/1.1
-  git config http.postBuffer 524288000
-  if [[ -n "$PROXY_URL" ]]; then
-    git config http.proxy "$PROXY_URL"
-    git config https.proxy "$PROXY_URL"
-    echo "已配置发布目录代理：${PROXY_URL}"
-  fi
-  echo ""
-  echo "--- 当前分支与远程 ---"
-  git branch --show-current
-  git remote -v
-  echo ""
-  echo "--- 变更摘要 ---"
-  if [[ -z "$(git status --porcelain)" ]]; then
-    echo "无新变更，与当前发布目录完全一致，无需提交推送。"
-    exit 10
-  fi
-  git status -s
-  echo ""
-  git diff --stat || true
-) || {
-  rc=$?
-  if [[ "$rc" -eq 10 ]]; then
-    exit 0
-  fi
-  exit "$rc"
-}
+# 注意：不在 || 左侧使用子 Shell，避免 Bash 下子 Shell 内 set -e 被禁用导致扫描失败继续往下执行
+(cd "$RESOLVED_PUBLISH" && bash scripts/export-share-bundle.sh --check)
+git -C "$RESOLVED_PUBLISH" config http.version HTTP/1.1
+git -C "$RESOLVED_PUBLISH" config http.postBuffer 524288000
+if [[ -n "$PROXY_URL" ]]; then
+  git -C "$RESOLVED_PUBLISH" config http.proxy "$PROXY_URL"
+  git -C "$RESOLVED_PUBLISH" config https.proxy "$PROXY_URL"
+  echo "已配置发布目录代理：${PROXY_URL}"
+fi
+echo ""
+echo "--- 当前分支与远程 ---"
+git -C "$RESOLVED_PUBLISH" branch --show-current
+git -C "$RESOLVED_PUBLISH" remote -v
+echo ""
+echo "--- 变更摘要 ---"
+if [[ -z "$(git -C "$RESOLVED_PUBLISH" status --porcelain)" ]]; then
+  echo "无新变更，与当前发布目录完全一致，无需提交推送。"
+  exit 0
+fi
+git -C "$RESOLVED_PUBLISH" status -s
+echo ""
+git -C "$RESOLVED_PUBLISH" diff --stat || true
 
 echo ""
 echo "==> [6/6] 提交并推送到 GitHub..."

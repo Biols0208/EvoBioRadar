@@ -41,6 +41,23 @@ export async function releaseReceipt(id: number, input: { billed: boolean | null
 }
 
 /**
+ * Release a single unknown receipt automatically once after the 30-minute safety cooldown.
+ * Returns false if still within cooldown, no longer unknown, or already auto-released once before.
+ */
+export async function autoReleaseUnknownReceiptOnce(id: number, now = Date.now()): Promise<boolean> {
+  const [row] = await sql<{ id: number }[]>`
+    SELECT r.id FROM receipts r
+    WHERE r.id = ${id}
+      AND ${awaitingRelease(sql`r`)}
+      AND r.updated_at < ${new Date(now - AUTO_RELEASE_AFTER_MS)}
+      AND NOT ${alreadyAutoReleased}
+    LIMIT 1`;
+  if (!row) return false;
+  const done = await release(row.id, AUTO_RELEASE_NOTE, "ops.recover", "结果未知，自动放行一次", null, true);
+  return Boolean(done);
+}
+
+/**
  * Unknown receipts older than half an hour, released without checking the provider's bill. A request
  * released this way once and unknown again stays for the admin (the alerts' follow-ups list it).
  * Primaries continued by a backup are not awaiting release: that would revive their old request.

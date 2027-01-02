@@ -107,8 +107,11 @@ function isMissingBookmarkArchivedColError(err: unknown): boolean {
   return code === "42703" || /column .*archived_at.* does not exist/i.test(msg);
 }
 
-async function readAllBookmarksFromDb(opts?: { includeArchived?: boolean }): Promise<LocalBookmark[]> {
+async function readAllBookmarksFromDb(opts?: { includeArchived?: boolean; limit?: number }): Promise<LocalBookmark[]> {
   const includeArchived = Boolean(opts?.includeArchived);
+  const limitSql = typeof opts?.limit === "number" && Number.isFinite(opts.limit)
+    ? sql`LIMIT ${Math.max(1, Math.floor(opts.limit))}`
+    : sql``;
   let rows: BookmarkRow[];
   try {
     rows = await sql<BookmarkRow[]>`
@@ -116,14 +119,14 @@ async function readAllBookmarksFromDb(opts?: { includeArchived?: boolean }): Pro
       FROM evobio_bookmarks
       ${includeArchived ? sql`` : sql`WHERE archived_at IS NULL`}
       ORDER BY saved_at DESC
-      LIMIT 1000`;
+      ${limitSql}`;
   } catch (err) {
     if (!isMissingBookmarkArchivedColError(err)) throw err;
     rows = await sql<BookmarkRow[]>`
       SELECT article_id, title, summary, source_name, published_at, score, ai_selected, saved_at, tags, note, reading_status
       FROM evobio_bookmarks
       ORDER BY saved_at DESC
-      LIMIT 1000`;
+      ${limitSql}`;
   }
   return rows.map(rowToBookmark);
 }
@@ -155,7 +158,7 @@ async function readDiskCandidates(): Promise<LocalBookmark[]> {
     try {
       const text = await readFile(filePath, "utf8");
       const parsed = parseBookmarksDiskSnapshot(text);
-      if (parsed.length > 0) merged = mergeBookmarkLists(merged, parsed, 1000);
+      if (parsed.length > 0) merged = mergeBookmarkLists(merged, parsed);
     } catch {
       // Ignore missing or unreadable snapshot files.
     }

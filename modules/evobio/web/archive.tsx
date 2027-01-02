@@ -6,7 +6,7 @@ import { useLoaderData } from "react-router";
 import type { FeedItemSummary } from "@aihot/contracts/site";
 import { apiGet, clientReusePage } from "@aihot/web/lib/api.server";
 import { invalidatePageReuse, pageReuse } from "@aihot/web/lib/page-reuse";
-import { copyText } from "@aihot/web/lib/clipboard";
+import { tryCopyText } from "@aihot/web/lib/clipboard";
 import { useDrawerMobileErgonomics } from "@aihot/web/lib/drawer-mobile";
 import { hydrateStarredFromLocalServer } from "@aihot/web/lib/local-state";
 import { Link } from "@aihot/web/lib/link";
@@ -29,7 +29,7 @@ import {
   ARCHIVE_BUCKET_META,
   ARCHIVE_REASON_LABEL,
   getArchiveTypeStyle,
-} from "../backend/archive-math";
+} from "../shared/archive-math";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { LoadMoreBar } from "./PaginationBar";
 
@@ -72,7 +72,7 @@ const EMPTY_ARCHIVE_LOCKED: UnifiedArchiveResponse & { authLocked: true } = {
   reason: "all",
   counts: {
     total: 0,
-    byBucket: { filtered: 0, completed: 0, shelved: 0, hidden: 0 },
+    byBucket: { filtered: 0, completed: 0, shelved: 0 },
     byType: {},
   },
   registeredTypes: [],
@@ -834,7 +834,7 @@ export default function ArchivePage() {
                 {clipModal.contentMd && (
                   <button
                     type="button"
-                    onClick={() => void copyText(clipModal.contentMd!).then((ok) => setNotice(ok ? "已复制剪藏 Markdown。" : "复制失败。"))}
+                    onClick={() => void tryCopyText(clipModal.contentMd!).then((ok) => setNotice(ok ? "已复制剪藏 Markdown。" : "复制失败。"))}
                     className="rounded-md border border-line px-2.5 py-1.5 text-ink-2 hover:border-accent"
                   >
                     复制 MD

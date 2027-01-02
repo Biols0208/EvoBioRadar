@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
-import { useLoaderData, useNavigate } from "react-router";
+import { useLoaderData } from "react-router";
 import type { FeedItemSummary } from "@aihot/contracts/site";
 import { apiGet, cachedPage } from "@aihot/web/lib/api.server";
 import { invalidatePageReuse, pageReuse } from "@aihot/web/lib/page-reuse";
 import { patchCachedFeedbackNote } from "@aihot/web/lib/scholarly-badges";
-import { Link } from "@aihot/web/lib/link";
+import { Link, useNavigate } from "@aihot/web/lib/link";
 import { L } from "@aihot/web/lib/i18n";
 import { PhoneBar } from "@aihot/web/components/shell/PhoneBar";
 import { QuickPeekDrawer } from "@aihot/web/features/feed/QuickPeekDrawer";

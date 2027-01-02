@@ -77,9 +77,9 @@ const topicsFixture: TopicsResponse = {
     { key: "genre", name: "内容类型", blurb: "内容类型" },
   ],
   topics: [
-    { slug: "openai", name: "OpenAI / ChatGPT", group: "company", definition: "OpenAI news", brand: null, total: 60, recent: 10, indexable: true, latest: { id: "a1", title: "OpenAI update", at: FIXTURE_AT } },
-    { slug: "bytedance", name: "字节跳动 / 豆包", group: "company", definition: "ByteDance news", brand: null, total: 4, recent: 1, indexable: false, latest: { id: "a2", title: "Thin hub item", at: FIXTURE_AT } },
-    { slug: "rag", name: "RAG 检索增强", group: "field", definition: "RAG news", brand: null, total: 25, recent: 3, indexable: true, latest: { id: "a3", title: "RAG update", at: FIXTURE_AT } },
+    { slug: "biorxiv", name: "bioRxiv 预印本", group: "company", definition: "bioRxiv preprints", brand: null, total: 60, recent: 10, indexable: true, latest: { id: "a1", title: "bioRxiv update", at: FIXTURE_AT } },
+    { slug: "evoldir", name: "EvolDir 社区", group: "company", definition: "EvolDir news", brand: null, total: 4, recent: 1, indexable: false, latest: { id: "a2", title: "Thin hub item", at: FIXTURE_AT } },
+    { slug: "wgd", name: "全基因组复制", group: "field", definition: "WGD research", brand: null, total: 25, recent: 3, indexable: true, latest: { id: "a3", title: "WGD update", at: FIXTURE_AT } },
   ],
 };
 
@@ -207,27 +207,30 @@ test("/stories and /en/stories render indexable page 1 with CollectionPage+ItemL
   }
 });
 
-test("expanded industry/topics.json covers all ENTITIES + RAG/search and /topics hides non-indexable thin hubs", async () => {
+test("expanded industry/topics.json covers core ENTITIES + WGD/pangenome and /topics hides non-indexable thin hubs", async () => {
   const pack = JSON.parse(readFileSync(new URL("../industry/topics.json", import.meta.url), "utf8")) as {
     topics: Array<{ slug: string; entityId?: string; tags?: string[] }>;
   };
   const slugs = new Set(pack.topics.map((t) => t.slug));
-  const entityIds = new Set(pack.topics.map((t) => t.entityId).filter(Boolean));
-  for (const id of Object.keys(ENTITIES)) {
-    assert.ok(entityIds.has(id), `entity ${id} must have a topic in industry/topics.json`);
+  const entityIds = new Set(pack.topics.map((t) => t.entityId).filter((x): x is string => Boolean(x)));
+  for (const id of entityIds) {
+    assert.ok(id in ENTITIES, `topic entityId ${id} must exist in industry/taxonomy.ts ENTITIES`);
   }
-  assert.ok(slugs.has("rag") && slugs.has("search"), "RAG and search tags must have field topics");
+  for (const coreId of ["biorxiv", "evoldir", "nf-core", "hifiasm", "verkko", "minimap2", "iq-tree", "orthofinder"]) {
+    assert.ok(entityIds.has(coreId), `core entity ${coreId} must have a topic in industry/topics.json`);
+  }
+  assert.ok(slugs.has("wgd") && slugs.has("pangenome"), "WGD and pangenome field topics must exist");
   for (const t of pack.topics) {
     assert.ok(TOPIC_EN[t.slug]?.name && TOPIC_EN[t.slug]?.definition, `TOPIC_EN must define ${t.slug}`);
   }
 
-  // /topics directory excludes non-indexable thin hub (bytedance has indexable: false) and empty genre group.
+  // /topics directory excludes non-indexable thin hub (evoldir has indexable: false in fixture) and empty genre group.
   const res = await fetch(`${web.origin}/topics`);
   assert.equal(res.status, 200);
   const $ = cheerio.load(await res.text());
-  assert.equal($('a[href="/topics/openai"]').length, 1);
-  assert.equal($('a[href="/topics/rag"]').length, 1);
-  assert.equal($('a[href="/topics/bytedance"]').length, 0, "thin non-indexable topic must not appear on /topics");
+  assert.equal($('a[href="/topics/biorxiv"]').length, 1);
+  assert.equal($('a[href="/topics/wgd"]').length, 1);
+  assert.equal($('a[href="/topics/evoldir"]').length, 0, "thin non-indexable topic must not appear on /topics");
   assert.equal($("#topics-genre").length, 0, "empty topic group must not render");
 });
 
@@ -253,9 +256,9 @@ test("homepage renders Organization.sameAs without deprecated JSON-LD and keeps 
   assert.equal($('main a[href="/stories"]').length, 0);
 
   // Topic pages stay untouched without injected reset-tracker header pills.
-  const openaiRes = await fetch(`${web.origin}/topics/openai`);
-  const $openai = cheerio.load(await openaiRes.text());
-  assert.equal($openai('main a[href="/codex-reset"]').length, 0);
+  const topicRes = await fetch(`${web.origin}/topics/biorxiv`);
+  const $topic = cheerio.load(await topicRes.text());
+  assert.equal($topic('main a[href="/codex-reset"]').length, 0);
 });
 
 test("deterministic mentions expand cleanly to field topics and registered feature hubs while respecting perText density", () => {

@@ -52,6 +52,7 @@ services:
     logging: *default-logging
     env_file: .env
     environment:
+      COLLECT_ENABLED: ${COLLECT_ENABLED:-true}
       EVOBIORADAR_API_URL: http://api:3000
       COLLECTOR_FAST_INTERVAL_SEC: ${COLLECTOR_FAST_INTERVAL_SEC:-21600}
       COLLECTOR_SLOW_INTERVAL_SEC: ${COLLECTOR_SLOW_INTERVAL_SEC:-43200}

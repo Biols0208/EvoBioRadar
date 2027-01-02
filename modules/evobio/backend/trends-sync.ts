@@ -86,7 +86,7 @@ async function runRecomputeResearchTrends(now: Date): Promise<{
   const cfg = loadResearchTopicsConfig(REPO_ROOT);
   await seedResearchTopics();
 
-  const since3y = new Date(now.getTime() - 3 * 365 * DAY_MS);
+  const since4y = new Date(now.getTime() - 4 * 365 * DAY_MS);
   const since365 = new Date(now.getTime() - 365 * DAY_MS);
   const since30 = new Date(now.getTime() - 30 * DAY_MS);
   const since120 = new Date(now.getTime() - 120 * DAY_MS);
@@ -112,15 +112,19 @@ async function runRecomputeResearchTrends(now: Date): Promise<{
     LEFT JOIN publications p ON p.article_id = a.id
     LEFT JOIN evobio_paper_metadata m ON m.article_id = a.id
     LEFT JOIN evobio_paper_enrichment e ON e.article_id = a.id
-    WHERE coalesce(a.published_at, a.discovered_at) >= ${since3y}
+    WHERE coalesce(a.published_at, a.discovered_at) >= ${since4y}
       AND (p.visibility IS NULL OR p.visibility = 'public')
       AND a.source_id NOT LIKE 'gh-%'
       AND a.source_id <> 'external-evoldir'
+      AND a.source_id NOT IN ('epmc-pubmed-evobio-focus', 'epmc-journals-fish-aquaculture')
+      AND a.source_id NOT LIKE 'custom-journal-%'
+      AND coalesce(a.raw->'_aihot'->>'backfill', '') NOT IN ('domain-backfill', 'journal-backfill')
+      AND coalesce(a.raw->>'via', '') NOT IN ('evobio-doi-import', 'evobio-lab-promote')
       AND NOT ('软件更新' = ANY(s.tags))
       AND NOT ('社区' = ANY(s.tags))
       AND coalesce(m.version_status, 'unknown') NOT IN ('software_release', 'community')
     ORDER BY coalesce(a.published_at, a.discovered_at) DESC
-    LIMIT 30000`;
+    LIMIT 60000`;
 
   let totalField30d = 0;
   let totalFieldPrev90 = 0;
@@ -239,7 +243,7 @@ async function runRecomputeResearchTrends(now: Date): Promise<{
   // Refresh mappings atomically so readers never see empty/partial trend data mid-recompute.
   const chunkSize = 200;
   await sql.begin(async (tx) => {
-    await tx`DELETE FROM evobio_article_topics WHERE observed_at >= ${since3y}`;
+    await tx`DELETE FROM evobio_article_topics WHERE observed_at >= ${since4y}`;
     for (let i = 0; i < dedupedAssignments.length; i += chunkSize) {
       const chunk = dedupedAssignments.slice(i, i + chunkSize);
       await tx`

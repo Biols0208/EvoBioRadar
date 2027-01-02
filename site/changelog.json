@@ -1,6 +1,30 @@
 {
-  "latestVersion": "2027-01-02T11:35",
+  "latestVersion": "2027-01-02T17:30",
   "releases": [
+    {
+      "date": "2027-01-02",
+      "time": "17:30",
+      "kind": "优化",
+      "title": "EvoBioRadar V9.39 代码审计稳定性与数据质量专项治理：工作台与评分修复、私有数据隔离、无截断快照、队列/回执收拢与类型/测试对齐",
+      "body": [
+        "修复研究工作台（my-research.tsx）点击「＋ 导入素材」因残留未定义 PROJECT_ROLE_META 触发的崩溃，将 workspace-math / archive-math 下沉至 modules/evobio/shared/ 解除前后端跨层依赖；修复 5 处个人相关性写入误传 activeProfile.version 导致落库失败与热点入库事务回滚的问题，并在 sync.ts 增加 0-Token 历史缺失相关性自动补算；新增 tryCopyText() 修复全站 11 个组件复制成功后误报失败的问题。",
+        "加固私有数据隔离、全量快照与开源脱敏：开启 EVOBIO_WRITE_PROTECT=true 时对未认证的论文详情与版本接口自动剥离批注、笔记、反馈及个人相关性，含私人字段响应统一强制 Cache-Control: private, no-store 并补齐日历/正向反馈/校准导出鉴权；工作台项目过滤下推至 SQL 并移除收藏/素材/笔记/日历/剪藏磁盘快照的条数硬上限，空库恢复包裹单事务；重构 export-share-bundle.sh 临时库 SQL 剔除非公开/手动源文献、个人画像衍生表与未授权全文，修复 publish-github.sh 子 Shell set -e 失效与覆盖前脏目录校验。",
+        "收拢队列去重、安全阀与付费回执审计：evobio.demand-llm 显式透传 singletonKey 解决 short 队列跨论文互斥阻塞；模块与 collector-loop.sh 统一接入 collectionEnabled() / modelCallsEnabled()（慢采集仅全成功推进时间戳），保留主动收藏 ★ 与手动 DOI 导入无日限额自动拆解并在 .env.example 明确说明；未知付费回执释放统一经由 operations/recover.ts 记录审计日志与防二次自动放行。",
+        "提升科研数据准确性并清零类型诊断：search-index.ts 改用动态 PUBLIC_API_CATEGORY_KEYS 修复学科分类检索分页漏项；新增单语句迁移 0390_evobio_software_mentions.sql 消除软件提及重复计数，收紧全文 evidence_scope 判定；repairNullSingleVoteScores 改为先取当前修订版真最新分析再筛空分并配游标与同事务入队；趋势重算扩至 4 年窗口并加入语料覆盖率防虚高保护，期刊补录精确统计失败条数；清零全部 64 条 TypeScript 诊断并对齐进化生物学测试夹具。"
+      ]
+    },
+    {
+      "date": "2027-01-02",
+      "time": "16:00",
+      "kind": "优化",
+      "title": "EvoBioRadar V9.38 软件分类纠偏与内联改标签、书签待译卡死修复与控制台一键重试",
+      "body": [
+        "修复 modules/evobio/backend/github-stars-math.ts 短关键词缺少词边界（如裸 arg 误命中 minimind）且无条件兜底 assembly_structure 导致非生信工具被误标的问题：新增 general_tools（通用与效率工具）分类与独立 ASSEMBLY_RE，queries.ts 排除 general_tools 误标「核心方向」，并在 worker sync.ts 启动后执行一次 0 Token 纠偏（仅处理 source_id IS NULL 且非生信的条目）。",
+        "扩展 PATCH /api/site/evobio/software/:slug 支持修改 category，在 /software 卡片分类标签处提供极简内联下拉即选即存。",
+        "修复书签富化队列（bookmarks-enrich.ts）静默吞错、无效/英文译文被 completeReceipt() 永久缓存以及 remainingTranslate/remainingInsights 漏过滤 neutral/noise 与已归档项造成的幽灵待译计数；支持 forceRetry 自动释放 translate_bookmark_titles / research_insights 卡住收据、附带新 attemptTag 绕开旧回执并透传真实 translateError。",
+        "/starred 手动点击「刷新翻译与解析」默认启用 forceRetry 并展示真实错误提示；/console 顶部健康条常驻「释放卡住并立即翻译收藏」按钮，不再因 unknownReceipts=0 而隐藏。"
+      ]
+    },
     {
       "date": "2027-01-02",
       "time": "11:35",

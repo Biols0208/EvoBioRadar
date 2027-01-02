@@ -322,9 +322,143 @@ test("V9.37: score-band honors EVOBIO_SCORE_SINGLE_VOTE and EVOBIO_SCORE_CRITICA
   assert.equal(shownScore(mk([91], 84), band6Env), 91);
   assert.equal(scoresSelect(mk([91], 84), undefined, band6Env), true);
 
-  // Worker sync wiring for historical null-score auto-healing.
+  // Worker sync wiring for historical null-score auto-healing and missing personal relevance backfill.
   const syncSrc = readFileSync(path.join(REPO_ROOT, "modules/evobio/backend/sync.ts"), "utf8");
   assert.match(syncSrc, /export async function repairNullSingleVoteScores/);
+  assert.match(syncSrc, /WITH true_latest_an AS/);
   assert.match(syncSrc, /grouping_status = 'pending'/);
-  assert.match(syncSrc, /queueProcessing\(row\.article_id\)/);
+  assert.match(syncSrc, /queueProcessing\(row\.article_id,\s*\{\s*db:\s*tx\s*\}\)/);
+  assert.match(syncSrc, /export async function repairMissingPersonalRelevance/);
+});
+
+test("V9.38: software classifier separates non-bio tools into general_tools and bookmarks-enrich supports forceRetry without ghost counts", async () => {
+  const { classifySoftwareCategory, isBioinfoGithubRepo } = await import("../backend/github-stars-math.ts");
+  const mkRepo = (fullName: string, description: string | null = null, topics: string[] = []) => ({
+    fullName,
+    name: fullName.split("/")[1] ?? fullName,
+    description,
+    htmlUrl: `https://github.com/${fullName}`,
+    homepage: null,
+    topics,
+    language: null,
+    stargazersCount: 0,
+    pushedAt: null,
+    archived: false,
+    fork: false,
+  });
+
+  // Non-bio utilities must NOT be tagged as assembly_structure or population_variation.
+  for (const repo of [
+    mkRepo("LewisOrton/tailremote", "The fastest remote desktop. 0.5 MB native host"),
+    mkRepo("MetaCubeX/ClashX.Meta", null),
+    mkRepo("jingyaogong/minimind", "Train your own 64M LLM from scratch"),
+    mkRepo("Thysrael/Horizon", "Your personal AI news radar"),
+    mkRepo("wkentaro/gdown", "Google Drive public file downloader"),
+    mkRepo("smol-machines/smolvm", "An embeddable, portable, branchable virtual machine"),
+  ]) {
+    assert.equal(isBioinfoGithubRepo(repo), false, repo.fullName);
+    assert.equal(classifySoftwareCategory(repo), "general_tools", repo.fullName);
+  }
+
+  // Real bioinformatics software stays accurately categorized.
+  assert.equal(classifySoftwareCategory(mkRepo("lh3/minimap2", "A versatile pairwise aligner for genomic and spliced nucleotide sequences")), "assembly_structure");
+  assert.equal(classifySoftwareCategory(mkRepo("ncbi/egapx", "Eukaryotic Genome Annotation Pipeline-External")), "assembly_structure");
+  assert.equal(classifySoftwareCategory(mkRepo("knausb/vcfR", "Tools to work with variant call format files")), "population_variation");
+  assert.equal(classifySoftwareCategory(mkRepo("DessimozLab/edgehog", "Infering ancestral synteny with hierarchical orthologous groups")), "comparative_evolution");
+  assert.equal(classifySoftwareCategory(mkRepo("scverse/scanpy", "Single-cell analysis in Python")), "multiomics_singlecell");
+
+  // Source wiring assertions for editable category, forceRetry translation, and console button.
+  const srvSrc = readFileSync(path.join(REPO_ROOT, "modules/evobio/server.ts"), "utf8");
+  assert.match(srvSrc, /const PatchSoftwareSchema = z\.object\(\{[\s\S]*category:/);
+  assert.match(srvSrc, /updateSoftwarePackage\(slug, parsed\.data\)/);
+  assert.match(srvSrc, /forceRetry/);
+
+  const enrichSrc = readFileSync(path.join(REPO_ROOT, "modules/evobio/backend/bookmarks-enrich.ts"), "utf8");
+  assert.match(enrichSrc, /\/\[\\u4e00-\\u9fff\]\/\.test\(zh\)/);
+  assert.match(enrichSrc, /attemptTag:\s*retryTag/);
+  assert.match(enrichSrc, /translateError/);
+  assert.match(enrichSrc, /evobio_archive_entries ae[\s\S]*remHotT|remHotT[\s\S]*evobio_archive_entries ae/);
+
+  const swUiSrc = readFileSync(path.join(REPO_ROOT, "modules/evobio/web/software.tsx"), "utf8");
+  assert.match(swUiSrc, /updateCategory\(sw\.slug, e\.target\.value\)/);
+
+  const consoleUiSrc = readFileSync(path.join(REPO_ROOT, "modules/evobio/web/console.tsx"), "utf8");
+  assert.match(consoleUiSrc, /释放卡住并立即翻译收藏/);
+});
+
+test("V9.39: audit stabilization regressions — shared role meta, private access guard, and 4-year trend history coverage", async () => {
+  const { getRoleMetaForKind, PROJECT_ROLE_ORDER } = await import("../shared/workspace-math.ts");
+  for (const kind of ["grant", "ongoing_grant", "paper", "direction", "idea"] as const) {
+    const meta = getRoleMetaForKind(kind);
+    for (const role of PROJECT_ROLE_ORDER) {
+      assert.ok(meta[role]?.label && meta[role]?.cls, `${kind} role ${role} must define label & cls`);
+    }
+  }
+  assert.equal(getRoleMetaForKind("paper").evidence.label, "引言背景");
+  assert.equal(getRoleMetaForKind("grant").evidence.label, "立项依据");
+
+  const { evaluatePrivateAccess, makeWriteSessionValue, WRITE_SESSION_COOKIE } = await import("../backend/auth-guard.ts");
+  const secret = "evobio-admin-secret-token-2027";
+  assert.deepEqual(
+    evaluatePrivateAccess({ writeProtectEnabled: false, adminToken: "", ingestToken: "", headers: {} }),
+    { ok: true },
+  );
+  assert.deepEqual(
+    evaluatePrivateAccess({ writeProtectEnabled: true, adminToken: "short", ingestToken: "", headers: {} }),
+    { ok: false, status: 403, code: "write_token_unconfigured" },
+  );
+  assert.deepEqual(
+    evaluatePrivateAccess({ writeProtectEnabled: true, adminToken: secret, ingestToken: "", headers: {} }),
+    { ok: false, status: 401, code: "unauthorized" },
+  );
+  assert.deepEqual(
+    evaluatePrivateAccess({
+      writeProtectEnabled: true,
+      adminToken: secret,
+      ingestToken: "",
+      headers: { authorization: `Bearer ${secret}` },
+    }),
+    { ok: true },
+  );
+  assert.deepEqual(
+    evaluatePrivateAccess({
+      writeProtectEnabled: true,
+      adminToken: secret,
+      ingestToken: "",
+      headers: { cookie: `${WRITE_SESSION_COOKIE}=${makeWriteSessionValue(secret)}` },
+    }),
+    { ok: true },
+  );
+
+  const { computeMultiHorizonMetrics } = await import("../backend/trends-math.ts");
+  const DAY = 86_400_000;
+  const now = new Date("2027-01-01T12:00:00Z");
+  const makeDailySeries = (days: number) =>
+    Array.from({ length: days }, (_, idx) => ({
+      day: new Date(now.getTime() - (idx + 1) * DAY).toISOString().slice(0, 10),
+      count: 1,
+    }));
+
+  // Full 4-year steady 1/day series -> 0% 2Y growth, sufficient history.
+  const full4y = computeMultiHorizonMetrics({
+    localDailyCounts: makeDailySeries(1460),
+    corpusEarliestMs: now.getTime() - 1460 * DAY,
+    now,
+  });
+  assert.equal(full4y.localHorizons["2y"].currentCount, 730);
+  assert.equal(full4y.localHorizons["2y"].previousCount, 730);
+  assert.equal(full4y.localHorizons["2y"].growthPct, 0);
+  assert.equal(full4y.localHorizons["2y"].insufficientHistory, undefined);
+
+  // Only 3-year steady 1/day corpus -> rate-normalized to 0% instead of false +100%, flagged insufficientHistory.
+  const partial3y = computeMultiHorizonMetrics({
+    localDailyCounts: makeDailySeries(1095),
+    corpusEarliestMs: now.getTime() - 1095 * DAY,
+    now,
+  });
+  assert.equal(partial3y.localHorizons["2y"].currentCount, 730);
+  assert.equal(partial3y.localHorizons["2y"].previousCount, 365);
+  assert.equal(partial3y.localHorizons["2y"].growthPct, 0);
+  assert.equal(partial3y.localHorizons["2y"].insufficientHistory, true);
+  assert.equal(partial3y.localHorizons["2y"].historyCoverageRatio, 0.5);
 });

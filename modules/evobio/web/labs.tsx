@@ -5,7 +5,7 @@ import { apiGet, clientReusePage } from "@aihot/web/lib/api.server";
 import { invalidatePageReuse, pageReuse } from "@aihot/web/lib/page-reuse";
 import { Link } from "@aihot/web/lib/link";
 import { L } from "@aihot/web/lib/i18n";
-import { copyText } from "@aihot/web/lib/clipboard";
+import { tryCopyText } from "@aihot/web/lib/clipboard";
 import { PhoneBar } from "@aihot/web/components/shell/PhoneBar";
 import { TrendSparklineSvg } from "@aihot/web/components/ui/ScholarlyMicroCharts";
 import { ProjectAttachButton } from "@aihot/web/components/ui/ProjectAttachButton";
@@ -755,7 +755,7 @@ function LabDetailSection({
   };
 
   const handleCopyMd = async () => {
-    const ok = await copyText(buildPiTrajectoryMarkdown(lab));
+    const ok = await tryCopyText(buildPiTrajectoryMarkdown(lab));
     onNotify(ok ? "已复制 PI 研究脉络 Markdown。" : "复制失败，请检查剪贴板权限。");
   };
 

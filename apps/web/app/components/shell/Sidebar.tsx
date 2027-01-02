@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { readJson, writeRaw } from "../../lib/browser-storage";
 import { useLocation } from "react-router";
 import { IntentLink } from "../ui/IntentLink";
 import { useContainedScroll } from "../ui/Page";
@@ -106,25 +107,16 @@ export function Sidebar({ changelogVersion }: { changelogVersion: string | null 
   const [openMap, setOpenMap] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem(SIDEBAR_OPEN_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Record<string, boolean>;
-        if (parsed && typeof parsed === "object") setOpenMap(parsed);
-      }
-    } catch {
-      // Ignore storage access errors.
+    const parsed = readJson(SIDEBAR_OPEN_KEY);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      setOpenMap(parsed as Record<string, boolean>);
     }
   }, []);
 
   const toggleSection = (key: string, currentOpen: boolean) => {
     setOpenMap((prev) => {
       const next = { ...prev, [key]: !currentOpen };
-      try {
-        localStorage.setItem(SIDEBAR_OPEN_KEY, JSON.stringify(next));
-      } catch {
-        // Ignore storage access errors.
-      }
+      writeRaw(SIDEBAR_OPEN_KEY, JSON.stringify(next));
       return next;
     });
   };

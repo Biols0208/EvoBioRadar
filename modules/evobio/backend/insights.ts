@@ -1,10 +1,12 @@
 // Generates structured 10-field research insights for selected papers/preprints.
 // Uses chatJson + modelRoute outside any database transaction, respecting MODEL_CALLS_ENABLED.
 import { z } from "zod";
+import { modelCallsEnabled } from "@aihot/backend/config";
 import { sql } from "@aihot/backend/db";
 import { modelRoute } from "@aihot/backend/editorial/models";
 import { promptText, promptVersion } from "@aihot/backend/editorial/prompts";
 import { extractDoiFromRaw, extractDoiFromUrl, extractVenueFromRaw, isPreprintMaterial } from "@aihot/backend/lib/scholarly";
+import { autoReleaseUnknownReceiptOnce } from "@aihot/backend/operations/recover";
 import { chatJson, MODELS } from "@aihot/backend/providers/llm";
 import {
   BudgetExceededError,
@@ -12,7 +14,6 @@ import {
   ProviderRejectedError,
   ReceiptBusyError,
   ReceiptUnknownError,
-  releaseUnknownReceipt,
 } from "@aihot/backend/providers/receipts";
 import { shutdownSignal } from "@aihot/backend/lib/shutdown";
 import type { ResearchInsights, VersionStatus } from "../shared/types.ts";
@@ -229,7 +230,7 @@ export async function generateInsightForArticle(articleId: string): Promise<{
   insights?: ResearchInsights;
   error?: string;
 }> {
-  if (process.env.MODEL_CALLS_ENABLED !== "true") {
+  if (!modelCallsEnabled()) {
     return { ok: false, error: "MODEL_CALLS_ENABLED 未开启" };
   }
   const [cand] = await sql<ManualCandidateRow[]>`
@@ -284,7 +285,7 @@ export async function generateInsightForArticle(articleId: string): Promise<{
     .map((s) => (s ?? "").trim())
     .find((s) => s.length > 0) ?? cand.title;
   const evidenceScope = cand.evidence_scope
-    ?? (cand.body_text && cand.body_text.trim().length > 2200
+    ?? ((cand.oa_fulltext_excerpt && cand.oa_fulltext_excerpt.trim().length >= 300) || (cand.body_text && cand.body_text.trim().length >= 8000)
       ? "fulltext"
       : (cand.body_text && cand.body_text.trim().length >= 80) || (cand.excerpt && cand.excerpt.trim().length >= 80) || (cand.pub_summary && cand.pub_summary.trim().length >= 60)
         ? "abstract"
@@ -358,14 +359,14 @@ export async function generateInsightForArticle(articleId: string): Promise<{
       if (stuckId !== null) {
         const [r] = await sql<{ updated_at: Date }[]>`
           SELECT updated_at FROM receipts WHERE id = ${stuckId} AND status = 'unknown' LIMIT 1`;
-        const canRelease = Boolean(
+        const eligible = Boolean(
           r && canReleaseUnknownReceipt({ attempt, updatedAtMs: new Date(r.updated_at).getTime() }),
         );
-        if (!canRelease) {
-          lastErr = new Error("上一次拆解请求结果仍在确认中（防重复扣费保护期 30 分钟），请稍后再试或前往 /console 核对账单后手动放行。");
+        const released = eligible ? await autoReleaseUnknownReceiptOnce(stuckId) : false;
+        if (!released) {
+          lastErr = new Error("上一次拆解请求结果仍在确认中（防重复扣费保护期 30 分钟，或已自动放行过一次），请稍后再试或前往 /console 核对账单后手动放行。");
           break;
         }
-        await releaseUnknownReceipt(sql, stuckId, "released by manual on-demand insights retry after 30m cooldown");
       }
       console.warn("[evobio.insights] manual insight attempt failed:", {
         articleId,
@@ -388,7 +389,7 @@ export async function generateInsightForArticle(articleId: string): Promise<{
 }
 
 export async function generatePendingInsights(limit = 5): Promise<{ generated: number; skipped?: string }> {
-  if (process.env.MODEL_CALLS_ENABLED !== "true") {
+  if (!modelCallsEnabled()) {
     return { generated: 0, skipped: "MODEL_CALLS_ENABLED is not true" };
   }
   const policy = getInsightsPolicy();

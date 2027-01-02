@@ -347,7 +347,7 @@ export function scorePersonalRelevance(input: RelevanceInput, profile: PersonalI
 
   let crossDomainBridge: string | null = null;
   let bridgeNote: string | null = null;
-  if (!focalHit) {
+  if (!focalHit || taxonGroup === "plant" || taxonGroup === "microbe" || taxonGroup === "other") {
     for (const bridge of profile.crossDisciplinaryBridges) {
       const taxonOk = bridge.matchTaxon.includes(taxonGroup) || bridge.matchTaxon.includes("other");
       const kwOk = bridge.keywords.some((kw) => haystack.includes(kw.toLowerCase()));

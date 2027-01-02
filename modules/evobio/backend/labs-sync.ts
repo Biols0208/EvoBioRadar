@@ -3,7 +3,7 @@
 // Uses guardedFetch exclusively (never bare fetch) and respects shutdownSignal.
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { REPO_ROOT } from "@aihot/backend/config";
+import { modelCallsEnabled, REPO_ROOT } from "@aihot/backend/config";
 import { sql } from "@aihot/backend/db";
 import { modelRoute } from "@aihot/backend/editorial/models";
 import { guardedFetch } from "@aihot/backend/lib/http-fetch";
@@ -656,7 +656,7 @@ export async function translateLabWorksTitles(slug?: string, limitLabs = 3): Pro
   skipped?: string;
   error?: string;
 }> {
-  if (process.env.MODEL_CALLS_ENABLED !== "true") {
+  if (!modelCallsEnabled()) {
     return { translated: 0, labsUpdated: 0, remaining: 0, skipped: "model_calls_disabled" };
   }
   const rows = slug

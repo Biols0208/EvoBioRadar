@@ -69,14 +69,19 @@ export async function enqueueEvobioDemandJob(payload: EvobioDemandJobPayload): P
   | { ok: true; queued: true; jobId: string; status: "queued" | "running"; reusedInFlight?: true }
   | { ok: false; error: string }
 > {
-  const [existing] = await sql<{ id: string; state: string }[]>`
-    SELECT id::text AS id, state
-    FROM pgboss.job
-    WHERE name = ${EVOBIO_DEMAND_QUEUE_NAME}
-      AND data->>'dedupKey' = ${payload.dedupKey}
-      AND state IN ('created', 'retry', 'active')
-    ORDER BY created_on DESC
-    LIMIT 1`;
+  const findInFlight = async () => {
+    const [row] = await sql<{ id: string; state: string }[]>`
+      SELECT id::text AS id, state
+      FROM pgboss.job
+      WHERE name = ${EVOBIO_DEMAND_QUEUE_NAME}
+        AND data->>'dedupKey' = ${payload.dedupKey}
+        AND state IN ('created', 'retry', 'active')
+      ORDER BY created_on DESC
+      LIMIT 1`;
+    return row ?? null;
+  };
+
+  const existing = await findInFlight();
   if (existing) {
     return {
       ok: true,
@@ -86,8 +91,18 @@ export async function enqueueEvobioDemandJob(payload: EvobioDemandJobPayload): P
       status: existing.state === "active" ? "running" : "queued",
     };
   }
-  const jobId = await enqueueOn(evobioDemandLlmQueue, payload);
+  const jobId = await enqueueOn(evobioDemandLlmQueue, payload, { singletonKey: payload.dedupKey });
   if (!jobId) {
+    const raced = await findInFlight();
+    if (raced) {
+      return {
+        ok: true,
+        queued: true,
+        reusedInFlight: true,
+        jobId: raced.id,
+        status: raced.state === "active" ? "running" : "queued",
+      };
+    }
     return { ok: false, error: "任务入队失败，请稍后重试。" };
   }
   return {

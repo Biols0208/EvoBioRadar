@@ -94,8 +94,7 @@ async function listAllRemindersRaw(): Promise<CalendarReminderInput[]> {
     }[]>`
       SELECT id, title, due_date, category, priority, project_id, note, done
       FROM evobio_calendar_reminders
-      ORDER BY done ASC, due_date ASC, created_at DESC
-      LIMIT 500`;
+      ORDER BY done ASC, due_date ASC, created_at DESC`;
     return rows.map((r) => ({
       id: r.id,
       title: r.title,
@@ -115,7 +114,7 @@ async function listAllRemindersRaw(): Promise<CalendarReminderInput[]> {
 const atomicWriteWorkspaceBackup = createSerializedTask(async (): Promise<void> => {
   try {
     const [overview, reminders] = await Promise.all([
-      queryWorkspaceOverview({ includeArchived: true }),
+      queryWorkspaceOverview({ includeArchived: true, unbounded: true }),
       listAllRemindersRaw(),
     ]);
     const target = backupFilePath();
@@ -151,125 +150,131 @@ export async function hydrateWorkspaceFromDiskIfEmpty(): Promise<{ projects: num
   let projects = 0;
   let items = 0;
   let notes = 0;
-  if (Array.isArray(parsed.projects)) {
-    for (const p of parsed.projects) {
-      if (typeof p.id !== "string" || typeof p.title !== "string") continue;
-      const stageHistoryJson = JSON.stringify(normalizeStageHistory(p.stageHistory));
-      try {
-        const res = await sql`
-          INSERT INTO evobio_research_projects (
-            id, title, kind, status, scientific_goal, hypothesis, key_methods, deadline, notes,
-            target_venue, current_version, stage_history, milestones, review_items, runbook_entries, radar_config, archived_at
-          )
+  await sql.begin(async (tx) => {
+    if (Array.isArray(parsed.projects)) {
+      for (const p of parsed.projects) {
+        if (typeof p.id !== "string" || typeof p.title !== "string") continue;
+        const stageHistoryJson = JSON.stringify(normalizeStageHistory(p.stageHistory));
+        try {
+          await tx.savepoint(async (sp) => {
+            const res = await sp`
+              INSERT INTO evobio_research_projects (
+                id, title, kind, status, scientific_goal, hypothesis, key_methods, deadline, notes,
+                target_venue, current_version, stage_history, milestones, review_items, runbook_entries, radar_config, archived_at
+              )
+              VALUES (
+                ${p.id},
+                ${p.title.slice(0, 140)},
+                ${normalizeProjectKind(typeof p.kind === "string" ? p.kind : undefined)},
+                ${normalizeProjectStatus(typeof p.status === "string" ? p.status : undefined)},
+                ${typeof p.scientificGoal === "string" ? p.scientificGoal : null},
+                ${typeof p.hypothesis === "string" ? p.hypothesis : null},
+                ${typeof p.keyMethods === "string" ? p.keyMethods : null},
+                ${typeof p.deadline === "string" ? p.deadline : null},
+                ${typeof p.notes === "string" ? p.notes : null},
+                ${typeof p.targetVenue === "string" ? p.targetVenue : null},
+                ${typeof p.currentVersion === "string" ? p.currentVersion : null},
+                ${stageHistoryJson}::jsonb,
+                ${JSON.stringify(normalizeMilestones(p.milestones))}::jsonb,
+                ${JSON.stringify(normalizeReviewItems(p.reviewItems))}::jsonb,
+                ${JSON.stringify(normalizeRunbookEntries(p.runbookEntries))}::jsonb,
+                ${JSON.stringify(normalizeRadarConfig(p.radarConfig))}::jsonb,
+                ${typeof p.archivedAt === "string" ? p.archivedAt : null}::timestamptz
+              )
+              ON CONFLICT (id) DO NOTHING
+              RETURNING id`;
+            if (res.length > 0) projects++;
+          });
+        } catch (err) {
+          if (!isMissingProjectColError(err)) throw err;
+          const res = await tx`
+            INSERT INTO evobio_research_projects (id, title, kind, status, scientific_goal, hypothesis, key_methods, deadline, notes)
+            VALUES (
+              ${p.id},
+              ${p.title.slice(0, 140)},
+              ${normalizeProjectKind(typeof p.kind === "string" ? p.kind : undefined)},
+              ${normalizeProjectStatus(typeof p.status === "string" ? p.status : undefined)},
+              ${typeof p.scientificGoal === "string" ? p.scientificGoal : null},
+              ${typeof p.hypothesis === "string" ? p.hypothesis : null},
+              ${typeof p.keyMethods === "string" ? p.keyMethods : null},
+              ${typeof p.deadline === "string" ? p.deadline : null},
+              ${typeof p.notes === "string" ? p.notes : null}
+            )
+            ON CONFLICT (id) DO NOTHING
+            RETURNING id`;
+          if (res.length > 0) projects++;
+        }
+      }
+    }
+    if (Array.isArray(parsed.items)) {
+      for (const it of parsed.items) {
+        if (typeof it.id !== "string" || typeof it.projectId !== "string" || typeof it.itemKey !== "string" || typeof it.title !== "string") continue;
+        const res = await tx`
+          INSERT INTO evobio_project_items (id, project_id, item_key, item_kind, title, url, source_name, role, takeaway)
           VALUES (
-            ${p.id},
-            ${p.title.slice(0, 140)},
-            ${normalizeProjectKind(typeof p.kind === "string" ? p.kind : undefined)},
-            ${normalizeProjectStatus(typeof p.status === "string" ? p.status : undefined)},
-            ${typeof p.scientificGoal === "string" ? p.scientificGoal : null},
-            ${typeof p.hypothesis === "string" ? p.hypothesis : null},
-            ${typeof p.keyMethods === "string" ? p.keyMethods : null},
-            ${typeof p.deadline === "string" ? p.deadline : null},
-            ${typeof p.notes === "string" ? p.notes : null},
-            ${typeof p.targetVenue === "string" ? p.targetVenue : null},
-            ${typeof p.currentVersion === "string" ? p.currentVersion : null},
-            ${stageHistoryJson}::jsonb,
-            ${JSON.stringify(normalizeMilestones(p.milestones))}::jsonb,
-            ${JSON.stringify(normalizeReviewItems(p.reviewItems))}::jsonb,
-            ${JSON.stringify(normalizeRunbookEntries(p.runbookEntries))}::jsonb,
-            ${JSON.stringify(normalizeRadarConfig(p.radarConfig))}::jsonb,
-            ${typeof p.archivedAt === "string" ? p.archivedAt : null}::timestamptz
+            ${it.id},
+            ${it.projectId},
+            ${it.itemKey},
+            ${typeof it.itemKind === "string" ? it.itemKind : "article"},
+            ${it.title.slice(0, 240)},
+            ${typeof it.url === "string" ? it.url : null},
+            ${typeof it.sourceName === "string" ? it.sourceName : null},
+            ${normalizeItemRole(typeof it.role === "string" ? it.role : undefined)},
+            ${typeof it.takeaway === "string" ? it.takeaway : null}
+          )
+          ON CONFLICT DO NOTHING
+          RETURNING id`;
+        if (res.length > 0) items++;
+      }
+    }
+    if (Array.isArray(parsed.notes)) {
+      for (const n of parsed.notes) {
+        if (typeof n.id !== "string" || typeof n.title !== "string" || typeof n.content !== "string") continue;
+        const res = await tx`
+          INSERT INTO evobio_research_notes (id, project_id, article_id, article_title, note_type, title, content, tags, pinned)
+          VALUES (
+            ${n.id},
+            ${typeof n.projectId === "string" ? n.projectId : null},
+            ${typeof n.articleId === "string" ? n.articleId : null},
+            ${typeof n.articleTitle === "string" ? n.articleTitle : null},
+            ${normalizeNoteType(typeof n.noteType === "string" ? n.noteType : undefined)},
+            ${n.title.slice(0, 160)},
+            ${n.content.slice(0, 8000)},
+            ${normalizeWorkspaceTags(n.tags)},
+            ${Boolean(n.pinned)}
           )
           ON CONFLICT (id) DO NOTHING
           RETURNING id`;
-        if (res.length > 0) projects++;
-      } catch (err) {
-        if (!isMissingProjectColError(err)) throw err;
-        const res = await sql`
-          INSERT INTO evobio_research_projects (id, title, kind, status, scientific_goal, hypothesis, key_methods, deadline, notes)
-          VALUES (
-            ${p.id},
-            ${p.title.slice(0, 140)},
-            ${normalizeProjectKind(typeof p.kind === "string" ? p.kind : undefined)},
-            ${normalizeProjectStatus(typeof p.status === "string" ? p.status : undefined)},
-            ${typeof p.scientificGoal === "string" ? p.scientificGoal : null},
-            ${typeof p.hypothesis === "string" ? p.hypothesis : null},
-            ${typeof p.keyMethods === "string" ? p.keyMethods : null},
-            ${typeof p.deadline === "string" ? p.deadline : null},
-            ${typeof p.notes === "string" ? p.notes : null}
-          )
-          ON CONFLICT (id) DO NOTHING
-          RETURNING id`;
-        if (res.length > 0) projects++;
+        if (res.length > 0) notes++;
       }
     }
-  }
-  if (Array.isArray(parsed.items)) {
-    for (const it of parsed.items) {
-      if (typeof it.id !== "string" || typeof it.projectId !== "string" || typeof it.itemKey !== "string" || typeof it.title !== "string") continue;
-      const res = await sql`
-        INSERT INTO evobio_project_items (id, project_id, item_key, item_kind, title, url, source_name, role, takeaway)
-        VALUES (
-          ${it.id},
-          ${it.projectId},
-          ${it.itemKey},
-          ${typeof it.itemKind === "string" ? it.itemKind : "article"},
-          ${it.title.slice(0, 240)},
-          ${typeof it.url === "string" ? it.url : null},
-          ${typeof it.sourceName === "string" ? it.sourceName : null},
-          ${normalizeItemRole(typeof it.role === "string" ? it.role : undefined)},
-          ${typeof it.takeaway === "string" ? it.takeaway : null}
-        )
-        ON CONFLICT DO NOTHING
-        RETURNING id`;
-      if (res.length > 0) items++;
-    }
-  }
-  if (Array.isArray(parsed.notes)) {
-    for (const n of parsed.notes) {
-      if (typeof n.id !== "string" || typeof n.title !== "string" || typeof n.content !== "string") continue;
-      const res = await sql`
-        INSERT INTO evobio_research_notes (id, project_id, article_id, article_title, note_type, title, content, tags, pinned)
-        VALUES (
-          ${n.id},
-          ${typeof n.projectId === "string" ? n.projectId : null},
-          ${typeof n.articleId === "string" ? n.articleId : null},
-          ${typeof n.articleTitle === "string" ? n.articleTitle : null},
-          ${normalizeNoteType(typeof n.noteType === "string" ? n.noteType : undefined)},
-          ${n.title.slice(0, 160)},
-          ${n.content.slice(0, 8000)},
-          ${normalizeWorkspaceTags(n.tags)},
-          ${Boolean(n.pinned)}
-        )
-        ON CONFLICT (id) DO NOTHING
-        RETURNING id`;
-      if (res.length > 0) notes++;
-    }
-  }
-  if (Array.isArray(parsed.reminders)) {
-    for (const r of parsed.reminders) {
-      if (typeof r.id !== "string" || typeof r.title !== "string" || typeof r.dueDate !== "string") continue;
-      const normDate = normalizeCalendarDate(r.dueDate);
-      if (!normDate) continue;
-      try {
-        await sql`
-          INSERT INTO evobio_calendar_reminders (id, title, due_date, category, priority, project_id, note, done)
-          VALUES (
-            ${r.id},
-            ${r.title.slice(0, 180)},
-            ${normDate.dueDate},
-            ${normalizeReminderCategory(typeof r.category === "string" ? r.category : null)},
-            ${normalizeReminderPriority(typeof r.priority === "string" ? r.priority : null)},
-            ${typeof r.projectId === "string" ? r.projectId : null},
-            ${typeof r.note === "string" ? r.note.slice(0, 500) : null},
-            ${Boolean(r.done)}
-          )
-          ON CONFLICT (id) DO NOTHING`;
-      } catch (err) {
-        if (!isMissingRemindersTableError(err)) throw err;
+    if (Array.isArray(parsed.reminders)) {
+      for (const r of parsed.reminders) {
+        if (typeof r.id !== "string" || typeof r.title !== "string" || typeof r.dueDate !== "string") continue;
+        const normDate = normalizeCalendarDate(r.dueDate);
+        if (!normDate) continue;
+        try {
+          await tx.savepoint(async (sp) => {
+            await sp`
+              INSERT INTO evobio_calendar_reminders (id, title, due_date, category, priority, project_id, note, done)
+              VALUES (
+                ${r.id},
+                ${r.title.slice(0, 180)},
+                ${normDate.dueDate},
+                ${normalizeReminderCategory(typeof r.category === "string" ? r.category : null)},
+                ${normalizeReminderPriority(typeof r.priority === "string" ? r.priority : null)},
+                ${typeof r.projectId === "string" ? r.projectId : null},
+                ${typeof r.note === "string" ? r.note.slice(0, 500) : null},
+                ${Boolean(r.done)}
+              )
+              ON CONFLICT (id) DO NOTHING`;
+          });
+        } catch (err) {
+          if (!isMissingRemindersTableError(err)) throw err;
+        }
       }
     }
-  }
+  });
   return { projects, items, notes };
 }
 
@@ -304,8 +309,14 @@ export async function listWorkspaceProjectChoices(): Promise<
   }));
 }
 
-export async function queryWorkspaceOverview(opts?: { projectId?: string; includeArchived?: boolean }): Promise<WorkspaceOverviewResponse> {
+export async function queryWorkspaceOverview(opts?: {
+  projectId?: string;
+  includeArchived?: boolean;
+  unbounded?: boolean;
+}): Promise<WorkspaceOverviewResponse> {
   const includeArchived = Boolean(opts?.includeArchived);
+  const projFilter = opts?.projectId?.trim() || null;
+  const unbounded = Boolean(opts?.unbounded) || projFilter !== null;
   const fetchProjectRows = async () => {
     try {
       return await sql<{
@@ -386,8 +397,17 @@ export async function queryWorkspaceOverview(opts?: { projectId?: string; includ
       }));
     }
   };
-  const [projRows, itemRows, noteRows, bmNotes, fbNotes, hotNotes, clipNotes] = await Promise.all([
+  const [projRows, itemRoleAgg, noteAgg, itemRows, noteRows, bmNotes, fbNotes, hotNotes, clipNotes] = await Promise.all([
     fetchProjectRows(),
+    sql<{ project_id: string; role: string; n: number }[]>`
+      SELECT project_id, role, count(*)::int AS n
+      FROM evobio_project_items
+      GROUP BY project_id, role`,
+    sql<{ project_id: string; n: number }[]>`
+      SELECT project_id, count(*)::int AS n
+      FROM evobio_research_notes
+      WHERE project_id IS NOT NULL
+      GROUP BY project_id`,
     sql<{
       id: string;
       project_id: string;
@@ -402,8 +422,9 @@ export async function queryWorkspaceOverview(opts?: { projectId?: string; includ
     }[]>`
       SELECT id, project_id, item_key, item_kind, title, url, source_name, role, takeaway, added_at
       FROM evobio_project_items
+      ${projFilter ? sql`WHERE project_id = ${projFilter}` : sql``}
       ORDER BY added_at DESC
-      LIMIT 600`,
+      ${unbounded ? sql`` : sql`LIMIT 600`}`,
     sql<{
       id: string;
       project_id: string | null;
@@ -419,8 +440,9 @@ export async function queryWorkspaceOverview(opts?: { projectId?: string; includ
     }[]>`
       SELECT id, project_id, article_id, article_title, note_type, title, content, tags, pinned, created_at, updated_at
       FROM evobio_research_notes
+      ${projFilter ? sql`WHERE project_id = ${projFilter}` : sql``}
       ORDER BY pinned DESC, updated_at DESC
-      LIMIT 300`,
+      ${unbounded ? sql`` : sql`LIMIT 300`}`,
     sql<{ article_id: string; title: string; source_name: string; note: string; tags: string[] | null; updated_at: Date }[]>`
       SELECT article_id, title, source_name, note, tags, updated_at
       FROM evobio_bookmarks
@@ -452,16 +474,15 @@ export async function queryWorkspaceOverview(opts?: { projectId?: string; includ
   const itemCountMap = new Map<string, number>();
   const noteCountMap = new Map<string, number>();
 
-  for (const it of itemRows) {
-    const role = normalizeItemRole(it.role);
-    itemCountMap.set(it.project_id, (itemCountMap.get(it.project_id) ?? 0) + 1);
-    const rc = roleCountMap.get(it.project_id) ?? { evidence: 0, method: 0, comparison: 0, controversy: 0, inspiration: 0 };
-    rc[role]++;
-    roleCountMap.set(it.project_id, rc);
+  for (const row of itemRoleAgg) {
+    const role = normalizeItemRole(row.role);
+    itemCountMap.set(row.project_id, (itemCountMap.get(row.project_id) ?? 0) + row.n);
+    const rc = roleCountMap.get(row.project_id) ?? { evidence: 0, method: 0, comparison: 0, controversy: 0, inspiration: 0 };
+    rc[role] += row.n;
+    roleCountMap.set(row.project_id, rc);
   }
-  for (const n of noteRows) {
-    if (!n.project_id) continue;
-    noteCountMap.set(n.project_id, (noteCountMap.get(n.project_id) ?? 0) + 1);
+  for (const row of noteAgg) {
+    noteCountMap.set(row.project_id, row.n);
   }
 
   const projects: ResearchProjectSummary[] = projRows.map((r) => ({
@@ -489,7 +510,6 @@ export async function queryWorkspaceOverview(opts?: { projectId?: string; includ
     updatedAt: r.updated_at.toISOString(),
   }));
 
-  const projFilter = opts?.projectId?.trim() || null;
   const items: ResearchProjectItem[] = itemRows
     .filter((it) => !projFilter || it.project_id === projFilter)
     .map((it) => ({

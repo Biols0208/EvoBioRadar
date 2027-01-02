@@ -473,6 +473,8 @@ export interface TrendHorizonMetric {
   growthPct: number;
   growthG: number;
   dataSource: "local" | "openalex_baseline" | "openalex_rolling" | "fused";
+  insufficientHistory?: boolean;
+  historyCoverageRatio?: number;
 }
 
 export interface TrendHorizonBlock {

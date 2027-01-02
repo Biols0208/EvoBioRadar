@@ -26,12 +26,12 @@ test("SSR keeps unrelated renders public, coalesces invalidated followers and fi
     const pathname = new URL(url).pathname;
     calls.set(pathname, 1 + (calls.get(pathname) ?? 0));
     await gate.promise;
-    return Response.json(pathname.endsWith("/hot") ? { entries: [] } : {});
+    return Response.json(pathname.includes("/hot-news") ? { updatedAt: null, counts: { total: 0, zh: 0, en: 0, custom: 0 }, feeds: [], items: [] } : {});
   });
   const unrelated = get("/about.data");
   const leader = get("/hot.data");
   const followers = Array.from({ length: 8 }, () => get("/hot.data?ref=share"));
-  await pollFor(() => calls.has("/api/site/contact") && calls.has("/api/site/hot"), "held renders");
+  await pollFor(() => calls.has("/api/site/contact") && calls.has("/api/site/evobio/hot-news"), "held renders");
   cache.invalidate("lists");
   gate.resolve();
   assert.equal((await leader).headers["cache-control"], "private, no-store");
@@ -39,12 +39,12 @@ test("SSR keeps unrelated renders public, coalesces invalidated followers and fi
   for (const answer of await Promise.all(followers)) assert.match(String(answer.headers["cache-control"]), /^public/);
   assert.equal((await get("/about.data?utm_source=x")).statusCode, 200);
   assert.equal(calls.get("/api/site/contact"), 1);
-  assert.equal(calls.get("/api/site/hot"), 2);
+  assert.equal(calls.get("/api/site/evobio/hot-news"), 2);
 
   cache.invalidate("lists");
   const next = Promise.withResolvers<void>();
   let reads = 0;
-  t.mock.method(globalThis, "fetch", async () => { reads++; await next.promise; return Response.json({ entries: [] }); });
+  t.mock.method(globalThis, "fetch", async () => { reads++; await next.promise; return Response.json({ updatedAt: null, counts: { total: 0, zh: 0, en: 0, custom: 0 }, feeds: [], items: [] }); });
   const abort = new AbortController();
   const departed = get("/hot.data", {}, abort.signal).catch(() => null);
   await pollFor(() => reads === 1, "leader rendering");
@@ -75,7 +75,7 @@ test("public SSR reads use the requested route regardless of the Host header", a
     const hit = await get(pathname, { host: "localhost" });
     assert.equal(hit.statusCode, 200);
     assert.equal(hit.body, first.body);
-    assert.deepEqual(reads, ["/api/site/hot"]);
+    assert.deepEqual(reads, ["/api/site/evobio/hot-news"]);
   }
 
   cache.invalidate("all");
@@ -90,10 +90,10 @@ test("unrelated publications leave a filtered list reusable but advance the upda
   const item = feedItem({ id: "cached-item", title: "First report" });
   let freshness = "2026-12-11T02:00:00Z";
   t.mock.method(globalThis, "fetch", async (url: string) => Response.json({
-    filters: { channel: "all", category: null, tag: "Agent", q: new URL(url).searchParams.get("q"), tab: "time" },
+    filters: { channel: "all", category: null, tag: "全基因组复制", q: new URL(url).searchParams.get("q"), tab: "time" },
     items: [item], page: 1, pageCount: 1, total: 1, todayCount: 0, freshness,
   }));
-  const paths = ["/all?tag=Agent", "/all.data?tag=Agent", "/all?tag=Agent&q=report", "/all.data?tag=Agent&q=report"];
+  const paths = ["/all?tag=%E5%85%A8%E5%9F%BA%E5%9B%A0%E7%BB%84%E5%A4%8D%E5%88%B6", "/all.data?tag=%E5%85%A8%E5%9F%BA%E5%9B%A0%E7%BB%84%E5%A4%8D%E5%88%B6", "/all?tag=%E5%85%A8%E5%9F%BA%E5%9B%A0%E7%BB%84%E5%A4%8D%E5%88%B6&q=report", "/all.data?tag=%E5%85%A8%E5%9F%BA%E5%9B%A0%E7%BB%84%E5%A4%8D%E5%88%B6&q=report"];
   const first = await Promise.all(paths.map(path => get(path)));
   const recheck = () => Promise.all(paths.map((path, i) => get(path, { "if-none-match": String(first[i]!.headers.etag) })));
   freshness = "2026-12-11T02:05:00Z";
@@ -201,7 +201,7 @@ test("invalidated upstream reads never authorize caching on any of the six page 
   const { cache, get } = await site(t);
   for (const [page, endpoint, payload] of [
     ["/all", "/pool", { items: [], total: 0, page: 1, pageCount: 1 }],
-    ["/hot", "/hot", { entries: [] }],
+    ["/hot", "/evobio/hot-news", { updatedAt: null, counts: { total: 0, zh: 0, en: 0, custom: 0 }, feeds: [], items: [] }],
     ["/story/abc", "/stories/abc", { sourceCount: 0 }],
     ["/topics/abc", "/topics/abc", {}],
     ["/daily", "/reports/daily/latest-page", { index: [], report: null }],

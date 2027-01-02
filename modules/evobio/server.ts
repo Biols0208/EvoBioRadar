@@ -1,7 +1,7 @@
 // Server integration for EvoBioRadar V5.0: HTTP API, cron schedules, baselines, focal labs, enrichment, calibration, MCP.
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { credential } from "@aihot/backend/config";
+import { collectionEnabled, credential, modelCallsEnabled } from "@aihot/backend/config";
 import { defineServerModule } from "@aihot/backend/modules";
 import {
   evaluatePrivateAccess,
@@ -94,7 +94,7 @@ import {
   restoreFocalLab,
   searchOpenAlexAuthors,
   searchOpenAlexJournals,
-  setSoftwareWatched,
+  updateSoftwarePackage,
   syncSingleFocalLab,
   updateCustomJournal,
   updateFocalLab,
@@ -212,8 +212,9 @@ const AddSoftwareSchema = z.object({
 });
 
 const PatchSoftwareSchema = z.object({
-  watched: z.boolean(),
-});
+  watched: z.boolean().optional(),
+  category: z.string().trim().min(1).max(60).optional(),
+}).refine((v) => v.watched !== undefined || v.category !== undefined, { message: "watched or category required" });
 
 const AddLabSchema = z.object({
   piName: z.string().min(2).max(120),
@@ -412,6 +413,7 @@ export const evobioServerModule = defineServerModule({
   tables: {
     evobio_paper_metadata: "core",
     evobio_software_packages: "core",
+    evobio_software_mentions: "core",
     evobio_research_relevance: "core",
     evobio_data_resources: "core",
     evobio_research_topics: "core",
@@ -472,7 +474,9 @@ export const evobioServerModule = defineServerModule({
     await enforceScholarlySourceCadence();
     await syncRecentArticles(40);
     await recomputeResearchTrends();
-    void syncHotNewsFeeds().catch(() => {});
+    if (collectionEnabled()) {
+      void syncHotNewsFeeds().catch(() => {});
+    }
   },
   backupDirs: ["bookmarks", "clips", "workspace"],
   retention: (now) => pruneEvobioRetention(now),
@@ -492,7 +496,7 @@ export const evobioServerModule = defineServerModule({
       name: "evobio.insights",
       cron: "*/20 * * * *",
       missed: "skip",
-      when: () => process.env.MODEL_CALLS_ENABLED === "true" && process.env.EVOBIO_INSIGHTS_ENABLED === "true",
+      when: () => modelCallsEnabled() && process.env.EVOBIO_INSIGHTS_ENABLED === "true",
       run: async () => generatePendingInsights(5),
       hasWork: (r) => Boolean(r && typeof r === "object" && "generated" in r && Number((r as { generated: number }).generated) > 0),
     },
@@ -500,7 +504,7 @@ export const evobioServerModule = defineServerModule({
       name: "evobio.bookmark_enrich",
       cron: "*/10 * * * *",
       missed: "skip",
-      when: () => process.env.MODEL_CALLS_ENABLED === "true",
+      when: () => modelCallsEnabled(),
       run: async () => enrichPendingBookmarks({ maxTranslate: 25, maxInsights: 5, promoteHotItems: true, autoTrackJournals: true }),
       hasWork: (r) => Boolean(r && typeof r === "object" && (("promoted" in r && Number((r as { promoted: number }).promoted) > 0) || ("translated" in r && Number((r as { translated: number }).translated) > 0) || ("parsed" in r && Number((r as { parsed: number }).parsed) > 0) || ("autoAddedJournals" in r && Array.isArray((r as { autoAddedJournals: unknown[] }).autoAddedJournals) && (r as { autoAddedJournals: unknown[] }).autoAddedJournals.length > 0))),
     },
@@ -515,7 +519,7 @@ export const evobioServerModule = defineServerModule({
       name: "evobio.enrich",
       cron: "*/15 * * * *",
       missed: "skip",
-      when: () => process.env.EVOBIO_ENRICHMENT_ENABLED !== "false",
+      when: () => collectionEnabled() && process.env.EVOBIO_ENRICHMENT_ENABLED !== "false",
       run: async () => enrichPendingPapers(10),
       hasWork: (r) => Boolean(r && typeof r === "object" && "enriched" in r && Number((r as { enriched: number }).enriched) > 0),
     },
@@ -523,7 +527,7 @@ export const evobioServerModule = defineServerModule({
       name: "evobio.baselines",
       cron: "30 3 * * *",
       missed: "skip",
-      when: () => process.env.EVOBIO_ENRICHMENT_ENABLED !== "false",
+      when: () => collectionEnabled() && process.env.EVOBIO_ENRICHMENT_ENABLED !== "false",
       run: async () => syncOpenAlexTopicBaselines(35, 10),
       hasWork: (r) => Boolean(r && typeof r === "object" && "synced" in r && Number((r as { synced: number }).synced) > 0),
     },
@@ -531,7 +535,7 @@ export const evobioServerModule = defineServerModule({
       name: "evobio.labs",
       cron: "45 3 * * *",
       missed: "skip",
-      when: () => process.env.EVOBIO_ENRICHMENT_ENABLED !== "false",
+      when: () => collectionEnabled() && process.env.EVOBIO_ENRICHMENT_ENABLED !== "false",
       run: async () => {
         const res = await syncFocalLabs(16);
         invalidatePiMatcherCache();
@@ -551,6 +555,7 @@ export const evobioServerModule = defineServerModule({
       name: "evobio.hot_news",
       cron: "15 */4 * * *",
       missed: "skip",
+      when: () => collectionEnabled(),
       run: async () => syncHotNewsFeeds(),
       hasWork: (r) => Boolean(r && typeof r === "object" && "keptItems" in r && Number((r as { keptItems: number }).keptItems) > 0),
     },
@@ -558,15 +563,21 @@ export const evobioServerModule = defineServerModule({
       name: "evobio.github_stars",
       cron: "20 4 1 * *",
       missed: "skip",
+      when: () => collectionEnabled(),
       run: async () => syncGithubStarAccounts(),
       hasWork: (r) => Boolean(r && typeof r === "object" && (("inserted" in r && Number((r as { inserted: number }).inserted) > 0) || ("updated" in r && Number((r as { updated: number }).updated) > 0))),
     },
   ],
   http: (app) => {
-    const handleMyResearch = async (req: { query: unknown }, reply: { header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
+    const handleMyResearch = async (
+      req: { query: unknown; headers: Record<string, unknown> },
+      reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown },
+    ) => {
+      reply.header("Cache-Control", "private, no-store");
+      const guard = checkPrivateReadAllowed(req);
+      if (!guard.ok) return reply.code(guard.status).send({ code: guard.code });
       const q = (req.query ?? {}) as Record<string, string | undefined>;
       const data = await queryMyResearch({ strategy: q.strategy, limit: parseLimit(q.limit, 30, 100), offset: parseOffset(q.offset) });
-      reply.header("Cache-Control", CACHE_CONTROL);
       return reply.send(data);
     };
     const handleSoftware = async (req: { query: unknown }, reply: { header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
@@ -598,8 +609,12 @@ export const evobioServerModule = defineServerModule({
       reply.header("Cache-Control", CACHE_CONTROL);
       return reply.send(data);
     };
-    const handleVersions = async (req: { query: unknown }, reply: { header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
+    const handleVersions = async (
+      req: { query: unknown; headers: Record<string, unknown> },
+      reply: { header: (k: string, v: string) => unknown; send: (v: unknown) => unknown },
+    ) => {
       const q = (req.query ?? {}) as Record<string, string | undefined>;
+      const includePrivate = checkPrivateReadAllowed(req).ok;
       const data = await queryPaperVersions({
         status: q.status,
         q: q.q,
@@ -607,8 +622,10 @@ export const evobioServerModule = defineServerModule({
         sort: q.sort,
         limit: parseLimit(q.limit, 36, 200),
         offset: parseOffset(q.offset),
+        includePrivate,
       });
-      reply.header("Cache-Control", CACHE_CONTROL);
+      reply.header("Vary", "Cookie, Authorization");
+      reply.header("Cache-Control", includePrivate ? "private, no-store" : "public, max-age=60");
       return reply.send(data);
     };
 
@@ -665,11 +682,16 @@ export const evobioServerModule = defineServerModule({
     app.get("/api/v1/literature/versions", handleVersions);
     app.get("/api/site/evobio/versions", handleVersions);
 
-    const handleItemIntelligence = async (req: { params: unknown }, reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
+    const handleItemIntelligence = async (
+      req: { params: unknown; headers: Record<string, unknown> },
+      reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown },
+    ) => {
       const { id } = req.params as { id: string };
-      const data = await queryItemIntelligence(id);
+      const includePrivate = checkPrivateReadAllowed(req).ok;
+      const data = await queryItemIntelligence(id, { includePrivate });
       if (!data) return reply.code(404).send({ code: "not_found" });
-      reply.header("Cache-Control", CACHE_CONTROL);
+      reply.header("Vary", "Cookie, Authorization");
+      reply.header("Cache-Control", includePrivate ? "private, no-store" : "public, max-age=60");
       return reply.send(data);
     };
     app.get("/api/v1/items/:id/intelligence", handleItemIntelligence);
@@ -686,15 +708,25 @@ export const evobioServerModule = defineServerModule({
     app.get("/api/v1/items/:id/resolve-pi", handleResolveItemPi);
     app.get("/api/site/evobio/items/:id/resolve-pi", handleResolveItemPi);
 
-    const handleCalibration = async (req: { query: unknown }, reply: { header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
+    const handleCalibration = async (
+      req: { query: unknown; headers: Record<string, unknown> },
+      reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown },
+    ) => {
+      reply.header("Cache-Control", "private, no-store");
+      const guard = checkPrivateReadAllowed(req);
+      if (!guard.ok) return reply.code(guard.status).send({ code: guard.code });
       const q = (req.query ?? {}) as Record<string, string | undefined>;
       const data = await queryCalibrationReport({ label: q.label, limit: parseLimit(q.limit, 30, 100) });
-      reply.header("Cache-Control", "no-store");
       return reply.send(data);
     };
-    const handleGoldJsonl = async (_req: unknown, reply: { header: (k: string, v: string) => unknown; type: (v: string) => { send: (v: unknown) => unknown } }) => {
+    const handleGoldJsonl = async (
+      req: { headers: Record<string, unknown> },
+      reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; type: (v: string) => { send: (v: unknown) => unknown } },
+    ) => {
+      reply.header("Cache-Control", "private, no-store");
+      const guard = checkPrivateReadAllowed(req);
+      if (!guard.ok) return reply.code(guard.status).send({ code: guard.code });
       const jsonl = await exportSelectBenchGoldJsonl();
-      reply.header("Cache-Control", "no-store");
       reply.header("Content-Disposition", 'attachment; filename="evobio-gold.jsonl"');
       return reply.type("application/x-ndjson; charset=utf-8").send(jsonl);
     };
@@ -893,11 +925,13 @@ export const evobioServerModule = defineServerModule({
     app.get("/api/site/evobio/archive/export", handleArchiveExport);
 
     const handlePositiveFeedback = async (
-      req: { query: unknown },
-      reply: { header: (k: string, v: string) => unknown; send: (v: unknown) => unknown },
+      req: { query: unknown; headers: Record<string, unknown> },
+      reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown },
     ) => {
+      reply.header("Cache-Control", "private, no-store");
+      const guard = checkPrivateReadAllowed(req);
+      if (!guard.ok) return reply.code(guard.status).send({ code: guard.code });
       const q = (req.query ?? {}) as Record<string, string | undefined>;
-      reply.header("Cache-Control", "no-store");
       return reply.send(await queryPositiveFeedback({
         label: q.label,
         q: q.q,
@@ -1175,7 +1209,7 @@ export const evobioServerModule = defineServerModule({
       if (!guard.ok) return reply.code(guard.status).send({ code: guard.code });
       const parsed = ProjectThinkBodySchema.safeParse(req.body ?? {});
       if (!parsed.success) return reply.code(400).send({ ok: false, error: "invalid_think_request" });
-      if (process.env.MODEL_CALLS_ENABLED !== "true") {
+      if (!modelCallsEnabled()) {
         return reply.code(400).send({ ok: false, error: "当前未开启 MODEL_CALLS_ENABLED=true，无法运行深度推演。" });
       }
       const { id } = req.params as { id: string };
@@ -1560,7 +1594,7 @@ export const evobioServerModule = defineServerModule({
       const parsed = PatchSoftwareSchema.safeParse(req.body);
       if (!parsed.success) return reply.code(400).send({ code: "invalid_body" });
       const { slug } = req.params as { slug: string };
-      const res = await setSoftwareWatched(slug, parsed.data.watched);
+      const res = await updateSoftwarePackage(slug, parsed.data);
       if (!res.ok) return reply.code(404).send({ code: "not_found" });
       return reply.send(res);
     };
@@ -2248,14 +2282,19 @@ export const evobioServerModule = defineServerModule({
     };
 
     const handleEnrichBookmarks = async (
-      req: { headers: Record<string, unknown>; ip?: string },
+      req: { body?: unknown; headers: Record<string, unknown>; ip?: string },
       reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown },
     ) => {
       reply.header("Cache-Control", "no-store");
       const guard = checkWriteAllowed(req);
       if (!guard.ok) return reply.code(guard.status).send({ code: guard.code });
       try {
-        return reply.send(await enrichPendingBookmarks({ maxTranslate: 25, maxInsights: 5, promoteHotItems: true }));
+        const forceRetry = Boolean(
+          req.body && typeof req.body === "object"
+            ? (req.body as { forceRetry?: unknown }).forceRetry
+            : false,
+        );
+        return reply.send(await enrichPendingBookmarks({ maxTranslate: 25, maxInsights: 5, promoteHotItems: true, forceRetry }));
       } catch (err) {
         return reply.code(500).send({ ok: false, error: err instanceof Error ? err.message.slice(0, 220) : String(err) });
       }
@@ -2315,8 +2354,13 @@ export const evobioServerModule = defineServerModule({
       done: z.boolean().optional(),
     });
 
-    app.get("/api/site/evobio/calendar", async (req: { query: unknown }, reply: { header: (k: string, v: string) => unknown; send: (v: unknown) => unknown }) => {
-      reply.header("Cache-Control", "no-store");
+    app.get("/api/site/evobio/calendar", async (
+      req: { query: unknown; headers: Record<string, unknown> },
+      reply: { code: (n: number) => { send: (v: unknown) => unknown }; header: (k: string, v: string) => unknown; send: (v: unknown) => unknown },
+    ) => {
+      reply.header("Cache-Control", "private, no-store");
+      const guard = checkPrivateReadAllowed(req);
+      if (!guard.ok) return reply.code(guard.status).send({ code: guard.code });
       const q = (req.query ?? {}) as Record<string, string | undefined>;
       return reply.send(await queryCalendarOverview({ month: q.month ?? null }));
     });
@@ -2428,7 +2472,7 @@ export const evobioServerModule = defineServerModule({
       reply.header("Cache-Control", "no-store");
       const guard = checkWriteAllowed(req);
       if (!guard.ok) return reply.code(guard.status).send({ code: guard.code });
-      if (process.env.MODEL_CALLS_ENABLED !== "true") {
+      if (!modelCallsEnabled()) {
         return reply.code(400).send({ ok: false, error: "当前未开启 MODEL_CALLS_ENABLED=true，无法调用大模型生成拆解。" });
       }
       const { id } = req.params as { id: string };
@@ -2453,7 +2497,7 @@ export const evobioServerModule = defineServerModule({
       const parsed = SynthesisRequestSchema.safeParse(req.body ?? {});
       if (!parsed.success) return reply.code(400).send({ code: "invalid_synthesis", detail: parsed.error.issues });
       try {
-        if (parsed.data.mode === "deterministic" || process.env.MODEL_CALLS_ENABLED !== "true") {
+        if (parsed.data.mode === "deterministic" || !modelCallsEnabled()) {
           return reply.send(await synthesizeResearchGaps(parsed.data));
         }
         const synHash = createHash("sha256")

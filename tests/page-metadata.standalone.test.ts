@@ -31,7 +31,7 @@ import { dateLine } from "../apps/web/app/features/report/format.ts";
 import { startWebServer, type WebServer } from "../apps/web/tests/web-server.ts";
 
 const at = "2026-10-04T08:00:00.000Z";
-const item: FeedItemSummary = { id: "metadata-fixture", title: "可核实的测试报道", summary: "报道摘要", reason: null, source: { name: "Fixture" }, publishedAt: at, timelineAt: at, category: "ai-models", tags: [], score: 80, selected: true, channel: "news", x: null };
+const item: FeedItemSummary = { id: "metadata-fixture", title: "可核实的测试报道", summary: "报道摘要", reason: null, source: { name: "Fixture" }, publishedAt: at, timelineAt: at, category: "evolution", tags: [], score: 80, selected: true, channel: "news", x: null };
 const detail: SiteItemDetail = { ...item, publishedDay: null, x: null, originalTitle: null, links: { original: "https://example.org/report" }, discoveredAt: at, story: null, readingMode: "full", author: null, body: { zh: "<p>可核实的测试正文。</p>", original: null, zhKind: "original", complete: true }, outline: [], relatedStories: [], topics: [], tagTopics: {}, daily: null, indexable: true, googleNoindex: false, markdownAvailable: true, group: null, hasTranslation: false, bodyLanguage: "zh", mentions: [] };
 /** Article pages by id: the fixture, one kept from Google only, one kept from every engine. */
 const details: Record<string, SiteItemDetail> = {
@@ -59,7 +59,7 @@ const sameSourceStory: StoryDetail = { ...story, publicId: "metadata-story-same-
 /** The same event once a second distinct source joined it. */
 const severalReports: StoryDetail = { ...story, publicId: "metadata-story-several", reportCount: 2, sourceCount: 2 };
 const topicPage = (pageNum: number): TopicPage => ({
-  topic: { slug: "openai", name: "OpenAI", group: "company", groupName: "公司", definition: "OpenAI 最新动态。", brand: null, total: 45, poolTotal: 60, recent: 5, latest: { title: item.title, at }, indexable: true },
+  topic: { slug: "biorxiv", name: "bioRxiv 预印本", group: "company", groupName: "核心工具与平台", definition: "bioRxiv 最新预印本动态。", brand: null, total: 45, poolTotal: 60, recent: 5, latest: { title: item.title, at }, indexable: true },
   modules: {},
   items: [item],
   tagTopics: {},
@@ -76,9 +76,10 @@ const api = createServer((req, res) => {
   const send = (value: unknown) => res.end(JSON.stringify(value));
   if (path === "/api/health") return send({ ok: true });
   if (path === "/api/site/hot") return send({ computedAt: at, windowHours: 48, entries: [] });
+  if (path === "/api/site/evobio/hot-news") return send({ updatedAt: at, counts: { total: 0, zh: 0, en: 0, custom: 0 }, feeds: [], items: [] });
   if (path === "/api/site/timeline") return send({ filters: readFilters(url.searchParams), cards: [{ key: item.id, anchorAt: at, item, group: null }], nextCursor: null, hot: null, dayCounts: { "2026-10-04": 1 } });
   if (path === "/api/site/pool") return send({ filters: { ...readFilters(url.searchParams), q: url.searchParams.get("q"), ...parsePoolTab(url.searchParams.get("tab")) }, items: [item], page: Number(url.searchParams.get("page") ?? 1), pageCount: 3, total: 100, todayCount: 1, freshness: at });
-  if (path === "/api/site/topics/openai") return send(topicPage(Number(url.searchParams.get("page") ?? 1)));
+  if (path === "/api/site/topics/biorxiv" || path === "/api/site/topics/openai") return send(topicPage(Number(url.searchParams.get("page") ?? 1)));
   const article = /^\/api\/site\/items\/([^/]+?)(?:\/original)?$/.exec(path)?.[1];
   if (article && details[article]) return send(details[article]);
   if (path === `/api/site/stories/${story.publicId}`) return send(story);
@@ -112,7 +113,7 @@ function structured($: cheerio.CheerioAPI): Array<Record<string, unknown>> {
 
 test("feed navigation in both languages shares the same functional links across referral addresses", async () => {
   for (const locale of ENGLISH ? ["", "/en"] : [""]) {
-    for (const [route, query] of [["/", "tag=Agent"], ["/all", "q=model&tab=relevance&tag=Agent&page=2"]] as const) {
+    for (const [route, query] of [["/", "tag=bioRxiv"], ["/all", "q=model&tab=relevance&tag=bioRxiv&page=2"]] as const) {
       const path = (route === "/" ? locale || "/" : locale + route) + "?" + query;
       const links = async (address: string) => {
         const $ = await page(address);
@@ -127,7 +128,7 @@ test("feed navigation in both languages shares the same functional links across 
 });
 
 test("filtered feeds keep their exact content address but leave indexing to the public landing pages", async () => {
-  for (const base of ["/", "/all"]) for (const query of ["channel=news", "category=ai-models", "tag=Agent", "channel=x&category=paper&tag=Agent"]) {
+  for (const base of ["/", "/all"]) for (const query of ["channel=news", "category=evolution", "tag=bioRxiv", "channel=x&category=comparative-genomics&tag=bioRxiv"]) {
     const $ = await page(`${base}?${query}&utm_source=fixture&anchorAt=old&deep=1`);
     assert.equal($("meta[name=robots]").attr("content"), "noindex, follow", `${base}?${query}`);
     assert.equal($("link[rel=canonical]").attr("href"), `${web.origin}${base}?${query}`);
@@ -140,8 +141,8 @@ test("filtered feeds keep their exact content address but leave indexing to the 
 
 test("shared pool views keep their normalized filters in navigation without exposing duplicate indexes", async () => {
   for (const prefix of ENGLISH ? ["", "/en"] : [""]) {
-    const $ = await page(`${prefix}/all?tab=time.video.coding.coding.55&utm_source=fixture`);
-    const view = "tab=time.coding.video.55";
+    const $ = await page(`${prefix}/all?tab=time.pangenome.wgd.wgd.60&utm_source=fixture`);
+    const view = "tab=time.wgd.pangenome.60";
     assert.equal($("meta[name=robots]").attr("content"), "noindex, follow");
     assert.equal($("link[rel=canonical]").attr("href"), `${web.origin}${prefix}/all?${view}`);
     const hrefs = $("main a[href]").toArray().map(a => $(a).attr("href"));

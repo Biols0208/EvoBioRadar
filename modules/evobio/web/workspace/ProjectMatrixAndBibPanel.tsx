@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { Link } from "@aihot/web/lib/link";
-import { copyText } from "@aihot/web/lib/clipboard";
+import { tryCopyText } from "@aihot/web/lib/clipboard";
 import {
   buildLiteratureMatrixCsv,
   buildLiteratureMatrixMarkdown,
   PROJECT_ROLE_ORDER,
-} from "../../backend/workspace-math";
+} from "../../shared/workspace-math";
 import type {
   ProjectEnrichedMatrixRow,
   ProjectItemRole,
@@ -169,7 +169,7 @@ export function ProjectMatrixAndBibPanel({
           </button>
           <button
             type="button"
-            onClick={() => void copyText(buildLiteratureMatrixMarkdown(project.title, rows)).then((ok) => onNotify(ok ? "已复制 Markdown 对比矩阵。" : "复制失败。"))}
+            onClick={() => void tryCopyText(buildLiteratureMatrixMarkdown(project.title, rows)).then((ok) => onNotify(ok ? "已复制 Markdown 对比矩阵。" : "复制失败。"))}
             className="rounded-md border border-line bg-surface px-2.5 py-1 text-ink-2 hover:border-accent hover:text-accent"
           >
             复制矩阵 .md

@@ -465,11 +465,11 @@ async function persistResolvedPaper(params: {
       )
       VALUES (
         ${articleId}, ${rel.relevanceScore}, ${null}, ${rel.strategy}, ${rel.matchedTopics},
-        ${rel.crossDomainBridge}, ${`手动导入收藏（${providerLabel}）`}, ${activeProfile.version}, now()
+        ${rel.crossDomainBridge}, ${`手动导入收藏（${providerLabel}）`}, ${rel.profileVersion}, now()
       )
       ON CONFLICT (article_id) DO NOTHING`;
-  } catch {
-    // Non-fatal
+  } catch (err) {
+    console.warn("[evobio.doi-import] relevance write failed:", articleId, err instanceof Error ? err.message : err);
   }
 
   await upsertBookmark({

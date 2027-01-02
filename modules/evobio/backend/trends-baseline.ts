@@ -102,6 +102,7 @@ export async function syncOpenAlexTopicBaselines(limit = 35, years = 10): Promis
     w2: [isoDateDaysAgo(now, 180), isoDateDaysAgo(now, 121)] as const,
     w3: [isoDateDaysAgo(now, 365), isoDateDaysAgo(now, 181)] as const,
     w4: [isoDateDaysAgo(now, 730), isoDateDaysAgo(now, 366)] as const,
+    w5: [isoDateDaysAgo(now, 1460), isoDateDaysAgo(now, 731)] as const,
   };
 
   let synced = 0;
@@ -132,17 +133,18 @@ export async function syncOpenAlexTopicBaselines(limit = 35, years = 10): Promis
 
       let rolling: TrendRollingCounts | null = null;
       try {
-        const [w0, w1, w2, w3, w4] = await Promise.all([
+        const [w0, w1, w2, w3, w4, w5] = await Promise.all([
           fetchOpenAlexRangeCount(query, ranges.w0[0], ranges.w0[1], headers, mailto),
           fetchOpenAlexRangeCount(query, ranges.w1[0], ranges.w1[1], headers, mailto),
           fetchOpenAlexRangeCount(query, ranges.w2[0], ranges.w2[1], headers, mailto),
           fetchOpenAlexRangeCount(query, ranges.w3[0], ranges.w3[1], headers, mailto),
           fetchOpenAlexRangeCount(query, ranges.w4[0], ranges.w4[1], headers, mailto),
+          fetchOpenAlexRangeCount(query, ranges.w5[0], ranges.w5[1], headers, mailto),
         ]);
         const m6 = w0 + w1 + w2;
         const y1 = m6 + w3;
         const y2 = y1 + w4;
-        const prev2y = (yearlyCounts[String(endYear - 2)] ?? 0) + (yearlyCounts[String(endYear - 3)] ?? 0);
+        const prev2y = w5;
         rolling = {
           d30: w0,
           prev90: w1,

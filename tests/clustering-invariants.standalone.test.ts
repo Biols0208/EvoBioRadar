@@ -24,13 +24,72 @@ import {
 } from "@aihot/backend/events/graph";
 import {
   bilingualSim,
-  extractSignature,
+  extractSignature as rawExtractSignature,
   hardConflictCheck,
-  isRollingUrl,
+  isRollingUrl as rawIsRollingUrl,
   normalizedFactKey,
   safeSliceCodePoints,
   type SignatureInput,
 } from "@aihot/backend/events/signature";
+import { GROUPING_PACK as LIVE_GROUPING_PACK } from "@aihot/industry/taxonomy";
+
+/** Self-contained benchmark grouping pack for universal Tier-1 clustering invariant fixtures. */
+const FIXTURE_PACK: IndustryGroupingPack = {
+  entities: [
+    { id: "openai", pattern: /\b(?:openai|chatgpt|gpt-\d)/i },
+    { id: "anthropic", pattern: /\b(?:anthropic|claude)\b/i },
+    { id: "google", pattern: /\b(?:google|deepmind|gemini)\b/i },
+    { id: "deepseek", pattern: /\bdeepseek\b/i },
+    { id: "nvidia", pattern: /\b(?:nvidia|blackwell)\b|英伟达|黄仁勋/i },
+    { id: "meta", pattern: /\b(?:meta|llama)\b/i },
+    { id: "xiaomi", pattern: /\b(?:xiaomi|mimo)\b|小米/i },
+    { id: "minimax", pattern: /\bminimax\b/i },
+    { id: "cursor", pattern: /\bcursor\b/i },
+    { id: "suno", pattern: /\bsuno\b/i },
+    { id: "ai2", pattern: /\b(?:ai2|allen\s+ai|olmo)\b/i },
+    { id: "sensetime", pattern: /\bsensetime|sensenova\b|商汤/i },
+    { id: "typesafe", pattern: /\btypesafe\b/i },
+    { id: "zhipu", pattern: /\bzhipu|glm\b|智谱/i },
+  ],
+  productFamilies: [
+    "gpt",
+    "claude(?:\\s+opus|\\s+sonnet|\\s+haiku)?",
+    "gemini",
+    "deepseek(?:-chat|-v|-r)?",
+    "mimo(?:-v)?",
+    "minimax(?:\\s+m)?",
+    "blackwell(?:\\s+ultra)?",
+    "lingnova",
+    "sensenova(?:\\s+u)?",
+    "olmo",
+    "datasette-charts",
+    "bench-x",
+  ],
+  hostSurfaces: [
+    /\bnotebooklm\b/i,
+    /\bgoogle\s+search\b/i,
+    /\bopenrouter\b/i,
+    /\btogether\s+ai\b/i,
+    /\brtx\s*4090\b/i,
+    /\brtx\s*3060\b/i,
+  ],
+  benchmarks: [
+    { id: "code-arena", pattern: /\bcode\s+arena\b/i },
+    { id: "design-arena", pattern: /\bdesign\s+arena\b/i },
+    { id: "sol-execbench", pattern: /\bsol-execbench\b/i },
+  ],
+  researchOrgs: ["idc", "gartner"],
+  rollingUrlPrefixes: [
+    "https://docs.anthropic.com/en/release-notes",
+    "https://platform.openai.com/docs/changelog",
+    "https://docs.deepseek.com/updates",
+  ],
+};
+
+const extractSignature = (input: SignatureInput, pack: IndustryGroupingPack = FIXTURE_PACK) =>
+  rawExtractSignature(input, pack);
+const isRollingUrl = (url: string | null | undefined, pack: IndustryGroupingPack = FIXTURE_PACK) =>
+  rawIsRollingUrl(url, pack);
 
 const BASE_TIME = Date.parse("2026-12-01T10:00:00Z");
 const hoursAfter = (h: number) => new Date(BASE_TIME + h * 3_600_000);
@@ -71,7 +130,7 @@ function factOf(
   input: SignatureInput,
   vec: Int8Vector | null,
   overrides: Partial<IndexedFact> = {},
-  pack?: IndustryGroupingPack,
+  pack: IndustryGroupingPack = FIXTURE_PACK,
 ): IndexedFact {
   const sig = extractSignature(input, pack);
   return {
@@ -858,6 +917,13 @@ test("P1-1 & P1-2 calibrations: earnings word boundary, hyphen/space edition ver
   assert.ok(extractSignature(makeItem({ id: "p1-15", title: "商汤发布 SenseNova U1.6" })).entities.has("sensetime"));
   assert.ok(extractSignature(makeItem({ id: "p1-16", title: "TypeSafe 发布决策模型 Jev" })).entities.has("typesafe"));
   assert.equal(extractSignature(makeItem({ id: "p1-17", title: "NVIDIA 发布 SOL-ExecBench 与 SoL-Pi 基准" })).entities.has("openai"), false);
+  // Verify live EvoBioRadar GROUPING_PACK separates bioinformatics tool versions and societies.
+  const hifi25 = rawExtractSignature(makeItem({ id: "bio-1", title: "hifiasm v0.25.0 released for polyploid assembly" }), LIVE_GROUPING_PACK);
+  const hifi24 = rawExtractSignature(makeItem({ id: "bio-2", title: "hifiasm v0.24.0 released for polyploid assembly" }), LIVE_GROUPING_PACK);
+  assert.equal(hardConflictCheck(hifi25, hifi24).level, "HARD_D");
+  const smbe = rawExtractSignature(makeItem({ id: "bio-3", title: "SMBE announces 2026 annual meeting travel awards" }), LIVE_GROUPING_PACK);
+  const eseb = rawExtractSignature(makeItem({ id: "bio-4", title: "ESEB announces 2026 annual meeting travel awards" }), LIVE_GROUPING_PACK);
+  assert.equal(hardConflictCheck(smbe, eseb).level, "HARD_D");
 });
 
 test("subjectsCompatible is symmetric for equal-length and longer CJK-prefixed bilingual org stems", () => {

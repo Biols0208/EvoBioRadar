@@ -28,3 +28,12 @@ export async function copyText(text: string): Promise<void> {
     if (!copied) throw new Error("copy failed");
   }
 }
+
+export async function tryCopyText(text: string): Promise<boolean> {
+  try {
+    await copyText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}

@@ -229,7 +229,7 @@ test("V9.27 MarkdownPreview code-fence infinite loop guard and manual insights m
   }
 
   const insightsSrc = await readFile(path.join(REPO_ROOT, "modules/evobio/backend/insights.ts"), "utf8");
-  assert.match(insightsSrc, /releaseUnknownReceipt/);
+  assert.match(insightsSrc, /autoReleaseUnknownReceiptOnce/);
   assert.match(insightsSrc, /INSERT INTO evobio_paper_metadata/);
   assert.match(insightsSrc, /timeoutMs:\s*attemptTimeout/);
   assert.match(insightsSrc, /stream:\s*(?:true|useStream)/);

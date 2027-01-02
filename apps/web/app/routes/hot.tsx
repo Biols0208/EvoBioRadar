@@ -1,15 +1,17 @@
 // EvoBioRadar V9.20 /hot: zero-LLM-token, keyword-filtered life-science hot feed (Scheme A + B),
 // with in-app formatted reader drawer, hide read / hide annotated, and catch-up / scroll-past auto-read.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useLoaderData } from "react-router";
-import { apiGet, clientReusePage } from "../lib/api.server";
+import { useLoaderData, type MetaFunction } from "react-router";
+import { cachedPage, loadOr404 } from "../lib/api.server";
+import { readRaw, writeRaw } from "../lib/browser-storage";
 import { copyText } from "../lib/clipboard";
 import { useDrawerMobileErgonomics } from "../lib/drawer-mobile";
 import { invalidatePageReuse, pageReuse } from "../lib/page-reuse";
 import { PhoneBar } from "../components/shell/PhoneBar";
 import { navUp } from "../components/shell/nav";
 import type { Screen } from "../components/shell/screens";
-import { L } from "../lib/i18n";
+import { L, localeOf, translator } from "../lib/i18n";
+import { breadcrumbLd, pageMeta } from "../lib/seo";
 import { SafeThumb } from "../components/ui/ScholarlyMicroCharts";
 import { ProjectAttachButton } from "../components/ui/ProjectAttachButton";
 import { QuickNotePopover } from "../components/ui/QuickNotePopover";
@@ -35,19 +37,11 @@ const HOT_SCROLL_READ_KEY = "evobio-hot-scroll-read-v1";
 const HOT_CLICK_MODE_KEY = "evobio-hot-click-mode-v1";
 
 function safeWriteLs(key: string, value: string): void {
-  try {
-    window.localStorage.setItem(key, value);
-  } catch {
-    // Ignore storage quota or private-browsing restrictions.
-  }
+  writeRaw(key, value);
 }
 
 function safeReadLs(key: string): string | null {
-  try {
-    return window.localStorage.getItem(key);
-  } catch {
-    return null;
-  }
+  return readRaw(key);
 }
 
 export const { clientLoader, shouldRevalidate } = pageReuse<typeof loader>();
@@ -109,20 +103,33 @@ const EMPTY_HOT_RESPONSE: HotNewsResponse = {
 };
 
 export async function loader({ request }: { request: Request }) {
+  const upstream = new Headers();
   try {
-    const data = await apiGet<HotNewsResponse>(`/api/site/evobio/hot-news?limit=${HOT_PAGE_SIZE}&offset=0`, { signal: request.signal });
-    return clientReusePage(30, { ...data, loadError: null as string | null });
-  } catch {
-    return clientReusePage(0, {
+    const data = await loadOr404<HotNewsResponse>(`/api/site/evobio/hot-news?limit=${HOT_PAGE_SIZE}&offset=0`, {
+      responseHeaders: upstream,
+      signal: request.signal,
+    });
+    return cachedPage(30, { ...data, loadError: null as string | null }, upstream);
+  } catch (err) {
+    if (err instanceof Response) throw err;
+    return cachedPage(0, {
       ...EMPTY_HOT_RESPONSE,
       loadError: "热点列表加载失败，请确认服务器数据库迁移已完成并检查 api 日志。" as string | null,
     });
   }
 }
 
-export function meta() {
-  return [{ title: "生命科学热点 · EvoBioRadar" }];
-}
+export const meta: MetaFunction = ({ location }) => {
+  const locale = localeOf(location.pathname);
+  const t = translator(locale);
+  return pageMeta({
+    locale,
+    title: t("生命科学热点", "Life Science Hot News"),
+    description: t("汇聚生命科学与进化基因组学最新学术快讯、高分提醒与社区动态。", "Live life-science and evolutionary genomics research alerts and community updates."),
+    path: "/hot",
+    ld: breadcrumbLd(locale, [{ name: t("生命科学热点", "Life Science Hot News"), path: "/hot" }]),
+  });
+};
 
 const FILTER_MODE_LABEL: Record<HotNewsFeedItem["filterMode"], string> = {
   keyword: "关键词过滤",

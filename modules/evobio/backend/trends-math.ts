@@ -477,12 +477,29 @@ function buildHorizonMetric(
   currentCount: number,
   previousCount: number,
   dataSource: TrendHorizonMetric["dataSource"],
+  coverageRatio?: number | null,
 ): TrendHorizonMetric {
   const cur = Math.max(0, Math.round(currentCount));
   const prev = Math.max(0, Math.round(previousCount));
-  const growthFold = round3((cur + 1) / (prev + 1));
+  const hasCoverageGap = typeof coverageRatio === "number" && Number.isFinite(coverageRatio) && coverageRatio < 0.85;
+  if (hasCoverageGap && coverageRatio < 0.25) {
+    return {
+      horizon,
+      label: HORIZON_LABEL[horizon],
+      currentCount: cur,
+      previousCount: prev,
+      growthFold: 1,
+      growthPct: 0,
+      growthG: 0,
+      dataSource,
+      insufficientHistory: true,
+      historyCoverageRatio: round3(Math.max(0, coverageRatio)),
+    };
+  }
+  const effectivePrev = hasCoverageGap ? prev / coverageRatio : prev;
+  const growthFold = round3((cur + 1) / (effectivePrev + 1));
   const growthG = round3(Math.log2(growthFold));
-  const growthPct = prev > 0 ? round3(((cur - prev) / prev) * 100) : cur > 0 ? 100 : 0;
+  const growthPct = effectivePrev > 0 ? round3(((cur - effectivePrev) / effectivePrev) * 100) : cur > 0 ? 100 : 0;
   return {
     horizon,
     label: HORIZON_LABEL[horizon],
@@ -492,6 +509,7 @@ function buildHorizonMetric(
     growthPct,
     growthG,
     dataSource,
+    ...(hasCoverageGap ? { insufficientHistory: true, historyCoverageRatio: round3(coverageRatio) } : {}),
   };
 }
 
@@ -507,6 +525,7 @@ export function computeMultiHorizonMetrics(input: {
   baselineMonthlyCounts?: Record<string, number> | null;
   baselineYearlyCounts?: Record<string, number> | null;
   baselineRollingCounts?: TrendRollingCounts | null;
+  corpusEarliestMs?: number | null;
   now?: Date;
 }): {
   horizons: Record<TrendHorizonKey, TrendHorizonMetric>;
@@ -579,11 +598,23 @@ export function computeMultiHorizonMetrics(input: {
   const local2yCur = localSumDays(730, 0);
   const local2yPrev = localSumDays(1460, 730);
 
+  const priorCoverageRatio = (startDaysAgo: number, endDaysAgo: number): number | null => {
+    if (typeof input.corpusEarliestMs !== "number" || !Number.isFinite(input.corpusEarliestMs)) return null;
+    const nowMs = now.getTime();
+    const startMs = nowMs - startDaysAgo * DAY_MS;
+    const endMs = nowMs - endDaysAgo * DAY_MS;
+    const span = endMs - startMs;
+    if (span <= 0) return 1;
+    if (input.corpusEarliestMs <= startMs) return 1;
+    if (input.corpusEarliestMs >= endMs) return 0;
+    return (endMs - input.corpusEarliestMs) / span;
+  };
+
   const localHorizons: Record<TrendHorizonKey, TrendHorizonMetric> = {
-    "1m": buildHorizonMetric("1m", local1mCur, local1mPrev, "local"),
-    "6m": buildHorizonMetric("6m", local6mCur, local6mPrev, "local"),
-    "1y": buildHorizonMetric("1y", local1yCur, local1yPrev, "local"),
-    "2y": buildHorizonMetric("2y", local2yCur, local2yPrev, "local"),
+    "1m": buildHorizonMetric("1m", local1mCur, local1mPrev, "local", priorCoverageRatio(60, 30)),
+    "6m": buildHorizonMetric("6m", local6mCur, local6mPrev, "local", priorCoverageRatio(360, 180)),
+    "1y": buildHorizonMetric("1y", local1yCur, local1yPrev, "local", priorCoverageRatio(730, 365)),
+    "2y": buildHorizonMetric("2y", local2yCur, local2yPrev, "local", priorCoverageRatio(1460, 730)),
   };
 
   if (rolling) {

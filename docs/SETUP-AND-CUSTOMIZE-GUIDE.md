@@ -127,7 +127,7 @@ docker compose up -d --build
 ## 五、常用高阶功能配置
 
 - **省 Token 最佳实践**（`.env` 默认即为省钱模式）：
-  - `EVOBIO_INSIGHTS_ENABLED=false`：后台不自动做 10 字段深度拆解，改为在论文详情页按需手动生成。
+  - `EVOBIO_INSIGHTS_ENABLED=false`：全库定时后台不自动做 10 字段深度拆解（仅主动收藏 ★ 与手动 DOI 导入的学术文献会自动拆解，其余文献在详情页按需手动生成）。
   - `EVOBIO_SKIP_PREFILTER_JOURNALS=true`：核心期刊直通跳过预筛。
   - `EVOBIO_SKIP_LOW_SCORE_SUMMARY=true`：低分文献跳过 LLM 中文摘要。
   - `SKIP_LLM_FOR_BACKFILL=true`：所有历史回填论文 0 Token 入库。

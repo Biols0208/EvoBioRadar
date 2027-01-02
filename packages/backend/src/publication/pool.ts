@@ -93,9 +93,9 @@ function dateRangeCondition(year?: number, month?: number) {
     const m = String(month).padStart(2, "0");
     const nextYear = month === 12 ? year + 1 : year;
     const nextM = String(month === 12 ? 1 : month + 1).padStart(2, "0");
-    return sql`AND p.timeline_at >= ${`${year}-${m}-01T00:00:00+08:00`}::timestamptz AND p.timeline_at < ${`${nextYear}-${nextM}-01T00:00:00+08:00`}::timestamptz`;
+    return sql`AND p.timeline_at >= ${beijingMidnight(`${year}-${m}-01`)} AND p.timeline_at < ${beijingMidnight(`${nextYear}-${nextM}-01`)}`;
   }
-  return sql`AND p.timeline_at >= ${`${year}-01-01T00:00:00+08:00`}::timestamptz AND p.timeline_at < ${`${year + 1}-01-01T00:00:00+08:00`}::timestamptz`;
+  return sql`AND p.timeline_at >= ${beijingMidnight(`${year}-01-01`)} AND p.timeline_at < ${beijingMidnight(`${year + 1}-01-01`)}`;
 }
 
 /** Match any chosen field, year/month Beijing calendar window, and the rounded score printed on the card. */

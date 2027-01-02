@@ -2,7 +2,17 @@
 import { useEffect, useState } from "react";
 import { Link } from "../../lib/link";
 import { canSyncLocalServer } from "../../lib/local-state";
-import type { TodayBriefingResponse } from "../../../../../modules/evobio/shared/types";
+
+interface TodayBriefingResponse {
+  date: string;
+  todayArticles: number;
+  todaySelected: number;
+  recentPreprintUpgrades7d: number;
+  recentSoftwareUpdates7d: number;
+  todayTokens: number;
+  wechatConfigured: boolean;
+  wechatLastPushedDate: string | null;
+}
 
 function fmtTokens(n: number): string {
   if (!n || n <= 0) return "0";

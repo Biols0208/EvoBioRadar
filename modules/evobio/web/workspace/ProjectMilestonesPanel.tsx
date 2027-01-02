@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { MILESTONE_TEMPLATES } from "../../backend/workspace-math";
+import { MILESTONE_TEMPLATES } from "../../shared/workspace-math";
 import type {
   ProjectMilestoneCategory,
   ProjectMilestoneItem,

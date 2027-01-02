@@ -37,6 +37,7 @@ export interface AnalyzeInputArticle {
   imageUrls?: string[];
   media: Array<Record<string, any>>;
   source: {
+    id?: string;
     name: string;
     kind: string;
     tier: string;

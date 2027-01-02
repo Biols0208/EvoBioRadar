@@ -170,6 +170,30 @@ export async function setSoftwareWatched(slug: string, watched: boolean): Promis
   return { ok: true, sourceId };
 }
 
+export async function updateSoftwarePackage(
+  slug: string,
+  patch: { watched?: boolean; category?: string },
+): Promise<{ ok: boolean; sourceId: string | null; category?: string }> {
+  let sourceId: string | null = null;
+  if (patch.watched !== undefined) {
+    const res = await setSoftwareWatched(slug, patch.watched);
+    if (!res.ok) return { ok: false, sourceId: null };
+    sourceId = res.sourceId;
+  }
+  const cat = patch.category?.trim();
+  if (cat) {
+    const [row] = await sql<{ slug: string; source_id: string | null; category: string }[]>`
+      UPDATE evobio_software_packages
+      SET category = ${cat.slice(0, 60)}, updated_at = now()
+      WHERE slug = ${slug}
+      RETURNING slug, source_id, category`;
+    if (!row) return { ok: false, sourceId: null };
+    return { ok: true, sourceId: sourceId ?? row.source_id, category: row.category };
+  }
+  if (patch.watched === undefined) return { ok: false, sourceId: null };
+  return { ok: true, sourceId };
+}
+
 export async function deleteCustomSoftware(slug: string): Promise<boolean> {
   const [sw] = await sql<{ source_id: string | null }[]>`
     SELECT source_id FROM evobio_software_packages WHERE slug = ${slug}`;

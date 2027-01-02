@@ -1,6 +1,6 @@
 // Pure 5-stage deduplicated view builder for 10-field ResearchInsights.
 // Zero React, zero Node dependencies: safe for both web UI and standalone unit tests.
-import type { ResearchInsights } from "./types";
+import type { ResearchInsights } from "./types.ts";
 
 export interface InsightStageItem {
   num: string;

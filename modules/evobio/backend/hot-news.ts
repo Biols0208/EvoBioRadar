@@ -2,6 +2,7 @@
 // Google Scholar alert titles are optionally batch-translated via the cheapest prefilter model when MODEL_CALLS_ENABLED=true.
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { modelCallsEnabled } from "@aihot/backend/config";
 import { sql } from "@aihot/backend/db";
 import { modelRoute } from "@aihot/backend/editorial/models";
 import { guardedFetch } from "@aihot/backend/lib/http-fetch";
@@ -22,7 +23,6 @@ import {
   makeHotItemId,
   parseAnyHotFeed,
   parseEnvHotFeeds,
-  parseRssOrAtomXml,
   unwrapHotArticleUrl,
   type HotFeedFilterMode,
   type HotFeedFormat,
@@ -49,7 +49,7 @@ const HotTitleBatchSchema = z.object({
 });
 
 export async function translatePendingScholarHotTitles(limit = 25): Promise<{ translated: number; skipped?: string }> {
-  if (process.env.MODEL_CALLS_ENABLED !== "true") {
+  if (!modelCallsEnabled()) {
     return { translated: 0, skipped: "model_calls_disabled" };
   }
   const rows = await sql<{ id: string; title: string }[]>`

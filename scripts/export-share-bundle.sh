@@ -114,18 +114,17 @@ export_public_db() {
   local public_tables=(
     sources
     articles
-    editorial_overrides
     publications
     pool_search
     evobio_custom_journals
     evobio_research_topics
     evobio_paper_metadata
     evobio_paper_enrichment
-    evobio_research_relevance
     evobio_article_topics
     evobio_topic_cooccurrence
     evobio_topic_baselines
     evobio_software_packages
+    evobio_software_mentions
     evobio_data_resources
     evobio_focal_labs
   )
@@ -155,23 +154,86 @@ export_public_db() {
   } | docker compose "${compose_args[@]}" exec -T db psql -v ON_ERROR_STOP=1 -q -U aihot -d "${tmp_db}" >/dev/null
 
   docker compose "${compose_args[@]}" exec -T db psql -v ON_ERROR_STOP=1 -q -U aihot -d "${tmp_db}" <<'CLEAN_SQL' >/dev/null
-UPDATE articles SET grouping_receipt_id = NULL WHERE grouping_receipt_id IS NOT NULL;
-UPDATE evobio_paper_metadata m SET linked_article_id = NULL
-  WHERE linked_article_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM articles a WHERE a.id = m.linked_article_id);
+-- 1. Drop non-public publications and any articles from private/manual import sources or without a public publication row.
+DELETE FROM publications WHERE visibility <> 'public';
+DELETE FROM pool_search ps
+  WHERE NOT EXISTS (SELECT 1 FROM publications p WHERE p.article_id = ps.article_id AND p.visibility = 'public')
+     OR EXISTS (SELECT 1 FROM articles a WHERE a.id = ps.article_id AND (a.source_id LIKE 'manual-%' OR a.source_id = 'evobio-hot-promoted'));
+DELETE FROM evobio_article_topics t
+  WHERE NOT EXISTS (SELECT 1 FROM publications p WHERE p.article_id = t.article_id AND p.visibility = 'public')
+     OR EXISTS (SELECT 1 FROM articles a WHERE a.id = t.article_id AND (a.source_id LIKE 'manual-%' OR a.source_id = 'evobio-hot-promoted'));
+DELETE FROM evobio_paper_enrichment e
+  WHERE NOT EXISTS (SELECT 1 FROM publications p WHERE p.article_id = e.article_id AND p.visibility = 'public')
+     OR EXISTS (SELECT 1 FROM articles a WHERE a.id = e.article_id AND (a.source_id LIKE 'manual-%' OR a.source_id = 'evobio-hot-promoted'));
+DELETE FROM evobio_paper_metadata m
+  WHERE NOT EXISTS (SELECT 1 FROM publications p WHERE p.article_id = m.article_id AND p.visibility = 'public')
+     OR EXISTS (SELECT 1 FROM articles a WHERE a.id = m.article_id AND (a.source_id LIKE 'manual-%' OR a.source_id = 'evobio-hot-promoted'));
+DELETE FROM publications p
+  WHERE EXISTS (SELECT 1 FROM articles a WHERE a.id = p.article_id AND (a.source_id LIKE 'manual-%' OR a.source_id = 'evobio-hot-promoted'));
+UPDATE evobio_data_resources d SET article_id = NULL
+  WHERE article_id IS NOT NULL AND (
+    NOT EXISTS (SELECT 1 FROM publications p WHERE p.article_id = d.article_id AND p.visibility = 'public')
+    OR EXISTS (SELECT 1 FROM articles a WHERE a.id = d.article_id AND (a.source_id LIKE 'manual-%' OR a.source_id = 'evobio-hot-promoted'))
+  );
+DELETE FROM evobio_software_mentions sm
+  WHERE NOT EXISTS (SELECT 1 FROM publications p WHERE p.article_id = sm.article_id AND p.visibility = 'public')
+     OR EXISTS (SELECT 1 FROM articles a WHERE a.id = sm.article_id AND (a.source_id LIKE 'manual-%' OR a.source_id = 'evobio-hot-promoted'));
 UPDATE evobio_software_packages s SET
   starred_by = '{}',
-  latest_article_id = CASE WHEN latest_article_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM articles a WHERE a.id = s.latest_article_id) THEN NULL ELSE latest_article_id END,
-  discovered_from_article_id = CASE WHEN discovered_from_article_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM articles a WHERE a.id = s.discovered_from_article_id) THEN NULL ELSE discovered_from_article_id END;
-UPDATE evobio_data_resources d SET article_id = NULL
-  WHERE article_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM articles a WHERE a.id = d.article_id);
+  latest_article_id = CASE WHEN latest_article_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM publications p WHERE p.article_id = s.latest_article_id AND p.visibility = 'public') THEN NULL ELSE latest_article_id END,
+  discovered_from_article_id = CASE WHEN discovered_from_article_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM publications p WHERE p.article_id = s.discovered_from_article_id AND p.visibility = 'public') THEN NULL ELSE discovered_from_article_id END;
+DELETE FROM articles a
+  WHERE NOT EXISTS (SELECT 1 FROM publications p WHERE p.article_id = a.id AND p.visibility = 'public')
+     OR a.source_id LIKE 'manual-%'
+     OR a.source_id = 'evobio-hot-promoted';
+DELETE FROM sources s
+  WHERE (s.id LIKE 'manual-%' OR s.id = 'evobio-hot-promoted')
+    AND NOT EXISTS (SELECT 1 FROM articles a WHERE a.source_id = s.id);
+
+-- 2. Scrub unpermitted fulltext, media, x_post, and raw payload fields on surviving public articles.
+UPDATE articles a SET
+  grouping_receipt_id = NULL,
+  body_html = CASE WHEN EXISTS (SELECT 1 FROM sources s WHERE s.id = a.source_id AND s.site_fulltext = true) THEN a.body_html ELSE NULL END,
+  body_text = CASE WHEN EXISTS (SELECT 1 FROM sources s WHERE s.id = a.source_id AND s.site_fulltext = true) THEN a.body_text ELSE NULL END,
+  media = '[]'::jsonb,
+  x_post = NULL,
+  raw = CASE
+    WHEN a.raw IS NULL THEN NULL
+    ELSE jsonb_strip_nulls(jsonb_build_object(
+      'doi', a.raw->>'doi',
+      'pmid', a.raw->>'pmid',
+      'journal', a.raw->>'journal',
+      'issn', a.raw->>'issn',
+      'citedByCount', a.raw->'citedByCount'
+    ))
+  END;
+UPDATE evobio_paper_metadata m SET linked_article_id = NULL
+  WHERE linked_article_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM articles a WHERE a.id = m.linked_article_id);
 UPDATE evobio_focal_labs SET relevance_to_me = NULL;
 UPDATE sources SET
   config = coalesce(config, '{}'::jsonb) - 'headers' - 'token' - 'apiKey' - 'api_key' - 'authorization' - 'Authorization' - 'secret' - 'password',
   last_error = NULL;
+
+-- 3. Hard verification assertion before dump.
+DO $$
+DECLARE
+  leaked_non_public int;
+  leaked_manual int;
+BEGIN
+  SELECT count(*) INTO leaked_non_public
+  FROM articles a
+  WHERE NOT EXISTS (SELECT 1 FROM publications p WHERE p.article_id = a.id AND p.visibility = 'public');
+  SELECT count(*) INTO leaked_manual
+  FROM articles a
+  WHERE a.source_id LIKE 'manual-%' OR a.source_id = 'evobio-hot-promoted';
+  IF leaked_non_public > 0 OR leaked_manual > 0 THEN
+    RAISE EXCEPTION 'Seed sanitization failed: non_public=%, manual=%', leaked_non_public, leaked_manual;
+  END IF;
+END $$;
 CLEAN_SQL
 
   echo "==> Exporting sanitized public scholarly tables (topological order, no superuser required) to $out_path ..."
-  echo "    Excluded private tables: bookmarks, clips, notes, projects, feedback, calibration, archive_entries, github_star_accounts, receipts, budgets, hot_items, hot_feeds, admin_*"
+  echo "    Excluded private tables: editorial_overrides, evobio_research_relevance, bookmarks, clips, notes, projects, feedback, calibration, archive_entries, github_star_accounts, receipts, budgets, hot_items, hot_feeds, admin_*"
   {
     printf '%s\n' "-- EvoBioRadar sanitized public literature seed (zero privileges required)"
     printf '%s\n' "BEGIN;"

@@ -18,6 +18,7 @@ import {
 } from "./extractors.ts";
 import { applyWeightOverrides } from "./calibration-math.ts";
 import { loadActiveCalibrationOverrides } from "./calibration.ts";
+import { classifySoftwareCategory, isBioinfoGithubRepo } from "./github-stars-math.ts";
 import { extractImageUrlFromRaw } from "./media-extract.ts";
 import type { VersionStatus } from "../shared/types.ts";
 
@@ -49,6 +50,8 @@ interface SyncRow {
   source_id: string;
   source_kind: string;
   source_tags: string[];
+  site_fulltext: boolean;
+  has_oa_fulltext: boolean;
   url: string;
   title: string;
   body_text: string | null;
@@ -82,7 +85,10 @@ async function processSyncRow(row: SyncRow, activeProfile: PersonalInterestsConf
   const isSoftwareRelease = row.source_id.startsWith("gh-") || row.source_tags.includes("软件更新");
   const isCommunity = row.source_id === "external-evoldir" || row.source_tags.includes("社区");
   const fp = !isSoftwareRelease && !isCommunity ? titleFingerprint(row.title) : null;
-  const evidenceScope = row.body_text && row.body_text.length > 2200 ? "fulltext" : row.body_text || row.excerpt ? "abstract" : "title_only";
+  const hasTrueFulltext =
+    Boolean(row.has_oa_fulltext) ||
+    (Boolean(row.site_fulltext) && Boolean(row.body_text && row.body_text.trim().length >= 8000));
+  const evidenceScope = hasTrueFulltext ? "fulltext" : row.body_text || row.excerpt ? "abstract" : "title_only";
   const dateStr = asDateOnly(row.published_at);
 
   const initialStatus: VersionStatus = isSoftwareRelease
@@ -121,7 +127,11 @@ async function processSyncRow(row: SyncRow, activeProfile: PersonalInterestsConf
       title_fingerprint = COALESCE(EXCLUDED.title_fingerprint, evobio_paper_metadata.title_fingerprint),
       preprint_date = COALESCE(evobio_paper_metadata.preprint_date, EXCLUDED.preprint_date),
       online_date = COALESCE(evobio_paper_metadata.online_date, EXCLUDED.online_date),
-      evidence_scope = EXCLUDED.evidence_scope,
+      evidence_scope = CASE
+        WHEN evobio_paper_metadata.evidence_scope = 'fulltext' THEN 'fulltext'
+        WHEN evobio_paper_metadata.evidence_scope = 'abstract' AND EXCLUDED.evidence_scope = 'title_only' THEN 'abstract'
+        ELSE EXCLUDED.evidence_scope
+      END,
       image_url = COALESCE(evobio_paper_metadata.image_url, EXCLUDED.image_url),
       updated_at = now()`;
 
@@ -185,13 +195,33 @@ async function processSyncRow(row: SyncRow, activeProfile: PersonalInterestsConf
       (row.pub_tags ?? []).includes("新方法/软件");
     for (const r of repos.slice(0, 5)) {
       if (r.repo) {
-        const updated = await sql`
-          UPDATE evobio_software_packages SET mention_count = mention_count + 1, updated_at = now()
-          WHERE lower(repo) = lower(${r.repo}) RETURNING slug`;
-        if (updated.length > 0) continue;
+        const [existingPkg] = await sql<{ slug: string }[]>`
+          SELECT slug FROM evobio_software_packages
+          WHERE lower(repo) = lower(${r.repo})
+          LIMIT 1`;
+        if (existingPkg) {
+          let isNewMention = true;
+          try {
+            const ins = await sql`
+              INSERT INTO evobio_software_mentions (slug, article_id, first_seen_at)
+              VALUES (${existingPkg.slug}, ${row.article_id}, now())
+              ON CONFLICT (slug, article_id) DO NOTHING
+              RETURNING slug`;
+            isNewMention = ins.length > 0;
+          } catch {
+            isNewMention = false;
+          }
+          if (isNewMention) {
+            await sql`
+              UPDATE evobio_software_packages
+              SET mention_count = mention_count + 1, updated_at = now()
+              WHERE slug = ${existingPkg.slug}`;
+          }
+          continue;
+        }
       }
       if (!isMethodPaper) continue;
-      await sql`
+      const inserted = await sql<{ slug: string }[]>`
         INSERT INTO evobio_software_packages (
           slug, name, category, repo, homepage, ecosystem, description,
           watched, discovered_from_article_id, mention_count, first_seen_at, updated_at
@@ -201,7 +231,14 @@ async function processSyncRow(row: SyncRow, activeProfile: PersonalInterestsConf
           ${(row.pub_title ?? row.title).slice(0, 200)},
           false, ${row.article_id}, 1, ${row.discovered_at}, now()
         )
-        ON CONFLICT (slug) DO NOTHING`;
+        ON CONFLICT (slug) DO NOTHING
+        RETURNING slug`;
+      if (inserted.length > 0) {
+        await sql`
+          INSERT INTO evobio_software_mentions (slug, article_id, first_seen_at)
+          VALUES (${r.slug}, ${row.article_id}, now())
+          ON CONFLICT (slug, article_id) DO NOTHING`.catch(() => {});
+      }
     }
   }
 
@@ -281,6 +318,55 @@ async function processSyncRow(row: SyncRow, activeProfile: PersonalInterestsConf
 }
 
 let nullSingleVoteSweepDone = false;
+let nullSingleVoteCursor = "";
+let nonBioSoftwareSweepDone = false;
+let missingRelevanceSweepDone = false;
+let missingRelevanceCursor = "";
+
+/**
+ * One-time 0-token cleanup for non-bioinfo custom/starred repos previously bucketed into bio categories.
+ * Strictly ignores curated watchlist entries that own a registered GitHub Releases source (`source_id IS NOT NULL`).
+ */
+export async function repairMisclassifiedNonBioSoftware(): Promise<{ reclassified: number }> {
+  const rows = await sql<{
+    slug: string;
+    name: string;
+    repo: string | null;
+    description: string | null;
+  }[]>`
+    SELECT slug, name, repo, description
+    FROM evobio_software_packages
+    WHERE source_id IS NULL
+      AND repo IS NOT NULL
+      AND category IN ('assembly_structure', 'population_variation', 'comparative_evolution', 'multiomics_singlecell')`;
+
+  let reclassified = 0;
+  for (const row of rows) {
+    if (!row.repo) continue;
+    const sample = {
+      fullName: row.repo,
+      name: row.name,
+      description: row.description,
+      htmlUrl: "",
+      homepage: null,
+      topics: [],
+      language: null,
+      stargazersCount: 0,
+      pushedAt: null,
+      archived: false,
+      fork: false,
+    };
+    if (!isBioinfoGithubRepo(sample) && classifySoftwareCategory(sample) === "general_tools") {
+      await sql`
+        UPDATE evobio_software_packages
+        SET category = 'general_tools', updated_at = now()
+        WHERE slug = ${row.slug}`;
+      reclassified++;
+    }
+  }
+  nonBioSoftwareSweepDone = true;
+  return { reclassified };
+}
 
 /**
  * Heals historical latest-revision articles whose single-vote score was nulled before
@@ -297,35 +383,43 @@ export async function repairNullSingleVoteScores(
     raw_score: number;
     threshold: number;
   }[]>`
-    WITH latest_an AS (
+    WITH true_latest_an AS (
       SELECT DISTINCT ON (a.id)
         a.id AS article_id,
         a.processing_queued_at,
         an.id AS analysis_id,
-        (an.output->'scores'->>0)::int AS raw_score,
+        an.relevance,
+        an.score,
+        coalesce((an.output->>'scoreRefused')::boolean, false) AS score_refused,
+        CASE WHEN jsonb_typeof(an.output->'scores') = 'array' THEN jsonb_array_length(an.output->'scores') ELSE 0 END AS scores_len,
+        CASE WHEN jsonb_typeof(an.output->'scores') = 'array' AND jsonb_array_length(an.output->'scores') = 1
+          THEN (an.output->'scores'->>0)::int ELSE NULL END AS raw_score,
         (an.output->>'threshold')::numeric AS threshold
       FROM articles a
       JOIN sources s ON s.id = a.source_id
       JOIN analyses an ON an.article_id = a.id AND an.input_revision = a.revision
       WHERE s.participation_mode = 'editorial'
         AND a.processing_state = 'analyzed'
-        AND an.relevance = 'pass'
-        AND an.score IS NULL
-        AND coalesce((an.output->>'scoreRefused')::boolean, false) = false
-        AND jsonb_typeof(an.output->'scores') = 'array'
-        AND jsonb_array_length(an.output->'scores') = 1
-        AND (an.output->>'threshold') IS NOT NULL
-      ORDER BY a.id, an.id DESC
+        AND a.id > ${nullSingleVoteCursor}
+      ORDER BY a.id ASC, an.id DESC
     )
     SELECT article_id, analysis_id, raw_score, threshold::float8 AS threshold
-    FROM latest_an
+    FROM true_latest_an
     WHERE processing_queued_at IS NULL
+      AND relevance = 'pass'
+      AND score IS NULL
+      AND score_refused = false
+      AND scores_len = 1
+      AND raw_score IS NOT NULL
+      AND threshold IS NOT NULL
+    ORDER BY article_id ASC
     LIMIT ${batchLimit}`;
 
   let backfilledScores = 0;
   let requeuedSelected = 0;
 
   for (const row of candidates) {
+    nullSingleVoteCursor = row.article_id;
     const scoreRun = {
       model: "m",
       threshold: row.threshold,
@@ -337,26 +431,130 @@ export async function repairNullSingleVoteScores(
     if (resolved === null) continue;
 
     if (scoresSelect(scoreRun)) {
-      await sql`UPDATE articles SET grouping_status = 'pending', selection_adds_value = NULL WHERE id = ${row.article_id}`;
-      await queueProcessing(row.article_id);
+      await sql.begin(async (tx) => {
+        await tx`UPDATE articles SET grouping_status = 'pending', selection_adds_value = NULL WHERE id = ${row.article_id}`;
+        await queueProcessing(row.article_id, { db: tx });
+      });
       requeuedSelected++;
     } else {
-      await sql`UPDATE analyses SET score = ${row.raw_score} WHERE id = ${row.analysis_id} AND score IS NULL`;
-      await sql`UPDATE publications SET score = ${row.raw_score}, updated_at = now() WHERE article_id = ${row.article_id} AND score IS NULL`;
+      await sql.begin(async (tx) => {
+        const updated = await tx`UPDATE analyses SET score = ${row.raw_score} WHERE id = ${row.analysis_id} AND score IS NULL RETURNING id`;
+        if (updated.length > 0) {
+          await tx`
+            UPDATE publications
+            SET score = ${row.raw_score}, updated_at = now()
+            WHERE article_id = ${row.article_id}
+              AND (analysis_id = ${row.analysis_id} OR analysis_id IS NULL)
+              AND score IS NULL`;
+        }
+      });
       backfilledScores++;
     }
   }
 
-  if (candidates.length < batchLimit || (backfilledScores === 0 && requeuedSelected === 0)) {
+  if (candidates.length < batchLimit) {
     nullSingleVoteSweepDone = true;
   }
   return { backfilledScores, requeuedSelected };
 }
 
+/**
+ * 0-Token historical backfill for imported/backfilled articles whose personal relevance row was skipped
+ * when legacy code passed undefined `activeProfile.version` into PostgreSQL.
+ */
+export async function repairMissingPersonalRelevance(
+  batchLimit = 200,
+  activeProfile?: PersonalInterestsConfig,
+): Promise<{ backfilled: number }> {
+  const rows = await sql<{
+    article_id: string;
+    title: string;
+    pub_title: string | null;
+    pub_summary: string | null;
+    body_text: string | null;
+    excerpt: string | null;
+    pub_category: string | null;
+    pub_tags: string[] | null;
+    pub_score: number | null;
+  }[]>`
+    SELECT
+      a.id AS article_id,
+      a.title,
+      p.title AS pub_title,
+      p.summary AS pub_summary,
+      a.body_text,
+      a.excerpt,
+      p.category AS pub_category,
+      p.tags AS pub_tags,
+      p.score AS pub_score
+    FROM articles a
+    LEFT JOIN publications p ON p.article_id = a.id
+    LEFT JOIN evobio_research_relevance rr ON rr.article_id = a.id
+    WHERE rr.article_id IS NULL
+      AND (p.visibility = 'public' OR EXISTS (SELECT 1 FROM evobio_paper_metadata m WHERE m.article_id = a.id))
+      AND a.id > ${missingRelevanceCursor}
+    ORDER BY a.id ASC
+    LIMIT ${batchLimit}`;
+
+  if (rows.length === 0) {
+    missingRelevanceSweepDone = true;
+    return { backfilled: 0 };
+  }
+
+  const profile = activeProfile ?? applyWeightOverrides(
+    loadPersonalProfile(REPO_ROOT),
+    await loadActiveCalibrationOverrides().catch(() => null),
+  );
+
+  let backfilled = 0;
+  for (const row of rows) {
+    missingRelevanceCursor = row.article_id;
+    const rel = scorePersonalRelevance(
+      {
+        title: row.pub_title ?? row.title,
+        text: `${row.title}\n${row.pub_summary ?? ""}\n${(row.body_text ?? row.excerpt ?? "").slice(0, 4000)}`,
+        category: row.pub_category,
+        tags: row.pub_tags ?? [],
+        scientificScore: row.pub_score,
+        hasDataAccession: false,
+      },
+      profile,
+    );
+    const ins = await sql`
+      INSERT INTO evobio_research_relevance (
+        article_id, relevance_score, scientific_score, strategy, matched_topics,
+        cross_domain_bridge, connection_note, profile_version, updated_at
+      )
+      VALUES (
+        ${row.article_id}, ${rel.relevanceScore}, ${rel.scientificScore}, ${rel.strategy},
+        ${rel.matchedTopics}, ${rel.crossDomainBridge}, ${rel.connectionNote},
+        ${rel.profileVersion}, now()
+      )
+      ON CONFLICT (article_id) DO NOTHING
+      RETURNING article_id`;
+    if (ins.length > 0) backfilled++;
+  }
+
+  if (rows.length < batchLimit) {
+    missingRelevanceSweepDone = true;
+  }
+  return { backfilled };
+}
+
 /** Sync recently created or updated articles into the V2.0 intelligence tables. */
 export async function syncRecentArticles(limit = 80): Promise<{ synced: number }> {
+  const baseProfile = loadPersonalProfile(REPO_ROOT);
+  const overrides = await loadActiveCalibrationOverrides();
+  const activeProfile = applyWeightOverrides(baseProfile, overrides);
+
   if (!nullSingleVoteSweepDone) {
     await repairNullSingleVoteScores(50);
+  }
+  if (!nonBioSoftwareSweepDone) {
+    await repairMisclassifiedNonBioSoftware();
+  }
+  if (!missingRelevanceSweepDone) {
+    await repairMissingPersonalRelevance(200, activeProfile);
   }
   const rows = await sql<SyncRow[]>`
     SELECT
@@ -364,6 +562,8 @@ export async function syncRecentArticles(limit = 80): Promise<{ synced: number }
       a.source_id,
       s.kind AS source_kind,
       s.tags AS source_tags,
+      s.site_fulltext,
+      (e.oa_fulltext_excerpt IS NOT NULL AND length(btrim(e.oa_fulltext_excerpt)) >= 300) AS has_oa_fulltext,
       a.url,
       a.title,
       a.body_text,
@@ -380,13 +580,11 @@ export async function syncRecentArticles(limit = 80): Promise<{ synced: number }
     JOIN sources s ON s.id = a.source_id
     LEFT JOIN publications p ON p.article_id = a.id
     LEFT JOIN evobio_paper_metadata m ON m.article_id = a.id
+    LEFT JOIN evobio_paper_enrichment e ON e.article_id = a.id
     WHERE s.participation_mode = 'editorial'
       AND (m.article_id IS NULL OR m.updated_at < GREATEST(a.updated_at, COALESCE(p.updated_at, a.updated_at)))
     ORDER BY a.discovered_at DESC
     LIMIT ${limit}`;
-  const baseProfile = loadPersonalProfile(REPO_ROOT);
-  const overrides = await loadActiveCalibrationOverrides();
-  const activeProfile = applyWeightOverrides(baseProfile, overrides);
   for (const row of rows) {
     await processSyncRow(row, activeProfile);
   }

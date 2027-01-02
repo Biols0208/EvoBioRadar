@@ -1,6 +1,7 @@
 // Collapsible Research Calendar & Deadlines Panel displayed above Top Picks (/).
 // Live-syncs paper/grant deadlines from /my-research and supports custom reminders & inline rescheduling.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { readRaw, writeRaw } from "../../lib/browser-storage";
 import { Link } from "../../lib/link";
 import { canSyncLocalServer } from "../../lib/local-state";
 import { invalidatePageReuse } from "../../lib/page-reuse";
@@ -138,11 +139,7 @@ export function ResearchCalendarStrip() {
   }, []);
 
   useEffect(() => {
-    try {
-      if (localStorage.getItem(CALENDAR_EXPANDED_KEY) === "1") setExpanded(true);
-    } catch {
-      // Ignore storage errors.
-    }
+    if (readRaw(CALENDAR_EXPANDED_KEY) === "1") setExpanded(true);
     void loadCalendar();
   }, [loadCalendar]);
 
@@ -161,11 +158,7 @@ export function ResearchCalendarStrip() {
   const toggleExpanded = useCallback((nextVal?: boolean) => {
     setExpanded((prev) => {
       const next = nextVal !== undefined ? nextVal : !prev;
-      try {
-        localStorage.setItem(CALENDAR_EXPANDED_KEY, next ? "1" : "0");
-      } catch {
-        // Ignore storage errors.
-      }
+      writeRaw(CALENDAR_EXPANDED_KEY, next ? "1" : "0");
       return next;
     });
   }, []);

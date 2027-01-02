@@ -10,7 +10,7 @@ import { apiGet, clientReusePage } from "@aihot/web/lib/api.server";
 import { invalidatePageReuse, pageReuse } from "@aihot/web/lib/page-reuse";
 import { Link } from "@aihot/web/lib/link";
 import { L } from "@aihot/web/lib/i18n";
-import { copyText } from "@aihot/web/lib/clipboard";
+import { tryCopyText } from "@aihot/web/lib/clipboard";
 import { markRead, toggleStar, useStarred } from "@aihot/web/lib/local-state";
 import { patchCachedFeedbackLabel, patchCachedFeedbackNote } from "@aihot/web/lib/scholarly-badges";
 import { IconBookmark } from "@aihot/web/components/icons";
@@ -23,7 +23,7 @@ import {
 } from "@aihot/web/components/ui/ProjectAttachButton";
 import { QuickNotePopover } from "@aihot/web/components/ui/QuickNotePopover";
 import type { Screen } from "@aihot/web/components/shell/screens";
-import { downloadTextFile, readJsonSafe, resolveEvobioDemandResponse, ssrCookieHeaders } from "./client-utils";
+import { readJsonSafe, resolveEvobioDemandResponse, ssrCookieHeaders } from "./client-utils";
 import { WriteProtectUnlockBanner } from "./WriteProtectUnlockBanner";
 import type {
   ClipItem,
@@ -56,7 +56,7 @@ import {
   PROJECT_KIND_META,
   PROJECT_ROLE_ORDER,
   PROJECT_STATUS_META,
-} from "../backend/workspace-math";
+} from "../shared/workspace-math";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { UrlPaginationBar } from "./PaginationBar";
 import { ProjectLiveRadarPanel } from "./workspace/ProjectLiveRadarPanel";
@@ -582,7 +582,7 @@ export default function MyResearchPage() {
       downloadTextMarkdown(out.filename.replace(/\.md$/i, ""), out.markdown);
       setMsg(`已导出 ${out.filename}（零 Token）。`);
     } else {
-      const ok = await copyText(out.markdown);
+      const ok = await tryCopyText(out.markdown);
       setMsg(ok ? "已复制项目/基金立项大纲 Markdown（零 Token）。" : "复制失败，请检查剪贴板权限。");
     }
   };
@@ -1015,7 +1015,7 @@ export default function MyResearchPage() {
               <button type="button" onClick={() => startEditNote(n)} className="text-ink-3 hover:text-accent">编辑</button>
               <button
                 type="button"
-                onClick={() => void copyText(`# ${n.title}\n\n${n.content}`).then((ok) => setMsg(ok ? "已复制笔记 Markdown。" : "复制失败。"))}
+                onClick={() => void tryCopyText(`# ${n.title}\n\n${n.content}`).then((ok) => setMsg(ok ? "已复制笔记 Markdown。" : "复制失败。"))}
                 className="text-ink-4 hover:text-accent"
               >
                 复制
@@ -1568,7 +1568,7 @@ export default function MyResearchPage() {
                               onClick={() => setImportRole(r)}
                               className={`rounded-full border px-2 py-0.5 text-[11px] ${importRole === r ? activeRoleMeta[r].cls : "border-line bg-surface text-ink-3"}`}
                             >
-                              {PROJECT_ROLE_META[r].label}
+                              {activeRoleMeta[r]?.label ?? r}
                             </button>
                           ))}
                         </div>
@@ -1890,7 +1890,7 @@ export default function MyResearchPage() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => void copyText(thinkResult.markdown).then((ok) => setMsg(ok ? "已复制推演结果 Markdown。" : "复制失败。"))}
+                              onClick={() => void tryCopyText(thinkResult.markdown).then((ok) => setMsg(ok ? "已复制推演结果 Markdown。" : "复制失败。"))}
                               className="rounded-md border border-line px-2 py-1 text-ink-2 hover:border-accent hover:text-accent"
                             >
                               复制 MD

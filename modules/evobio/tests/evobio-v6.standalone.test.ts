@@ -182,6 +182,23 @@ test("bookmarks-math normalizes, merges and round-trips disk JSON snapshots", ()
   const snapshot = buildBookmarksDiskSnapshot(merged, new Date("2026-12-27T13:00:00.000Z"));
   const roundTripped = parseBookmarksDiskSnapshot(JSON.stringify(snapshot));
   assert.deepEqual(roundTripped, merged);
+
+  // Regression (> 1,000 items): disk snapshot serialization and parsing must never truncate large libraries.
+  const baseMs = Date.parse("2026-12-01T00:00:00.000Z");
+  const bulk = Array.from({ length: 1005 }, (_, idx) =>
+    normalizeBookmarkInput({
+      id: `bulk-paper-${idx + 1}`,
+      title: `Paper ${idx + 1}`,
+      savedAt: new Date(baseMs + idx * 1000).toISOString(),
+    })!,
+  );
+  const bulkSnap = buildBookmarksDiskSnapshot(bulk, new Date("2026-12-28T00:00:00.000Z"));
+  assert.equal(bulkSnap.count, 1005);
+  assert.equal(bulkSnap.items.length, 1005);
+  const parsedBulk = parseBookmarksDiskSnapshot(JSON.stringify(bulkSnap));
+  assert.equal(parsedBulk.length, 1005);
+  assert.equal(parsedBulk[0]!.id, "bulk-paper-1005");
+  assert.equal(parsedBulk[1004]!.id, "bulk-paper-1");
 });
 
 test("server retention, bookmark registration, ignore hygiene, and module boundaries", () => {
@@ -323,7 +340,7 @@ test("V8 console token breakdown, deterministic synthesis, and cross-species mat
   assert.match(srvSrc, /\/api\/site\/evobio\/console\/actions\/recompute-trends/);
   assert.match(srvSrc, /\/api\/site\/evobio\/console\/actions\/release-unknown-receipts/);
   const insightsSrc = readFileSync(path.join(REPO_ROOT, "modules/evobio/backend/insights.ts"), "utf8");
-  assert.match(insightsSrc, /releaseUnknownReceipt/);
+  assert.match(insightsSrc, /autoReleaseUnknownReceiptOnce/);
   const consoleSrc = readFileSync(path.join(REPO_ROOT, "modules/evobio/backend/console.ts"), "utf8");
   assert.match(consoleSrc, /export async function releaseAllUnknownReceipts/);
 
@@ -419,6 +436,7 @@ test("V8.2 tracked journal catalog, bookmark readingStatus, and scholarly UX wir
   const tlSrc = readFileSync(path.join(REPO_ROOT, "packages/backend/src/publication/timeline.ts"), "utf8");
   assert.match(tlSrc, /notArchivedByReader\(\)/);
   assert.match(srvSrc, /\/api\/site\/evobio\/archive/);
+  const modSrc = readFileSync(path.join(REPO_ROOT, "modules/evobio/web.ts"), "utf8");
   assert.match(modSrc, /path:\s*"archive"/);
   const dayListSrc = readFileSync(path.join(REPO_ROOT, "apps/web/app/features/feed/DayList.tsx"), "utf8");
   assert.match(dayListSrc, /useUnreadOnly/);

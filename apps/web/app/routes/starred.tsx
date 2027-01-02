@@ -23,7 +23,7 @@ import {
   type LocalBookmarkSyncResult,
 } from "../lib/local-state";
 import { fullDateTime } from "../lib/format";
-import { copyText } from "../lib/clipboard";
+import { tryCopyText } from "../lib/clipboard";
 import { IconBookmark, IconDownload, IconClose } from "../components/icons";
 import { ArchiveActionButton } from "../components/ui/ArchiveActionButton";
 import { ProjectAttachButton } from "../components/ui/ProjectAttachButton";
@@ -457,7 +457,11 @@ export default function StarredPage() {
     setEnrichBusy(true);
     if (!silent) setNotice({ kind: "ok", text: "正在将热点收藏入库、批量翻译英文标题并执行 10 字段自动解析..." });
     try {
-      const res = await fetch("/api/site/evobio/bookmarks/enrich", { method: "POST" });
+      const res = await fetch("/api/site/evobio/bookmarks/enrich", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ forceRetry: !silent }),
+      });
       if (!res.ok) {
         if (!silent) setNotice({ kind: "error", text: `翻译与解析失败（HTTP ${res.status}）` });
         return;
@@ -468,6 +472,8 @@ export default function StarredPage() {
         parsed?: number;
         remainingTranslate?: number;
         remainingInsights?: number;
+        releasedReceipts?: number;
+        translateError?: string | null;
         autoAddedJournals?: Array<{ name: string; issn: string }>;
         skipped?: string;
       };
@@ -479,6 +485,7 @@ export default function StarredPage() {
       const journalMsg = addedJournals.length > 0
         ? ` · 已自动补录未收录期刊：${addedJournals.map((j) => `《${j.name}》(${j.issn})`).join("、")}`
         : "";
+      const releaseMsg = (json.releasedReceipts ?? 0) > 0 ? `已释放 ${json.releasedReceipts} 条卡住收据 · ` : "";
       if (!silent) {
         if (json.skipped === "model_calls_disabled") {
           setNotice({ kind: "ok", text: `已入库学术热点 ${json.promoted ?? 0} 篇${journalMsg}；当前 MODEL_CALLS_ENABLED 未开启，已跳过自动翻译与解析。` });
@@ -486,9 +493,10 @@ export default function StarredPage() {
           const tail = (json.remainingTranslate ?? 0) > 0 || (json.remainingInsights ?? 0) > 0
             ? `（队列仍剩待译 ${json.remainingTranslate ?? 0} / 待解析 ${json.remainingInsights ?? 0}，稍后刷新或后台自动继续）`
             : "";
+          const errMsg = json.translateError ? ` · 翻译异常：${json.translateError}` : "";
           setNotice({
-            kind: "ok",
-            text: `已完成：论文热点入库 ${json.promoted ?? 0} 篇 · 标题翻译 ${json.translated ?? 0} 篇 · 10字段解析 ${json.parsed ?? 0} 篇${journalMsg}${tail}`,
+            kind: json.translateError ? "error" : "ok",
+            text: `${releaseMsg}已完成：论文热点入库 ${json.promoted ?? 0} 篇 · 标题翻译 ${json.translated ?? 0} 篇 · 10字段解析 ${json.parsed ?? 0} 篇${journalMsg}${errMsg}${tail}`,
           });
         }
       } else if (addedJournals.length > 0) {
@@ -1586,7 +1594,7 @@ export default function StarredPage() {
                   <button
                     type="button"
                     onClick={async () => {
-                      const ok = await copyText(synResult.markdown);
+                      const ok = await tryCopyText(synResult.markdown);
                       setNotice({ kind: ok ? "ok" : "error", text: ok ? "已复制综述草稿 Markdown。" : "复制失败。" });
                     }}
                     className="rounded border border-line px-2 py-0.5 text-ink-2 hover:border-accent hover:text-accent"
@@ -1818,7 +1826,7 @@ export default function StarredPage() {
                         <button
                           type="button"
                           onClick={async () => {
-                            const ok = await copyText(buildBibtexEntry(citeInput));
+                            const ok = await tryCopyText(buildBibtexEntry(citeInput));
                             setNotice({ kind: ok ? "ok" : "error", text: ok ? "已复制 BibTeX。" : "复制失败。" });
                           }}
                           className="hover:text-accent"
@@ -1828,7 +1836,7 @@ export default function StarredPage() {
                         <button
                           type="button"
                           onClick={async () => {
-                            const ok = await copyText(buildMarkdownNote(citeInput));
+                            const ok = await tryCopyText(buildMarkdownNote(citeInput));
                             setNotice({ kind: ok ? "ok" : "error", text: ok ? "已复制 Markdown 笔记。" : "复制失败。" });
                           }}
                           className="hover:text-accent"

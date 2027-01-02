@@ -3,6 +3,7 @@
 // using guardedFetch exclusively (never bare fetch).
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { modelCallsEnabled } from "@aihot/backend/config";
 import { sql } from "@aihot/backend/db";
 import { modelRoute } from "@aihot/backend/editorial/models";
 import { guardedFetch } from "@aihot/backend/lib/http-fetch";
@@ -485,7 +486,7 @@ const SoftwareTextBatchSchema = z.object({
 
 /** Batch-translate untranslated software descriptions and latest release highlights via prefilter flash model. */
 export async function translatePendingSoftwareTexts(limit = 20): Promise<{ translated: number; skipped?: string }> {
-  if (process.env.MODEL_CALLS_ENABLED !== "true") {
+  if (!modelCallsEnabled()) {
     return { translated: 0, skipped: "model_calls_disabled" };
   }
   const rows = await sql<{
@@ -728,7 +729,7 @@ export async function syncCuratedGithubTopRepos(opts: { force?: boolean } = {}):
     }
   }
 
-  if (inserted > 0 && process.env.MODEL_CALLS_ENABLED === "true") {
+  if (inserted > 0 && modelCallsEnabled()) {
     void translatePendingSoftwareTexts(15).catch(() => {});
   }
 

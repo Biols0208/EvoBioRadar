@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { useLoaderData, useNavigate, useRevalidator } from "react-router";
+import { useLoaderData, useRevalidator } from "react-router";
 import { apiGet, clientReusePage } from "@aihot/web/lib/api.server";
 import { invalidatePageReuse, pageReuse } from "@aihot/web/lib/page-reuse";
-import { Link } from "@aihot/web/lib/link";
+import { Link, useNavigate } from "@aihot/web/lib/link";
 import { L } from "@aihot/web/lib/i18n";
 import { PhoneBar } from "@aihot/web/components/shell/PhoneBar";
 import { ArchiveActionButton } from "@aihot/web/components/ui/ArchiveActionButton";
@@ -182,6 +182,28 @@ export default function SoftwarePage() {
         invalidatePageReuse("/software");
         setMsg(watched ? "已加入重点关注并启用更新追踪。" : "已移出重点关注。");
       }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const updateCategory = async (slug: string, nextCategory: string) => {
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/site/evobio/software/${encodeURIComponent(slug)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ category: nextCategory }),
+      });
+      if (res.ok) {
+        setItems((prev) => prev.map((it) => (it.slug === slug ? { ...it, category: nextCategory } : it)));
+        invalidatePageReuse("/software");
+        setMsg(`已更新分类为「${categoryLabels[nextCategory] ?? nextCategory}」。`);
+      } else {
+        setMsg(`分类更新失败（HTTP ${res.status}）`);
+      }
+    } catch {
+      setMsg("网络异常，分类暂未保存。");
     } finally {
       setBusy(false);
     }
@@ -692,7 +714,20 @@ export default function SoftwarePage() {
                     )}
                   </h2>
                   <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-ink-4">
-                    <span>{categoryLabels[sw.category] ?? sw.category}</span>
+                    <select
+                      aria-label={`修改 ${sw.name} 分类`}
+                      disabled={busy}
+                      value={sw.category}
+                      onChange={(e) => void updateCategory(sw.slug, e.target.value)}
+                      className="rounded border border-line/70 bg-bg px-1.5 py-0 text-[11px] text-ink-3 hover:border-accent hover:text-ink disabled:opacity-50"
+                    >
+                      {!data.categories.some((c) => c.key === sw.category) && (
+                        <option value={sw.category}>{categoryLabels[sw.category] ?? sw.category}</option>
+                      )}
+                      {data.categories.map((c) => (
+                        <option key={c.key} value={c.key}>{c.label}</option>
+                      ))}
+                    </select>
                     {sw.repo && <span className="mono truncate max-w-[180px]">{sw.repo}</span>}
                   </div>
                 </div>

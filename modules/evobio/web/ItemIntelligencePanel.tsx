@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "@aihot/web/lib/link";
-import { copyText } from "@aihot/web/lib/clipboard";
+import { tryCopyText } from "@aihot/web/lib/clipboard";
 import { clearArchivedFeedbackId, patchCachedFeedbackLabel, patchCachedFeedbackNote } from "@aihot/web/lib/scholarly-badges";
 import { invalidatePageReuse } from "@aihot/web/lib/page-reuse";
 import { SafeThumb } from "@aihot/web/components/ui/ScholarlyMicroCharts";
@@ -9,20 +9,20 @@ import { MarkdownPreview } from "./MarkdownPreview";
 import {
   FOCAL_LAB_DOMAINS,
   type FeedbackLabel,
-  FocalLabDomain,
-  ItemIntelligenceResponse,
-  MatchedPiBadge,
-  ResearchInsights,
-  ResearchNoteItem,
-  ResearchNoteType,
-  ResolveArticlePiResponse,
-  ResolvedPiCandidate,
+  type FocalLabDomain,
+  type ItemIntelligenceResponse,
+  type MatchedPiBadge,
+  type ResearchInsights,
+  type ResearchNoteItem,
+  type ResearchNoteType,
+  type ResolveArticlePiResponse,
+  type ResolvedPiCandidate,
 } from "../shared/types";
 import { buildBibtexEntry, buildMarkdownNote, makeCiteKey, type CitationInput } from "../shared/citation";
 import { extractCorrespondingAuthorName } from "../shared/labs-id";
 import { buildInsightStages } from "../shared/insights-stages";
 import { downloadTextFile, resolveEvobioDemandResponse } from "./client-utils";
-import { NOTE_TYPE_META } from "../backend/workspace-math";
+import { NOTE_TYPE_META } from "../shared/workspace-math";
 
 export function InsightLogicChain({
   insights,
@@ -478,12 +478,12 @@ export function ItemIntelligencePanel({ data, article }: { data: ItemIntelligenc
   };
 
   const handleCopyBibtex = async () => {
-    const ok = await copyText(buildBibtexEntry(citationInput));
+    const ok = await tryCopyText(buildBibtexEntry(citationInput));
     setExportMsg(ok ? "已复制 BibTeX 引用" : "复制失败，请检查剪贴板权限");
   };
 
   const handleCopyMarkdown = async () => {
-    const ok = await copyText(buildMarkdownNote(citationInput));
+    const ok = await tryCopyText(buildMarkdownNote(citationInput));
     setExportMsg(ok ? "已复制 Obsidian / Markdown 文献笔记" : "复制失败，请检查剪贴板权限");
   };
 

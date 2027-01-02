@@ -6,7 +6,7 @@ import { readFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import { atomicWriteText, createSerializedTask } from "./atomic-file.ts";
 import { z } from "zod";
-import { config } from "@aihot/backend/config";
+import { config, modelCallsEnabled } from "@aihot/backend/config";
 import { sql } from "@aihot/backend/db";
 import { modelRoute } from "@aihot/backend/editorial/models";
 import { guardedFetch } from "@aihot/backend/lib/http-fetch";
@@ -143,15 +143,13 @@ const writeClipsSnapshotToDisk = createSerializedTask(async (): Promise<void> =>
       rows = await sql<ClipRow[]>`
         SELECT id, kind, category, categories, title, url, source_name, author, published_at, summary, content_md, cover_url, tags, note, fetch_status, archived_at, created_at, updated_at
         FROM evobio_clips
-        ORDER BY updated_at DESC
-        LIMIT 2000`;
+        ORDER BY updated_at DESC`;
     } catch (err) {
       if (!isMissingClipArchivedColError(err)) throw err;
       rows = await sql<ClipRow[]>`
         SELECT id, kind, category, categories, title, url, source_name, author, published_at, summary, content_md, cover_url, tags, note, fetch_status, created_at, updated_at
         FROM evobio_clips
-        ORDER BY updated_at DESC
-        LIMIT 2000`;
+        ORDER BY updated_at DESC`;
     }
     const items = rows.map((r) => rowToClip(r));
     await atomicWriteFile(
@@ -175,67 +173,76 @@ export async function hydrateClipsFromDiskIfEmpty(): Promise<{ hydrated: number 
   }
   if (!Array.isArray(parsed.items)) return { hydrated: 0 };
 
+  const insertBatch = async (withArchived: boolean): Promise<number> => {
+    let count = 0;
+    await sql.begin(async (tx) => {
+      for (const it of parsed.items ?? []) {
+        if (typeof it.id !== "string" || typeof it.title !== "string") continue;
+        const url = typeof it.url === "string" && it.url.trim() ? it.url.trim() : null;
+        const kind = normalizeClipKind(typeof it.kind === "string" ? it.kind : null, url);
+        const parsedCats = normalizeClipCategories(it.categories ?? (it.category ? [it.category] : []));
+        const cats = parsedCats.length > 0
+          ? parsedCats
+          : classifyClipCategories({
+              title: it.title,
+              sourceName: typeof it.sourceName === "string" ? it.sourceName : "",
+              summary: typeof it.summary === "string" ? it.summary : null,
+              contentMd: typeof it.contentMd === "string" ? it.contentMd : null,
+              tags: normalizeClipTags(it.tags),
+              url,
+            });
+        const res = withArchived
+          ? await tx`
+              INSERT INTO evobio_clips (
+                id, kind, title, url, source_name, author, published_at, summary, content_md, cover_url, tags, category, categories, note, fetch_status, archived_at
+              )
+              VALUES (
+                ${it.id}, ${kind}, ${it.title.slice(0, 220)}, ${url},
+                ${typeof it.sourceName === "string" ? it.sourceName.slice(0, 80) : ""},
+                ${typeof it.author === "string" ? it.author.slice(0, 80) : null},
+                ${typeof it.publishedAt === "string" ? it.publishedAt.slice(0, 32) : null},
+                ${typeof it.summary === "string" ? it.summary.slice(0, 400) : null},
+                ${typeof it.contentMd === "string" ? it.contentMd : null},
+                ${typeof it.coverUrl === "string" ? it.coverUrl : null},
+                ${normalizeClipTags(it.tags)},
+                ${cats[0]!},
+                ${cats},
+                ${typeof it.note === "string" ? it.note.slice(0, 1000) : null},
+                ${typeof it.fetchStatus === "string" ? it.fetchStatus : "ok"},
+                ${typeof it.archivedAt === "string" ? it.archivedAt : null}::timestamptz
+              )
+              ON CONFLICT (id) DO NOTHING`
+          : await tx`
+              INSERT INTO evobio_clips (
+                id, kind, title, url, source_name, author, published_at, summary, content_md, cover_url, tags, category, categories, note, fetch_status
+              )
+              VALUES (
+                ${it.id}, ${kind}, ${it.title.slice(0, 220)}, ${url},
+                ${typeof it.sourceName === "string" ? it.sourceName.slice(0, 80) : ""},
+                ${typeof it.author === "string" ? it.author.slice(0, 80) : null},
+                ${typeof it.publishedAt === "string" ? it.publishedAt.slice(0, 32) : null},
+                ${typeof it.summary === "string" ? it.summary.slice(0, 400) : null},
+                ${typeof it.contentMd === "string" ? it.contentMd : null},
+                ${typeof it.coverUrl === "string" ? it.coverUrl : null},
+                ${normalizeClipTags(it.tags)},
+                ${cats[0]!},
+                ${cats},
+                ${typeof it.note === "string" ? it.note.slice(0, 1000) : null},
+                ${typeof it.fetchStatus === "string" ? it.fetchStatus : "ok"}
+              )
+              ON CONFLICT (id) DO NOTHING`;
+        count += res.count;
+      }
+    });
+    return count;
+  };
+
   let hydrated = 0;
-  for (const it of parsed.items) {
-    if (typeof it.id !== "string" || typeof it.title !== "string") continue;
-    const url = typeof it.url === "string" && it.url.trim() ? it.url.trim() : null;
-    const kind = normalizeClipKind(typeof it.kind === "string" ? it.kind : null, url);
-    const parsedCats = normalizeClipCategories(it.categories ?? (it.category ? [it.category] : []));
-    const cats = parsedCats.length > 0
-      ? parsedCats
-      : classifyClipCategories({
-          title: it.title,
-          sourceName: typeof it.sourceName === "string" ? it.sourceName : "",
-          summary: typeof it.summary === "string" ? it.summary : null,
-          contentMd: typeof it.contentMd === "string" ? it.contentMd : null,
-          tags: normalizeClipTags(it.tags),
-          url,
-        });
-    let res: { count: number };
-    try {
-      res = await sql`
-        INSERT INTO evobio_clips (
-          id, kind, title, url, source_name, author, published_at, summary, content_md, cover_url, tags, category, categories, note, fetch_status, archived_at
-        )
-        VALUES (
-          ${it.id}, ${kind}, ${it.title.slice(0, 220)}, ${url},
-          ${typeof it.sourceName === "string" ? it.sourceName.slice(0, 80) : ""},
-          ${typeof it.author === "string" ? it.author.slice(0, 80) : null},
-          ${typeof it.publishedAt === "string" ? it.publishedAt.slice(0, 32) : null},
-          ${typeof it.summary === "string" ? it.summary.slice(0, 400) : null},
-          ${typeof it.contentMd === "string" ? it.contentMd : null},
-          ${typeof it.coverUrl === "string" ? it.coverUrl : null},
-          ${normalizeClipTags(it.tags)},
-          ${cats[0]!},
-          ${cats},
-          ${typeof it.note === "string" ? it.note.slice(0, 1000) : null},
-          ${typeof it.fetchStatus === "string" ? it.fetchStatus : "ok"},
-          ${typeof it.archivedAt === "string" ? it.archivedAt : null}::timestamptz
-        )
-        ON CONFLICT (id) DO NOTHING`;
-    } catch (err) {
-      if (!isMissingClipArchivedColError(err)) throw err;
-      res = await sql`
-        INSERT INTO evobio_clips (
-          id, kind, title, url, source_name, author, published_at, summary, content_md, cover_url, tags, category, categories, note, fetch_status
-        )
-        VALUES (
-          ${it.id}, ${kind}, ${it.title.slice(0, 220)}, ${url},
-          ${typeof it.sourceName === "string" ? it.sourceName.slice(0, 80) : ""},
-          ${typeof it.author === "string" ? it.author.slice(0, 80) : null},
-          ${typeof it.publishedAt === "string" ? it.publishedAt.slice(0, 32) : null},
-          ${typeof it.summary === "string" ? it.summary.slice(0, 400) : null},
-          ${typeof it.contentMd === "string" ? it.contentMd : null},
-          ${typeof it.coverUrl === "string" ? it.coverUrl : null},
-          ${normalizeClipTags(it.tags)},
-          ${cats[0]!},
-          ${cats},
-          ${typeof it.note === "string" ? it.note.slice(0, 1000) : null},
-          ${typeof it.fetchStatus === "string" ? it.fetchStatus : "ok"}
-        )
-        ON CONFLICT (id) DO NOTHING`;
-    }
-    hydrated += res.count;
+  try {
+    hydrated = await insertBatch(true);
+  } catch (err) {
+    if (!isMissingClipArchivedColError(err)) throw err;
+    hydrated = await insertBatch(false);
   }
   return { hydrated };
 }
@@ -999,7 +1006,7 @@ export async function aiClassifyClips(opts?: {
   limit?: number;
   onlyGeneral?: boolean;
 }): Promise<{ checked: number; classified: number; skipped?: string }> {
-  if (process.env.MODEL_CALLS_ENABLED !== "true") {
+  if (!modelCallsEnabled()) {
     return { checked: 0, classified: 0, skipped: "model_calls_disabled" };
   }
   const safeLimit = Math.max(1, Math.min(opts?.limit ?? 20, 25));

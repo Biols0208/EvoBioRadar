@@ -7,7 +7,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { REPO_ROOT } from "@aihot/backend/config";
 import { decideTimeline, identityKeyFor, STALE_ON_DISCOVERY_MS } from "@aihot/backend/content/materials";
-import { extractDoiFromRaw, extractDoiFromUrl, extractVenueFromRaw, isPreprintMaterial, normalizeDoi } from "@aihot/backend/lib/scholarly";
+import { extractDoiFromUrl, extractVenueFromRaw, isPreprintMaterial, normalizeDoi } from "@aihot/backend/lib/scholarly";
 import { arrangeDaily, type EditionEntry } from "@aihot/backend/reports/edition";
 import { assertSupportedConfig } from "@aihot/backend/sources/config-keys";
 import { CATEGORIES, CATEGORY_TAGS, ENTITIES, ENTITY_TAGS, TOPIC_TAGS } from "@aihot/industry/taxonomy";

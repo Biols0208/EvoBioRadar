@@ -19,7 +19,8 @@ export type SoftwareCategoryKey =
   | "assembly_structure"
   | "comparative_evolution"
   | "population_variation"
-  | "multiomics_singlecell";
+  | "multiomics_singlecell"
+  | "general_tools";
 
 const GH_USERNAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i;
 
@@ -138,17 +139,19 @@ export function isBioinfoGithubRepo(repo: RawGithubStarRepo): boolean {
   return BIO_TEXT_RE.test(text);
 }
 
-const MULTIOMICS_RE = /single-?cell|scrna|scatac|spatial|transcriptom|rna-?seq|atac-?seq|chip-?seq|cut&?(?:run|tag)|methylat|epigen|chromatin|multi-?omics|nf-?core|nextflow|snakemake|seurat|scanpy|scvi|archr|signac/i;
-const POPVAR_RE = /population|variant|vcf|bcf|gwas|snp|introgression|admixture|coalescent|fst|plink|gatk|angsd|pixy|dsuite|slim|msprime|tsinfer|arg|demograph|haplotype\s+phasing|genotype/i;
-const COMP_EVO_RE = /phylogen|evol|ortholog|synteny|wgd|polyploid|gene\s+family|selection|paml|hyphy|iq-?tree|astral|beast|revbayes|comparative|pgls|diversif|macroevol|clock|sex\s+(?:chromosom|determin)|genespace|scorpios/i;
+const MULTIOMICS_RE = /\b(?:single-?cell|scrna(?:-?seq)?|scatac(?:-?seq)?|spatial\s+transcriptom\w*|transcriptom\w*|rna-?seq|atac-?seq|chip-?seq|cut&?(?:run|tag)|methylat\w*|epigen\w*|chromatin|multi-?omics?|nf-?core|nextflow|snakemake|seurat|scanpy|scvi|archr|signac)\b/i;
+const POPVAR_RE = /\b(?:population\s+(?:genetic|genomic)\w*|variant\s+call\w*|vcf|bcf|gwas|snp|introgression|admixture|coalescent|fst|plink|gatk|angsd|pixy|dsuite|slim|msprime|tsinfer|demograph\w*|haplotype\s+phasing|genotyp\w*)\b|ancestral\s+recombination|\bargs?\b.*(?:genom|coalesc|tree|mutat)/i;
+const COMP_EVO_RE = /\b(?:wgd|paml|hyphy|beast|pgls|iq-?tree|astral|ortholog\w*|phylogen\w*|evol(?:ution\w*|v\w*)|synteny|polyploid\w*|comparative\s+genom\w*|macroevol\w*|genespace|scorpios|diversif\w*|sex\s+(?:chromosom|determin)\w*)\b/i;
+const ASSEMBLY_RE = /\b(?:genome\s+assembl\w*|de\s*novo\s+assembl\w*|hifi|t2t|telomere|hi-?c|scaffold\w*|pangenom\w*|repeatmask\w*|transpos\w*|k-?mer\w*|minimap\w*|hifiasm|verkko|yahs|haphic|syri|flye|bam|cram|gff|gtf|fasta|fastq|paf|gfa|bedtools|samtools|bcftools|long-?read\w*|nanopore|pacbio|annotation\s+pipeline|genomic\w*|bioinformatic\w*|sequence\s+align\w*)\b/i;
 
-/** Map a GitHub repo to one of the four EvoBioRadar software categories. */
+/** Map a GitHub repo to one of the EvoBioRadar software categories, falling back to general_tools for non-bio utilities. */
 export function classifySoftwareCategory(repo: RawGithubStarRepo): SoftwareCategoryKey {
   const text = `${repo.fullName} ${repo.description ?? ""} ${(repo.topics ?? []).join(" ")}`;
   if (MULTIOMICS_RE.test(text)) return "multiomics_singlecell";
   if (POPVAR_RE.test(text)) return "population_variation";
   if (COMP_EVO_RE.test(text)) return "comparative_evolution";
-  return "assembly_structure";
+  if (ASSEMBLY_RE.test(text) || isBioinfoGithubRepo(repo)) return "assembly_structure";
+  return "general_tools";
 }
 
 export interface DedupedGithubStarRepo extends RawGithubStarRepo {

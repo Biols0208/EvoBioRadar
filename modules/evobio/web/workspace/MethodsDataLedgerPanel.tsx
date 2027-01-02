@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { copyText } from "@aihot/web/lib/clipboard";
-import { buildMethodsAndDataDraft } from "../../backend/workspace-math";
+import { tryCopyText } from "@aihot/web/lib/clipboard";
+import { buildMethodsAndDataDraft } from "../../shared/workspace-math";
 import type {
   ProjectRunbookEntry,
   ProjectRunbookKind,
@@ -81,7 +81,7 @@ export function MethodsDataLedgerPanel({
               <span>English (SCI Submission)</span>
               <button
                 type="button"
-                onClick={() => void copyText(draft.english).then((ok) => onNotify(ok ? "已复制英文 Methods & Data Availability。" : "复制失败。"))}
+                onClick={() => void tryCopyText(draft.english).then((ok) => onNotify(ok ? "已复制英文 Methods & Data Availability。" : "复制失败。"))}
                 className="text-accent hover:underline"
               >
                 复制英文
@@ -96,7 +96,7 @@ export function MethodsDataLedgerPanel({
               <span>中文（基金 / 学位论文）</span>
               <button
                 type="button"
-                onClick={() => void copyText(draft.chinese).then((ok) => onNotify(ok ? "已复制中文材料方法与数据声明。" : "复制失败。"))}
+                onClick={() => void tryCopyText(draft.chinese).then((ok) => onNotify(ok ? "已复制中文材料方法与数据声明。" : "复制失败。"))}
                 className="text-accent hover:underline"
               >
                 复制中文

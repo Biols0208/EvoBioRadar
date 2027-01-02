@@ -1,5 +1,6 @@
 // Scholarly quick filter chips + card/compact view switch for Timeline and DayList.
 import { useEffect, useState } from "react";
+import { readRaw, writeRaw } from "../../lib/browser-storage";
 import type { FeedItemSummary } from "@aihot/contracts/site";
 import type { CardScholarlyBadge } from "../../../../../modules/evobio/shared/types";
 
@@ -18,29 +19,21 @@ export function useFeedViewMode(): [FeedViewMode, (m: FeedViewMode) => void] {
   const [mode, setMode] = useState<FeedViewMode>("card2");
 
   useEffect(() => {
-    try {
-      const raw = window.localStorage.getItem(VIEW_MODE_KEY);
-      if (raw === "card") setMode("card2");
-      else if (raw === "card2" || raw === "card3" || raw === "compact") setMode(raw);
-    } catch {
-      // Ignore storage failures.
-    }
+    const raw = readRaw(VIEW_MODE_KEY);
+    if (raw === "card") setMode("card2");
+    else if (raw === "card2" || raw === "card3" || raw === "compact") setMode(raw);
   }, []);
 
   const update = (next: FeedViewMode) => {
     setMode(next);
-    try {
-      window.localStorage.setItem(VIEW_MODE_KEY, next);
-    } catch {
-      // Ignore storage failures.
-    }
+    writeRaw(VIEW_MODE_KEY, next);
   };
 
   return [mode, update];
 }
 
 export function matchesScholarlyFilter(
-  item: FeedItemSummary,
+  _item: FeedItemSummary,
   badge: CardScholarlyBadge | null | undefined,
   filter: ScholarlyQuickFilter,
   isRead: boolean,

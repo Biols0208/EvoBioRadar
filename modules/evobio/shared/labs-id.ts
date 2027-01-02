@@ -1,5 +1,5 @@
 // Shared pure helpers for EvoBioRadar focal PI work bookmark IDs and zero-token Markdown export.
-import type { FocalLabDetail, LabWorkItem } from "./types";
+import type { FocalLabDetail, LabWorkItem } from "./types.ts";
 
 export function makePiWorkBookmarkId(w: { id?: string | null; doi?: string | null; title?: string | null }): string {
   const raw = (w.doi || w.id || w.title || "item")
@@ -53,13 +53,13 @@ export function buildPiTrajectoryMarkdown(lab: FocalLabDetail): string {
 
   if (lab.foundationalWorks.length > 0) {
     sections.push("## 奠基与高被引代表作", "");
-    lab.foundationalWorks.forEach((w, i) => sections.push(formatWorkMdLine(w, i)));
+    lab.foundationalWorks.forEach((w: LabWorkItem, i: number) => sections.push(formatWorkMdLine(w, i)));
     sections.push("");
   }
 
   if (lab.recentWorks.length > 0) {
     sections.push("## 近期最新研究", "");
-    lab.recentWorks.forEach((w, i) => sections.push(formatWorkMdLine(w, i)));
+    lab.recentWorks.forEach((w: LabWorkItem, i: number) => sections.push(formatWorkMdLine(w, i)));
     sections.push("");
   }
 

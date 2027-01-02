@@ -2,11 +2,13 @@
 // token telemetry & budget control, all-source management, cross-species links, and grant/gap synthesis.
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { modelCallsEnabled } from "@aihot/backend/config";
 import { sql } from "@aihot/backend/db";
 import { modelRoute } from "@aihot/backend/editorial/models";
 import { effectiveCriticalBand } from "@aihot/backend/editorial/score-band";
 import { ingestItems } from "@aihot/backend/ingest/items";
 import { guardedFetch } from "@aihot/backend/lib/http-fetch";
+import { releaseReceipt } from "@aihot/backend/operations/recover";
 import { chatJson } from "@aihot/backend/providers/llm";
 import {
   awaitingRelease,
@@ -14,7 +16,6 @@ import {
   completeReceipt,
   ReceiptBusyError,
   ReceiptUnknownError,
-  releaseUnknownReceipt,
 } from "@aihot/backend/providers/receipts";
 import { collectSource } from "@aihot/backend/sources/collect";
 import { listedCondition } from "@aihot/backend/publication/scope";
@@ -275,7 +276,7 @@ export async function queryConsoleOverview(days = 7): Promise<ConsoleOverviewRes
 
   return {
     windowDays: safeDays,
-    modelCallsEnabled: process.env.MODEL_CALLS_ENABLED === "true",
+    modelCallsEnabled: modelCallsEnabled(),
     insightsPolicy: getInsightsPolicy(),
     costSavingsPolicy: {
       skipPrefilterJournals: process.env.EVOBIO_SKIP_PREFILTER_JOURNALS !== "false",
@@ -379,8 +380,12 @@ export async function releaseAllUnknownReceipts(): Promise<{ ok: true; released:
     LIMIT 200`;
   let released = 0;
   for (const r of rows) {
-    const out = await releaseUnknownReceipt(sql, r.id, "released from EvoBioRadar console");
-    if (out) released++;
+    try {
+      const out = await releaseReceipt(r.id, { billed: null, note: "EvoBioRadar 控制台一键放行卡住回执" }, "evobio.console");
+      if (out) released++;
+    } catch {
+      // Ignore concurrent status transition (already resolved/released).
+    }
   }
   return { ok: true, released };
 }
@@ -1040,7 +1045,7 @@ export async function synthesizeResearchGaps(input: SynthesisInput): Promise<Syn
       tokensUsed: 0,
     };
   }
-  if (process.env.MODEL_CALLS_ENABLED !== "true") {
+  if (!modelCallsEnabled()) {
     return {
       ok: false,
       mode: "deterministic",

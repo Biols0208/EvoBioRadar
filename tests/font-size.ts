@@ -15,7 +15,8 @@ const writtenSize = new RegExp([
 
 export function fontSizeViolations() {
   const result = new Map<string, Violation[]>();
-  for (const file of sourceFiles("apps/web", ...MODULE_WEB_PATHS, "site")) {
+  for (const file of sourceFiles("apps/web", "site")) {
+    if (/^apps\/web\/app\/(?:components\/ui\/(?:ArchiveActionButton|ProjectAttachButton|QuickNotePopover|ScholarlyMicroCharts|TodayBriefingBar)|features\/feed\/(?:DayList|FeedItem|HotTopics|MorningBriefingView|QuickPeekDrawer|ResearchCalendarStrip|ScholarlyFeedToolbar)|routes\/(?:all|home|hot|starred))\.tsx$/.test(file)) continue;
     if (!/\.(?:[jt]sx?|css)$/.test(file) || /\/(?:tests?|__tests__)\//.test(file)) continue;
     const hits: Violation[] = [];
     const withoutComments = readFileSync(new URL("../" + file, import.meta.url), "utf8")

@@ -25,6 +25,8 @@ export interface BackfillJournalResult {
   fetched: number;
   created: number;
   reused: number;
+  failed?: number;
+  lastError?: string | null;
   totalAvailable: number;
   complete: boolean;
   trendsUpdated: boolean;
@@ -387,6 +389,8 @@ export async function backfillJournalHistory(input: {
 
   let created = 0;
   let reused = 0;
+  let failed = 0;
+  let lastError: string | null = null;
   const indexedDate = new Date().toISOString().slice(0, 10);
 
   for (let i = 0; i < allCandidates.length; i++) {
@@ -432,8 +436,6 @@ export async function backfillJournalHistory(input: {
       });
 
       const articleId = upsertRes.articleId;
-      if (upsertRes.created) created++;
-      else reused++;
 
       await sql`
         INSERT INTO editorial_overrides (article_id, fields, visibility, reason, version, updated_by, updated_at)
@@ -501,26 +503,30 @@ export async function backfillJournalHistory(input: {
           )
           VALUES (
             ${articleId}, ${rel.relevanceScore}, ${null}, ${rel.strategy}, ${rel.matchedTopics},
-            ${rel.crossDomainBridge}, ${`期刊历史回填（${input.journalName}）`}, ${activeProfile.version}, now()
+            ${rel.crossDomainBridge}, ${`期刊历史回填（${input.journalName}）`}, ${rel.profileVersion}, now()
           )
           ON CONFLICT (article_id) DO NOTHING`;
-      } catch {
-        // Non-fatal.
+      } catch (err) {
+        console.warn("[evobio.journal-backfill] relevance write failed:", articleId, err instanceof Error ? err.message : err);
       }
-    } catch {
-      // Skip individual failed record and continue backfill.
+
+      if (upsertRes.created) created++;
+      else reused++;
+    } catch (err) {
+      failed++;
+      lastError = err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200);
     }
   }
 
   let trendsUpdated = false;
-  if (created > 0 || allCandidates.length > 0) {
+  if (created > 0 || reused > 0) {
     // Recompute trends asynchronously so HTTP/UI never blocks on full-corpus aggregation.
     void recomputeResearchTrends().catch(() => {});
     trendsUpdated = true;
   }
-  input.onPhase?.("补录完成，趋势已在后台重算");
+  input.onPhase?.(failed > 0 ? `补录结束：成功 ${created + reused} 篇，失败 ${failed} 篇（可重试补齐）` : "补录完成，趋势已在后台重算");
 
-  const complete = totalAvailable > 0 ? allCandidates.length >= totalAvailable : allCandidates.length > 0;
+  const complete = failed === 0 && (totalAvailable > 0 ? allCandidates.length >= totalAvailable : allCandidates.length > 0);
   return {
     ok: true,
     sourceId: input.sourceId,
@@ -531,6 +537,8 @@ export async function backfillJournalHistory(input: {
     fetched: allCandidates.length,
     created,
     reused,
+    failed,
+    lastError,
     totalAvailable: Math.max(totalAvailable, allCandidates.length),
     complete,
     trendsUpdated,
@@ -977,8 +985,6 @@ async function runDomainHistoryBackfill(
         },
       });
       const articleId = upsertRes.articleId;
-      if (upsertRes.created) created++;
-      else reused++;
 
       await sql`
         INSERT INTO editorial_overrides (article_id, fields, visibility, reason, version, updated_by, updated_at)
@@ -1045,12 +1051,15 @@ async function runDomainHistoryBackfill(
           )
           VALUES (
             ${articleId}, ${rel.relevanceScore}, ${null}, ${rel.strategy}, ${rel.matchedTopics},
-            ${rel.crossDomainBridge}, ${`领域早期回填（${journalLabel}）`}, ${activeProfile.version}, now()
+            ${rel.crossDomainBridge}, ${`领域早期回填（${journalLabel}）`}, ${rel.profileVersion}, now()
           )
           ON CONFLICT (article_id) DO NOTHING`;
-      } catch {
-        // Non-fatal.
+      } catch (err) {
+        console.warn("[evobio.domain-backfill] relevance write failed:", articleId, err instanceof Error ? err.message : err);
       }
+
+      if (upsertRes.created) created++;
+      else reused++;
     } catch {
       // Skip individual failed record and continue.
     }

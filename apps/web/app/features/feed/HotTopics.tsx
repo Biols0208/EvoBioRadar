@@ -3,11 +3,11 @@ import type { HotStripEntry } from "@aihot/contracts/site";
 import { IconArrowRight, IconMinus, IconTrendDown, IconTrendUp } from "../../components/icons";
 import { Faces } from "../hot/Faces";
 import { copyText } from "../../lib/clipboard";
+import { readRaw, writeRaw } from "../../lib/browser-storage";
 import { useDrawerMobileErgonomics } from "../../lib/drawer-mobile";
 import { formatCount } from "../../lib/format";
 import { Link } from "../../lib/link";
 import { useLocale, useT } from "../../lib/i18n";
-import { canSyncLocalServer } from "../../lib/local-state";
 import type {
   HotItemContentResponse,
   HotNewsEntry,
@@ -60,22 +60,14 @@ export function HotTopics({ entries, hotNews }: { entries: HotStripEntry[]; hotN
   const drawerTouch = useDrawerMobileErgonomics(readerIdx !== null, closeReader);
 
   useEffect(() => {
-    try {
-      if (localStorage.getItem(HOME_HOT_EXPANDED_KEY) === "1") setExpanded(true);
-    } catch {
-      // Ignore storage access errors.
-    }
+    if (readRaw(HOME_HOT_EXPANDED_KEY) === "1") setExpanded(true);
   }, []);
 
   const toggleExpanded = useCallback(() => {
     setExpanded((prev) => {
       const next = !prev;
       if (!next) setFeedsOpen(false);
-      try {
-        localStorage.setItem(HOME_HOT_EXPANDED_KEY, next ? "1" : "0");
-      } catch {
-        // Ignore storage access errors.
-      }
+      writeRaw(HOME_HOT_EXPANDED_KEY, next ? "1" : "0");
       return next;
     });
   }, []);

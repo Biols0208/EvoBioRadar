@@ -21,7 +21,7 @@ before(async () => {
 });
 
 async function add(suffix: string, direct: string, body: string, options: {
-  title?: string; age?: number; channel?: "news" | "x"; category?: "ai-models" | "paper"; tags?: string[];
+  title?: string; age?: number; channel?: "news" | "x"; category?: "evolution" | "comparative-genomics"; tags?: string[];
   visibility?: string; eligible?: boolean; future?: boolean; noSearchRow?: boolean; score?: number;
 } = {}) {
   const at = new Date(+now - (options.age ?? 60) * 1000);
@@ -29,7 +29,7 @@ async function add(suffix: string, direct: string, body: string, options: {
     VALUES (${id(suffix)}, ${T}, ${id(suffix)}, ${`https://example.org/${id(suffix)}`}, ${options.title ?? "neutral"}, ${at}, ${at})`;
   await sql`INSERT INTO publications (article_id, title, source_id, channel, category, tags, url, discovered_at, timeline_at, sort_at,
     selected, eligible, visibility, visible_after, search_text, score)
-    VALUES (${id(suffix)}, ${options.title ?? "neutral"}, ${T}, ${options.channel ?? "news"}, ${options.category ?? "ai-models"}, ${options.tags ?? []},
+    VALUES (${id(suffix)}, ${options.title ?? "neutral"}, ${T}, ${options.channel ?? "news"}, ${options.category ?? "evolution"}, ${options.tags ?? []},
       ${`https://example.org/${id(suffix)}`}, ${at}, ${at}, ${at}, ${options.future ?? false}, ${options.eligible ?? true},
       ${options.visibility ?? "public"}, ${options.future ? new Date(+now + 60_000) : at}, ${direct}, ${options.score ?? null})`;
   if (!options.noSearchRow) await sql`INSERT INTO pool_search (article_id, direct, body) VALUES (${id(suffix)}, ${direct}, ${body})`;
@@ -54,24 +54,24 @@ test("short and multi-term relevance keep cross-field AND and deterministic scor
 });
 
 test("company relevance retains tag-only candidates, boosts and unique totals", async () => {
-  await add("company-both", "openai", "openai", { title: "OpenAI", tags: ["entity:openai"], age: 100 });
-  await add("company-tag", "", "", { tags: ["entity:openai"], noSearchRow: true, age: 1 });
-  await add("company-text", "openai qy", "openai", { title: "OpenAI", age: 60 });
-  await add("company-low", "openai", "", { age: 1 });
-  await add("company-withdrawn", "openai", "openai", { tags: ["entity:openai"], visibility: "withdrawn" });
-  const company = await loadPool(query("OpenAI"));
+  await add("company-both", "biorxiv", "biorxiv", { title: "bioRxiv", tags: ["entity:biorxiv"], age: 100 });
+  await add("company-tag", "", "", { tags: ["entity:biorxiv"], noSearchRow: true, age: 1 });
+  await add("company-text", "biorxiv qy", "biorxiv", { title: "bioRxiv", age: 60 });
+  await add("company-low", "biorxiv", "", { age: 1 });
+  await add("company-withdrawn", "biorxiv", "biorxiv", { tags: ["entity:biorxiv"], visibility: "withdrawn" });
+  const company = await loadPool(query("bioRxiv"));
   assert.deepEqual(company.items.map(item => item.id), ["company-both", "company-tag", "company-text", "company-low"].map(id));
   assert.equal(company.total, 4, "the text-and-tag candidate counts once");
-  const multi = await loadPool(query("openai qy"));
+  const multi = await loadPool(query("biorxiv qy"));
   assert.deepEqual(multi.items.map(item => item.id), [id("company-text")], "only the whole company alias expands the candidates");
 });
 
 test("relevance retains combined filters and literal LIKE characters", async () => {
-  await add("filtered", "uv", "uv", { channel: "x", category: "paper", tags: [T] });
-  await add("wrong-channel", "uv", "uv", { category: "paper", tags: [T] });
+  await add("filtered", "uv", "uv", { channel: "x", category: "comparative-genomics", tags: [T] });
+  await add("wrong-channel", "uv", "uv", { category: "comparative-genomics", tags: [T] });
   await add("wrong-category", "uv", "uv", { channel: "x", tags: [T] });
-  await add("wrong-tag", "uv", "uv", { channel: "x", category: "paper" });
-  const filtered = await loadPool({ ...query("uv"), channel: "x", category: "paper", tag: T });
+  await add("wrong-tag", "uv", "uv", { channel: "x", category: "comparative-genomics" });
+  const filtered = await loadPool({ ...query("uv"), channel: "x", category: "comparative-genomics", tag: T });
   assert.deepEqual(filtered.items.map(item => item.id), [id("filtered")]);
   await add("literal", "qx%_\\z", "");
   await add("wildcard-lookalike", "qx-anything-z", "");
@@ -83,20 +83,20 @@ test("pool fields match any chosen direction, once per report, with the displaye
   t.after(() => app.close());
   const marker = id("fields");
   const addField = (suffix: string, tags: string[], score?: number, age = 60) =>
-    add(suffix, "fieldmatch", "", { tags: [marker, ...tags], score, age, category: "paper" });
-  await addField("coding", ["编码"], 54.5, 1);
-  await addField("video", ["视频"], 75, 2);
-  await addField("both", ["编码", "视频"], 65, 86400);
-  await addField("below", ["编码"], 54.4);
-  await addField("search-only", ["编码"], 10);
-  await addField("unscored", ["编码"]);
-  await addField("repo", ["开源/仓库"], 85);
-  await add("outside", "fieldmatch", "", { tags: [marker, "视频"], score: 80 });
-  await add("wrong-marker", "fieldmatch", "", { tags: ["视频"], score: 80, category: "paper" });
-  const base = { channel: "firstParty" as const, category: "paper" as const, tag: marker };
-  const scoped = { ...base, fields: ["coding", "video"], minScore: 55 };
+    add(suffix, "fieldmatch", "", { tags: [marker, ...tags], score, age, category: "comparative-genomics" });
+  await addField("wgd", ["全基因组复制"], 59.5, 1);
+  await addField("pangenome", ["泛基因组"], 75, 2);
+  await addField("both", ["全基因组复制", "泛基因组"], 65, 86400);
+  await addField("below", ["全基因组复制"], 59.4);
+  await addField("search-only", ["全基因组复制"], 10);
+  await addField("unscored", ["全基因组复制"]);
+  await addField("te", ["转座元件"], 85);
+  await add("outside", "fieldmatch", "", { tags: [marker, "泛基因组"], score: 80 });
+  await add("wrong-marker", "fieldmatch", "", { tags: ["泛基因组"], score: 80, category: "comparative-genomics" });
+  const base = { channel: "firstParty" as const, category: "comparative-genomics" as const, tag: marker };
+  const scoped = { ...base, fields: ["wgd", "pangenome"], minScore: 60 };
   const list = await loadPool({ ...scoped, now });
-  assert.deepEqual(list.items.map(i => [i.id, i.score]), [[id("coding"), 55], [id("video"), 75], [id("both"), 65]]);
+  assert.deepEqual(list.items.map(i => [i.id, i.score]), [[id("wgd"), 60], [id("pangenome"), 75], [id("both"), 65]]);
   assert.deepEqual([list.todayCount, list.total], [2, 3]);
 
   for (const locale of READER_LANGUAGES) {
@@ -108,31 +108,31 @@ test("pool fields match any chosen direction, once per report, with the displaye
     const original = await get("");
     assert.deepEqual(original.filters, { ...base, q: null, tab: "time" });
     assert.equal(original.total, 6);
-    assert.equal((await get("&tab=time.coding")).total, 4, "no score threshold keeps unscored items");
-    assert.equal((await get("&tab=time.coding.0")).total, 3, "even a minimum of zero requires a score");
-    assert.equal((await get("&q=fieldmatch&tab=time.coding.0")).total, 4, "search still reaches scores below the browse floor");
-    assert.equal((await get("&tab=time.55")).total, 4, "score alone includes other fields");
-    assert.equal((await get("&tab=time.open-source")).items[0]?.id, id("repo"));
-    const filtered = await get("&tab=time.coding.video.55");
+    assert.equal((await get("&tab=time.wgd")).total, 4, "no score threshold keeps unscored items");
+    assert.equal((await get("&tab=time.wgd.0")).total, 3, "even a minimum of zero requires a score");
+    assert.equal((await get("&q=fieldmatch&tab=time.wgd.0")).total, 4, "search still reaches scores below the browse floor");
+    assert.equal((await get("&tab=time.60")).total, 4, "score alone includes other fields");
+    assert.equal((await get("&tab=time.transposable-elements")).items[0]?.id, id("te"));
+    const filtered = await get("&tab=time.wgd.pangenome.60");
     assert.deepEqual(filtered.filters, { ...scoped, q: null, tab: "time" });
     assert.equal(filtered.total, 3, "cached totals distinguish fields and scores");
-    const [byTime, byRelevance, coding, stricter] = await Promise.all(
-      ["time.coding.video.55", "relevance.coding.video.55", "time.coding.55", "time.coding.video.70"]
+    const [byTime, byRelevance, wgdOnly, stricter] = await Promise.all(
+      ["time.wgd.pangenome.60", "relevance.wgd.pangenome.60", "time.wgd.60", "time.wgd.pangenome.70"]
         .map(tab => get(`&q=fieldmatch&tab=${tab}`)),
     );
-    assert.deepEqual(byTime.items.map(i => i.id), ["coding", "video", "both"].map(id));
-    assert.deepEqual(byRelevance.items.map(i => i.id), ["video", "both", "coding"].map(id));
-    assert.deepEqual([byTime.total, byRelevance.total, coding.total, stricter.total], [3, 3, 2, 1]);
+    assert.deepEqual(byTime.items.map(i => i.id), ["wgd", "pangenome", "both"].map(id));
+    assert.deepEqual(byRelevance.items.map(i => i.id), ["pangenome", "both", "wgd"].map(id));
+    assert.deepEqual([byTime.total, byRelevance.total, wgdOnly.total, stricter.total], [3, 3, 2, 1]);
   }
 });
 
 test("field and score checks run before the page boundary in the list and both search orders", async () => {
   const marker = id("pages");
-  const tags = [marker, "编码"];
-  await add("irrelevant", "pagehit", "", { tags: [marker, "视频"], score: 99, age: 1 });
+  const tags = [marker, "全基因组复制"];
+  await add("irrelevant", "pagehit", "", { tags: [marker, "泛基因组"], score: 99, age: 1 });
   await add("too-low", "pagehit", "", { tags, score: 45, age: 2, title: "pagehit" });
-  for (let i = 0; i <= POOL_PAGE_SIZE; i++) await add(`match-${i}`, "pagehit", "", { tags, score: 60, age: 10 + i });
-  const filters = { channel: "all" as const, category: null, tag: marker, fields: ["coding"], minScore: 55, page: 2, now };
+  for (let i = 0; i <= POOL_PAGE_SIZE; i++) await add(`match-${i}`, "pagehit", "", { tags, score: 65, age: 10 + i });
+  const filters = { channel: "all" as const, category: null, tag: marker, fields: ["wgd"], minScore: 60, page: 2, now };
   for (const search of [{}, { q: "pagehit", tab: "time" }, { q: "pagehit", tab: "relevance" }] as const) {
     const result = await loadPool({ ...filters, ...search });
     assert.deepEqual(result.items.map(i => i.id), [id(`match-${POOL_PAGE_SIZE}`)]);

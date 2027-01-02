@@ -2,13 +2,14 @@
 // and auto-generate 10-field research_insights for DOI/Zotero/hot-imported bookmarked papers.
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { REPO_ROOT } from "@aihot/backend/config";
+import { modelCallsEnabled, REPO_ROOT } from "@aihot/backend/config";
 import { upsertMaterial } from "@aihot/backend/content/materials";
 import { sql } from "@aihot/backend/db";
 import { modelRoute } from "@aihot/backend/editorial/models";
 import { isPreprintMaterial } from "@aihot/backend/lib/scholarly";
 import { chatJson } from "@aihot/backend/providers/llm";
-import { completeReceipt } from "@aihot/backend/providers/receipts";
+import { releaseReceipt } from "@aihot/backend/operations/recover";
+import { awaitingRelease, completeReceipt } from "@aihot/backend/providers/receipts";
 import { publishArticle } from "@aihot/backend/publication/publish";
 import { scanBookmarksForUntrackedJournals } from "./auto-journal.ts";
 import { deleteBookmark, upsertBookmark } from "./bookmarks.ts";
@@ -219,7 +220,7 @@ async function promoteHotBookmarks(maxPromote = 12): Promise<{ promoted: number;
             )
             VALUES (
               ${realArticleId}, ${rel.relevanceScore}, ${null}, ${rel.strategy}, ${rel.matchedTopics},
-              ${rel.crossDomainBridge}, ${`热点收藏入库（${hot?.feed_name || bm.source_name}）`}, ${activeProfile.version}, now()
+              ${rel.crossDomainBridge}, ${`热点收藏入库（${hot?.feed_name || bm.source_name}）`}, ${rel.profileVersion}, now()
             )
             ON CONFLICT (article_id) DO NOTHING`;
 
@@ -290,6 +291,8 @@ export interface BookmarkEnrichResult {
   remainingTranslate: number;
   remainingInsights: number;
   autoAddedJournals: Array<{ name: string; issn: string }>;
+  releasedReceipts?: number;
+  translateError?: string | null;
   skipped?: string;
 }
 
@@ -299,9 +302,35 @@ export async function enrichPendingBookmarks(opts?: {
   maxInsights?: number;
   promoteHotItems?: boolean;
   autoTrackJournals?: boolean;
+  forceRetry?: boolean;
 }): Promise<BookmarkEnrichResult> {
   const maxTranslate = Math.max(0, Math.min(opts?.maxTranslate ?? 25, 40));
   const maxInsights = Math.max(0, Math.min(opts?.maxInsights ?? 5, 10));
+  const forceRetry = Boolean(opts?.forceRetry);
+  const retryTag = forceRetry ? `retry-${Date.now()}` : undefined;
+  let releasedReceipts = 0;
+  let translateError: string | null = null;
+
+  if (forceRetry) {
+    try {
+      const stuckRows = await sql<{ id: number }[]>`
+        SELECT id FROM receipts
+        WHERE ${awaitingRelease()}
+          AND purpose IN ('translate_bookmark_titles', 'research_insights')
+        ORDER BY id ASC
+        LIMIT 50`;
+      for (const sr of stuckRows) {
+        try {
+          const out = await releaseReceipt(sr.id, { billed: null, note: "收藏列表手动重试放行" }, "evobio.bookmarks");
+          if (out) releasedReceipts++;
+        } catch {
+          // Ignore concurrent release.
+        }
+      }
+    } catch (err) {
+      console.warn("[evobio.bookmarks] release stuck receipts failed:", err instanceof Error ? err.message : String(err));
+    }
+  }
 
   let promoted = 0;
   let promotedIds: string[] = [];
@@ -321,7 +350,7 @@ export async function enrichPendingBookmarks(opts?: {
     }
   }
 
-  if (process.env.MODEL_CALLS_ENABLED !== "true") {
+  if (!modelCallsEnabled()) {
     return {
       ok: true,
       promoted,
@@ -391,6 +420,7 @@ export async function enrichPendingBookmarks(opts?: {
           temperature: 0.1,
           maxTokens: 2000,
           timeoutMs: 60_000,
+          ...(retryTag ? { attemptTag: retryTag } : {}),
         });
 
         const updatedIds: string[] = [];
@@ -398,7 +428,7 @@ export async function enrichPendingBookmarks(opts?: {
           for (const it of res.data.items) {
             const row = todoTitles[it.idx];
             const zh = it.titleZh.trim().slice(0, 240);
-            if (!row || !zh) continue;
+            if (!row || !zh || !/[\u4e00-\u9fff]/.test(zh)) continue;
             const nextFields = {
               ...(row.override_fields ?? {}),
               title: zh,
@@ -417,7 +447,9 @@ export async function enrichPendingBookmarks(opts?: {
               WHERE article_id = ${row.article_id}`;
             updatedIds.push(row.article_id);
           }
-          await completeReceipt(tx, res.receiptId);
+          if (updatedIds.length > 0) {
+            await completeReceipt(tx, res.receiptId);
+          }
         });
 
         for (const aid of updatedIds) {
@@ -428,8 +460,12 @@ export async function enrichPendingBookmarks(opts?: {
           }
         }
         translated = updatedIds.length;
-      } catch {
-        // Non-fatal: next refresh or schedule retries cleanly.
+        if (updatedIds.length === 0) {
+          translateError = "模型未返回有效中文译文，请点击重试或检查模型配置。";
+        }
+      } catch (err) {
+        translateError = err instanceof Error ? err.message.slice(0, 180) : String(err).slice(0, 180);
+        console.warn("[evobio.bookmarks] translate article titles failed:", translateError);
       }
     }
 
@@ -472,20 +508,30 @@ export async function enrichPendingBookmarks(opts?: {
             temperature: 0.1,
             maxTokens: 1500,
             timeoutMs: 45_000,
+            ...(retryTag ? { attemptTag: retryTag } : {}),
           });
+          let hotTranslated = 0;
           await sql.begin(async (tx) => {
             for (const it of res.data.items) {
               const row = todoHot[it.idx];
               const zh = it.titleZh.trim().slice(0, 240);
-              if (!row || !zh) continue;
+              if (!row || !zh || !/[\u4e00-\u9fff]/.test(zh)) continue;
               await tx`UPDATE evobio_bookmarks SET title = ${zh}, updated_at = now() WHERE article_id = ${row.article_id}`;
               await tx`UPDATE evobio_hot_items SET title_zh = ${zh} WHERE id = ${row.hot_id}`;
               translated++;
+              hotTranslated++;
             }
-            await completeReceipt(tx, res.receiptId);
+            if (hotTranslated > 0) {
+              await completeReceipt(tx, res.receiptId);
+            }
           });
-        } catch {
-          // Non-fatal
+          if (hotTranslated === 0 && !translateError) {
+            translateError = "模型未返回有效中文译文，请点击重试或检查模型配置。";
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message.slice(0, 180) : String(err).slice(0, 180);
+          if (!translateError) translateError = msg;
+          console.warn("[evobio.bookmarks] translate hot titles failed:", msg);
         }
       }
     }
@@ -562,7 +608,7 @@ export async function enrichPendingBookmarks(opts?: {
     }
   }
 
-  const [[remT], [remI]] = await Promise.all([
+  const [[remT], [remHotT], [remI]] = await Promise.all([
     sql<{ n: number }[]>`
       SELECT count(*)::int AS n
       FROM evobio_bookmarks b
@@ -570,7 +616,22 @@ export async function enrichPendingBookmarks(opts?: {
       LEFT JOIN publications p ON p.article_id = b.article_id
       WHERE b.archived_at IS NULL
         AND coalesce(p.title, b.title) !~ '[\u4e00-\u9fff]'
-        AND a.title ~ '[A-Za-z]{3,}'`,
+        AND a.title ~ '[A-Za-z]{3,}'
+        AND NOT EXISTS (
+          SELECT 1 FROM evobio_reading_feedback rf
+          WHERE rf.article_id = b.article_id AND rf.label IN ('neutral', 'noise')
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM evobio_archive_entries ae
+          WHERE ae.entity_type = 'paper' AND ae.entity_id = b.article_id AND ae.restored_at IS NULL
+        )`,
+    sql<{ n: number }[]>`
+      SELECT count(*)::int AS n
+      FROM evobio_bookmarks b
+      WHERE b.article_id LIKE 'hot-item:%'
+        AND b.archived_at IS NULL
+        AND b.title !~ '[\u4e00-\u9fff]'
+        AND b.title ~ '[A-Za-z]{3,}'`,
     sql<{ n: number }[]>`
       SELECT count(*)::int AS n
       FROM evobio_bookmarks b
@@ -579,7 +640,15 @@ export async function enrichPendingBookmarks(opts?: {
       WHERE b.archived_at IS NULL
         AND m.insights IS NULL
         AND coalesce(a.body_text, a.excerpt) IS NOT NULL
-        AND coalesce(m.version_status, '') NOT IN ('software_release', 'community')`,
+        AND coalesce(m.version_status, '') NOT IN ('software_release', 'community')
+        AND NOT EXISTS (
+          SELECT 1 FROM evobio_reading_feedback rf
+          WHERE rf.article_id = b.article_id AND rf.label IN ('neutral', 'noise')
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM evobio_archive_entries ae
+          WHERE ae.entity_type = 'paper' AND ae.entity_id = b.article_id AND ae.restored_at IS NULL
+        )`,
   ]);
 
   return {
@@ -587,8 +656,10 @@ export async function enrichPendingBookmarks(opts?: {
     promoted,
     translated,
     parsed,
-    remainingTranslate: remT?.n ?? 0,
+    remainingTranslate: (remT?.n ?? 0) + (remHotT?.n ?? 0),
     remainingInsights: remI?.n ?? 0,
     autoAddedJournals,
+    releasedReceipts,
+    translateError,
   };
 }

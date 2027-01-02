@@ -247,7 +247,7 @@ export async function loadTopicsEnrichment(): Promise<TopicsEnrichmentResponse> 
 }
 
 function inSingleTopicSql(t: Topic) {
-  const pattern = t.pattern === null ? sql`NULL::text` : sql`${t.pattern}::text`;
+  const pattern: ReturnType<typeof sql> = t.pattern === null ? sql`NULL::text` : sql`${t.pattern}::text`;
   return topicMatchSql(sql`${t.tags}::text[]`, pattern);
 }
 

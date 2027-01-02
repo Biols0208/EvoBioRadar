@@ -5,6 +5,7 @@ import type { Route } from "./+types/home";
 import type { TimelineResponse } from "@aihot/contracts/site";
 import { displayTagIn } from "@aihot/contracts/taxonomy";
 import { apiGet, cachedPage, loadOr404, pagePathname } from "../lib/api.server";
+import { readRaw, writeRaw } from "../lib/browser-storage";
 import { pageReuse } from "../lib/page-reuse";
 import { filterKeep, filterParams, hasFeedFilters, itemListLd, listPath, pageMeta, readFilters, siteLd } from "../lib/seo";
 import { hotInNav } from "../components/shell/nav";
@@ -68,21 +69,12 @@ export default function Home() {
   const [homeMode, setHomeMode] = useState<"standard" | "briefing">("standard");
 
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem(HOME_MODE_KEY);
-      if (saved === "briefing") setHomeMode("briefing");
-    } catch {
-      // Ignore storage access errors.
-    }
+    if (readRaw(HOME_MODE_KEY) === "briefing") setHomeMode("briefing");
   }, []);
 
   const setMode = (next: "standard" | "briefing") => {
     setHomeMode(next);
-    try {
-      localStorage.setItem(HOME_MODE_KEY, next);
-    } catch {
-      // Ignore storage access errors.
-    }
+    writeRaw(HOME_MODE_KEY, next);
   };
 
   return (

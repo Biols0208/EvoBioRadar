@@ -9,7 +9,7 @@ import type {
 
 const DONE_PROJECT_STATUSES = new Set<string>(["published", "completed", "funded", "shelved"]);
 
-function isPaperKind(kind: ResearchProjectKind): boolean {
+function isPaperKind(kind: ResearchProjectKind | string): boolean {
   return kind === "paper" || kind === "manuscript" || kind === "review_paper" || kind === "thesis";
 }
 

@@ -213,10 +213,11 @@ const api = fakeApi((url, res) => {
     return { filters: { channel: "all", category: null, tag: null }, cards: [{ key: it.id, anchorAt: FIXTURE_AT, item: it, group: null }], nextCursor: null, hot: null, dayCounts: { "2026-10-04": 1 } };
   }
   if (path === "/api/site/hot") return { computedAt: FIXTURE_AT, windowHours: 48, entries: [] };
-  if (path === "/api/site/topics/openai") {
+  if (path === "/api/site/evobio/hot-news") return { updatedAt: FIXTURE_AT, counts: { total: 0, zh: 0, en: 0, custom: 0 }, feeds: [], items: [] };
+  if (path === "/api/site/topics/biorxiv" || path === "/api/site/topics/openai") {
     const page = Number(url.searchParams.get("page") ?? 1);
     const topic: TopicPage = {
-      topic: { slug: "openai", name: "OpenAI", group: "company", groupName: "公司", definition: "OpenAI latest releases and research.", brand: null, total: 25, poolTotal: 30, recent: 3, latest: { title: "OpenAI launches o4 reasoning", at: FIXTURE_AT }, indexable: true },
+      topic: { slug: "biorxiv", name: "bioRxiv 预印本", group: "company", groupName: "核心工具与平台", definition: "Latest preprints from bioRxiv.", brand: null, total: 25, poolTotal: 30, recent: 3, latest: { title: "OpenAI launches o4 reasoning", at: FIXTURE_AT }, indexable: true },
       modules: {},
       items: [feedItem({ id: "en-ready", title: locale === "en" ? "OpenAI launches o4 reasoning" : "OpenAI 发布新推理模型" })],
       tagTopics: {},
@@ -359,7 +360,7 @@ test("Gate 4: JSON-LD, H1 hygiene and metadata uniqueness hold across home, dail
   if (ENGLISH) {
     const [enDailyRes, enTopicRes, enHomeRes] = await Promise.all([
       fetch(`${web.origin}/en/daily`),
-      fetch(`${web.origin}/en/topics/openai`),
+      fetch(`${web.origin}/en/topics/biorxiv`),
       fetch(`${web.origin}/en`),
     ]);
     const [$enDaily, $enTopic, $enHome] = await Promise.all([enDailyRes, enTopicRes, enHomeRes].map(async (r) => cheerio.load(await r.text())));
@@ -374,8 +375,8 @@ test("Gate 4: JSON-LD, H1 hygiene and metadata uniqueness hold across home, dail
   // Topic page 1 holds edge cache for 1 hour (avoiding 5-minute origin churn on high-frequency crawlers)
   // while keeping browser max-age within the 5-minute withdrawal window; page 2+ holds 5 minutes.
   const [topicP1Res, topicP2Res] = await Promise.all([
-    fetch(`${web.origin}/topics/openai`),
-    fetch(`${web.origin}/topics/openai/page/2`),
+    fetch(`${web.origin}/topics/biorxiv`),
+    fetch(`${web.origin}/topics/biorxiv/page/2`),
   ]);
   assert.equal(topicP1Res.status, 200);
   assert.equal(topicP2Res.status, 200);

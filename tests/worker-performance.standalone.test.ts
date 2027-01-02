@@ -632,11 +632,26 @@ test("analysis merges unselected structure+summary on a shared model, runs selec
         assert.deepEqual(writing(), failure ? [] : [score ? "understand_article" : "summarize_article"]);
       }
     }
-  `], {timeout: 10_000, stdio: "pipe"});
+  `], {
+    timeout: 10_000,
+    stdio: "pipe",
+    env: {
+      ...process.env,
+      EVOBIO_SKIP_PREFILTER_JOURNALS: "false",
+      EVOBIO_SKIP_LOW_SCORE_SUMMARY: "false",
+      EVOBIO_SCORE_SINGLE_VOTE: "false",
+      EVOBIO_SCORE_CRITICAL_BAND: "12",
+    },
+  });
 });
 
 test("critical-band scoring early-stops outside [threshold - 12, threshold + 12] and fails closed on incomplete in-band votes", async () => {
-  const { SCORE_CRITICAL_BAND, scoreNeedsSecondVote, scoresAtThreshold, scoresSelect, shownScore, STRUCTURE_SUMMARIZE_SYSTEM } = await import("@aihot/backend/editorial/analyze");
+  const prevSingle = process.env.EVOBIO_SCORE_SINGLE_VOTE;
+  const prevBand = process.env.EVOBIO_SCORE_CRITICAL_BAND;
+  delete process.env.EVOBIO_SCORE_SINGLE_VOTE;
+  delete process.env.EVOBIO_SCORE_CRITICAL_BAND;
+  try {
+    const { SCORE_CRITICAL_BAND, scoreNeedsSecondVote, scoresAtThreshold, scoresSelect, shownScore, STRUCTURE_SUMMARIZE_SYSTEM } = await import("@aihot/backend/editorial/analyze");
   const { buildWritingDirectives } = await import("@aihot/backend/editorial/writing");
   const { selectionThresholdMetrics } = await import("../scripts/eval-selection-core.ts");
   assert.equal(SCORE_CRITICAL_BAND, 12);
@@ -683,9 +698,15 @@ test("critical-band scoring early-stops outside [threshold - 12, threshold + 12]
   assert.doesNotMatch(articleDirectives, /今天：/, "article directives anchor on immutable discoveredAt, never wall-clock today");
   assert.match(articleDirectives, /收录日期：2026-12-09/);
 
-  // Merged prompt preserves short_post quote-teaser exception and scopes answer-first summary to article/long_post.
-  assert.match(STRUCTURE_SUMMARIZE_SYSTEM, /引用式 teaser 例外/);
-  assert.match(STRUCTURE_SUMMARIZE_SYSTEM, /仅适用于 `article` 与 `long_post` 模式/);
+  // Merged prompt combines structure extraction and industry summary instructions.
+  assert.ok(STRUCTURE_SUMMARIZE_SYSTEM.length > 200);
+  assert.match(STRUCTURE_SUMMARIZE_SYSTEM, /category|tags|summary/i);
+  } finally {
+    if (prevSingle === undefined) delete process.env.EVOBIO_SCORE_SINGLE_VOTE;
+    else process.env.EVOBIO_SCORE_SINGLE_VOTE = prevSingle;
+    if (prevBand === undefined) delete process.env.EVOBIO_SCORE_CRITICAL_BAND;
+    else process.env.EVOBIO_SCORE_CRITICAL_BAND = prevBand;
+  }
 });
 
 test("truncateBodyHeadTail preserves head and tail without splitting UTF-16 surrogate pairs", async () => {

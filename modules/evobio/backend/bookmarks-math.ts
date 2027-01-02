@@ -113,6 +113,7 @@ function preferBookmark(existing: LocalBookmark, incoming: LocalBookmark): Local
   const incomingMs = Date.parse(incoming.savedAt);
   const newer = incomingMs >= existingMs ? incoming : existing;
   const older = newer === incoming ? existing : incoming;
+  const mergedArchivedAt = newer.archivedAt !== undefined ? newer.archivedAt : older.archivedAt;
   return {
     id: newer.id,
     title: newer.title || older.title,
@@ -125,30 +126,31 @@ function preferBookmark(existing: LocalBookmark, incoming: LocalBookmark): Local
     tags: normalizeBookmarkTags([...older.tags, ...newer.tags]),
     note: newer.note ?? older.note,
     readingStatus: newer.readingStatus !== "to_read" ? newer.readingStatus : older.readingStatus,
-    archivedAt: newer.archivedAt !== undefined ? newer.archivedAt : older.archivedAt,
+    ...(mergedArchivedAt !== undefined ? { archivedAt: mergedArchivedAt } : {}),
   };
 }
 
 export function mergeBookmarkLists(
   a: readonly LocalBookmark[],
   b: readonly LocalBookmark[],
-  limit = 1000,
+  limit?: number,
 ): LocalBookmark[] {
   const map = new Map<string, LocalBookmark>();
   for (const item of [...a, ...b]) {
     const prev = map.get(item.id);
     map.set(item.id, prev ? preferBookmark(prev, item) : item);
   }
-  return [...map.values()]
-    .sort((x, y) => Date.parse(y.savedAt) - Date.parse(x.savedAt))
-    .slice(0, Math.max(1, limit));
+  const sorted = [...map.values()].sort((x, y) => Date.parse(y.savedAt) - Date.parse(x.savedAt));
+  return typeof limit === "number" && Number.isFinite(limit)
+    ? sorted.slice(0, Math.max(1, limit))
+    : sorted;
 }
 
 export function buildBookmarksDiskSnapshot(
   items: readonly LocalBookmark[],
   now = new Date(),
 ): BookmarksDiskSnapshot {
-  const sorted = mergeBookmarkLists(items, [], 1000);
+  const sorted = mergeBookmarkLists(items, []);
   return {
     version: 1,
     updatedAt: now.toISOString(),
@@ -177,5 +179,5 @@ export function parseBookmarksDiskSnapshot(rawText: string): LocalBookmark[] {
     const item = normalizeBookmarkInput(raw);
     if (item) normalized.push(item);
   }
-  return mergeBookmarkLists(normalized, [], 1000);
+  return mergeBookmarkLists(normalized, []);
 }

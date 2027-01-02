@@ -2,7 +2,7 @@
 import { useMemo, useState } from "react";
 import { useLoaderData, useSearchParams } from "react-router";
 import { apiGet, clientReusePage } from "@aihot/web/lib/api.server";
-import { copyText } from "@aihot/web/lib/clipboard";
+import { copyText, tryCopyText } from "@aihot/web/lib/clipboard";
 import { Link } from "@aihot/web/lib/link";
 import { L } from "@aihot/web/lib/i18n";
 import { PhoneBar } from "@aihot/web/components/shell/PhoneBar";
@@ -183,18 +183,33 @@ export default function ConsolePage() {
     }
   };
 
-  const releaseUnknownReceipts = async () => {
+  const releaseAndTranslateBookmarks = async () => {
     setActionBusy(true);
-    setActionMsg("正在释放卡住的收据...");
+    setActionMsg("正在释放卡住的收据并重试翻译待译收藏...");
     try {
-      const res = await fetch("/api/site/evobio/console/actions/release-unknown-receipts", { method: "POST" });
-      if (!res.ok) {
-        setActionMsg(`释放失败（HTTP ${res.status}）`);
+      const relRes = await fetch("/api/site/evobio/console/actions/release-unknown-receipts", { method: "POST" });
+      const relOut = relRes.ok ? ((await relRes.json()) as { released?: number }) : { released: 0 };
+      setUnknownReceipts(0);
+      const enrRes = await fetch("/api/site/evobio/bookmarks/enrich", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ forceRetry: true }),
+      });
+      if (!enrRes.ok) {
+        setActionMsg(`已释放 ${relOut.released ?? 0} 条收据；触发翻译失败（HTTP ${enrRes.status}）。`);
         return;
       }
-      const out = (await res.json()) as { released: number };
-      setUnknownReceipts(0);
-      setActionMsg(`已释放 ${out.released} 条卡住的收据，可重新触发拆解或等待队列继续。`);
+      const out = (await enrRes.json()) as {
+        releasedReceipts?: number;
+        translated?: number;
+        parsed?: number;
+        remainingTranslate?: number;
+        remainingInsights?: number;
+        translateError?: string | null;
+      };
+      const totalReleased = (relOut.released ?? 0) + (out.releasedReceipts ?? 0);
+      const errPart = out.translateError ? ` · 异常：${out.translateError}` : "";
+      setActionMsg(`已释放 ${totalReleased} 条收据 · 标题翻译 ${out.translated ?? 0} 篇 · 10字段解析 ${out.parsed ?? 0} 篇（剩待译 ${out.remainingTranslate ?? 0} / 待解析 ${out.remainingInsights ?? 0}）${errPart}`);
     } catch {
       setActionMsg("网络异常，请稍后重试。");
     } finally {
@@ -405,16 +420,14 @@ export default function ConsolePage() {
               <span className="num text-amber-700 dark:text-amber-300">卡住收据 <strong>{unknownReceipts}</strong></span>
             )}
             <div className="ml-auto flex flex-wrap items-center gap-2">
-              {unknownReceipts > 0 && (
-                <button
-                  type="button"
-                  disabled={actionBusy}
-                  onClick={() => void releaseUnknownReceipts()}
-                  className="rounded border border-amber-400/60 bg-amber-50 px-2.5 py-1 text-amber-800 hover:border-amber-500 disabled:opacity-50 dark:bg-amber-950/30 dark:text-amber-200"
-                >
-                  释放卡住收据
-                </button>
-              )}
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={() => void releaseAndTranslateBookmarks()}
+                className="rounded border border-amber-400/60 bg-amber-50 px-2.5 py-1 text-amber-800 hover:border-amber-500 disabled:opacity-50 dark:bg-amber-950/30 dark:text-amber-200"
+              >
+                释放卡住并立即翻译收藏
+              </button>
               <button
                 type="button"
                 disabled={actionBusy}
@@ -945,7 +958,7 @@ export default function ConsolePage() {
                   <button
                     type="button"
                     onClick={async () => {
-                      const ok = await copyText(synResult.markdown);
+                      const ok = await tryCopyText(synResult.markdown);
                       setSynMsg(ok ? "已复制 Markdown 报告。" : "复制失败。");
                     }}
                     className="rounded-lg border border-line px-3 py-1.5 text-ui-caption text-ink-2 hover:border-accent hover:text-accent"

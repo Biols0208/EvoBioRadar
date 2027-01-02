@@ -1,7 +1,7 @@
 // Pure React Markdown renderer for EvoBioRadar /clips (AI chats, Markdown notes, WeChat snapshots).
 // Zero dangerouslySetInnerHTML, zero extra dependencies; safe against untrusted HTML.
 import { Fragment, useState, type ReactNode } from "react";
-import { copyText } from "@aihot/web/lib/clipboard";
+import { tryCopyText } from "@aihot/web/lib/clipboard";
 import { LatexMath } from "./LatexMath";
 
 function stripFrontmatter(raw: string): string {
@@ -101,7 +101,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
         <button
           type="button"
           onClick={() => {
-            void copyText(code).then((ok) => {
+            void tryCopyText(code).then((ok) => {
               if (!ok) return;
               setCopied(true);
               setTimeout(() => setCopied(false), 1500);

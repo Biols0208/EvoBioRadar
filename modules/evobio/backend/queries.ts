@@ -184,7 +184,8 @@ function isMissingSoftwareV925ColError(err: unknown): boolean {
 const CORE_DOMAIN_SOFTWARE_RE = /assembly|hifi|t2t|hi-?c|scaffolding|synteny|comparative|phylogen|evolution|transpos|repeat|te\b|sex|single[- ]cell|scrna|spatial|pangenome|salmon|teleost|fish|aquaculture|polyploid|wgd|dsuite|orthofinder|hyphy|iq-?tree|hifiasm|verkko|minimap|yahs|haphic|hite|syri|slim|scanpy|bcftools/i;
 
 function isSoftwareCoreDomain(row: { category: string; name: string; description: string | null; description_zh: string | null }): boolean {
-  if (["assembly_structure", "comparative_genomics", "phylogenetics", "population_evolution", "repeats_te", "single_cell"].includes(row.category)) {
+  if (row.category === "general_tools") return false;
+  if (["comparative_genomics", "phylogenetics", "population_evolution", "repeats_te", "single_cell"].includes(row.category)) {
     return true;
   }
   return CORE_DOMAIN_SOFTWARE_RE.test(`${row.name} ${row.description ?? ""} ${row.description_zh ?? ""}`);
@@ -346,8 +347,8 @@ export async function querySoftware(opts: {
     ]);
     return {
       counts: modeCountsRows[0] ?? { watched: 0, recent_releases: 0, github_top: 0, github_stars: 0, discovered: 0, all: 0 },
-      recentRows,
-      rows: filteredRows,
+      recentRows: [...recentRows],
+      rows: [...filteredRows],
       total: totalRows[0]?.n ?? 0,
     };
   };
@@ -416,7 +417,7 @@ export async function querySoftware(opts: {
   return {
     mode,
     category,
-    categories: [...cfg.categories, { key: "discovered", label: "论文新发现" }],
+    categories: [...cfg.categories, { key: "general_tools", label: "通用与效率工具" }, { key: "discovered", label: "论文新发现" }],
     githubAccounts,
     counts: bundle.counts,
     recentReleases: bundle.recentRows.map(mapSwRow),
@@ -588,7 +589,9 @@ export async function queryPaperVersions(opts: {
   sort?: string;
   limit?: number;
   offset?: number;
+  includePrivate?: boolean;
 } = {}): Promise<PaperVersionsResponse> {
+  const includePrivate = opts.includePrivate ?? (process.env.EVOBIO_WRITE_PROTECT !== "true");
   const status = opts.status || "all";
   const keyword = opts.q?.trim() ? `%${opts.q.trim()}%` : null;
   const focusOnly = Boolean(opts.focusOnly);
@@ -616,13 +619,14 @@ export async function queryPaperVersions(opts: {
     }[]>`
       SELECT
         count(*) FILTER (WHERE m.version_status = 'preprint_and_published' AND coalesce(m.online_date, m.first_seen_at::date) >= current_date - 30)::int AS upgraded_recent_30d,
-        count(*) FILTER (WHERE m.version_status = 'preprint_and_published' AND (bm.article_id IS NOT NULL OR fb.label IN ('must_read', 'useful')))::int AS starred_upgraded,
+        ${includePrivate
+          ? sql`count(*) FILTER (WHERE m.version_status = 'preprint_and_published' AND (bm.article_id IS NOT NULL OR fb.label IN ('must_read', 'useful')))::int`
+          : sql`0::int`} AS starred_upgraded,
         round(avg(m.online_date - m.preprint_date) FILTER (WHERE m.version_status = 'preprint_and_published' AND m.online_date IS NOT NULL AND m.preprint_date IS NOT NULL AND m.online_date >= m.preprint_date))::int AS avg_lag_days,
         count(*) FILTER (WHERE m.version_status = 'preprint_only')::int AS tracked_preprints
       FROM evobio_paper_metadata m
       JOIN publications p ON p.article_id = m.article_id
-      LEFT JOIN evobio_bookmarks bm ON bm.article_id = m.article_id
-      LEFT JOIN evobio_reading_feedback fb ON fb.article_id = m.article_id
+      ${includePrivate ? sql`LEFT JOIN evobio_bookmarks bm ON bm.article_id = m.article_id LEFT JOIN evobio_reading_feedback fb ON fb.article_id = m.article_id` : sql``}
       WHERE p.visibility = 'public'`,
   ]);
 
@@ -635,7 +639,9 @@ export async function queryPaperVersions(opts: {
       ? sql`AND m.version_status = ${status}`
       : sql``;
   const focusCond = focusOnly
-    ? sql`AND (bm.article_id IS NOT NULL OR fb.label IN ('must_read', 'useful') OR coalesce(rr.relevance_score, 0) >= 65)`
+    ? includePrivate
+      ? sql`AND (bm.article_id IS NOT NULL OR fb.label IN ('must_read', 'useful') OR coalesce(rr.relevance_score, 0) >= 65)`
+      : sql`AND coalesce(rr.scientific_score, p.score, 0) >= 84`
     : sql``;
   const searchCond = keyword
     ? sql`AND (p.title ILIKE ${keyword} OR coalesce(p.original_title, '') ILIKE ${keyword} OR coalesce(m.doi, '') ILIKE ${keyword} OR coalesce(m.journal, '') ILIKE ${keyword})`
@@ -643,7 +649,9 @@ export async function queryPaperVersions(opts: {
   const orderClause = sort === "upgrade"
     ? sql`(CASE WHEN m.version_status = 'preprint_and_published' THEN 0 ELSE 1 END) ASC, coalesce(m.online_date, m.first_seen_at::date) DESC, m.first_seen_at DESC`
     : sort === "score"
-      ? sql`coalesce(rr.relevance_score, 0) + coalesce(rr.scientific_score, 0) DESC, m.first_seen_at DESC`
+      ? includePrivate
+        ? sql`coalesce(rr.relevance_score, 0) + coalesce(rr.scientific_score, 0) DESC, m.first_seen_at DESC`
+        : sql`coalesce(rr.scientific_score, p.score, 0) DESC, m.first_seen_at DESC`
       : sql`m.first_seen_at DESC`;
 
   const [filteredTotalRow, rows] = await Promise.all([
@@ -652,8 +660,7 @@ export async function queryPaperVersions(opts: {
       FROM evobio_paper_metadata m
       JOIN publications p ON p.article_id = m.article_id
       LEFT JOIN evobio_research_relevance rr ON rr.article_id = m.article_id
-      LEFT JOIN evobio_bookmarks bm ON bm.article_id = m.article_id
-      LEFT JOIN evobio_reading_feedback fb ON fb.article_id = m.article_id
+      ${includePrivate ? sql`LEFT JOIN evobio_bookmarks bm ON bm.article_id = m.article_id LEFT JOIN evobio_reading_feedback fb ON fb.article_id = m.article_id` : sql``}
       WHERE p.visibility = 'public'
         AND m.version_status IN ('preprint_only', 'published', 'preprint_and_published')
         ${statusCond}
@@ -708,11 +715,11 @@ export async function queryPaperVersions(opts: {
         m.first_seen_at,
         m.evidence_scope,
         (m.insights IS NOT NULL) AS has_insights,
-        rr.scientific_score,
-        rr.relevance_score,
-        (bm.article_id IS NOT NULL) AS is_starred,
-        fb.label AS feedback_label,
-        fb.note AS feedback_note,
+        coalesce(rr.scientific_score, p.score) AS scientific_score,
+        ${includePrivate ? sql`rr.relevance_score` : sql`NULL::int`} AS relevance_score,
+        ${includePrivate ? sql`(bm.article_id IS NOT NULL)` : sql`false`} AS is_starred,
+        ${includePrivate ? sql`fb.label` : sql`NULL::text`} AS feedback_label,
+        ${includePrivate ? sql`fb.note` : sql`NULL::text`} AS feedback_note,
         CASE WHEN m.online_date IS NOT NULL AND m.preprint_date IS NOT NULL AND m.online_date >= m.preprint_date
           THEN (m.online_date - m.preprint_date)::int ELSE NULL END AS lag_days
       FROM evobio_paper_metadata m
@@ -720,8 +727,7 @@ export async function queryPaperVersions(opts: {
       JOIN sources s ON s.id = p.source_id
       LEFT JOIN publications lp ON lp.article_id = m.linked_article_id AND lp.visibility = 'public'
       LEFT JOIN evobio_research_relevance rr ON rr.article_id = m.article_id
-      LEFT JOIN evobio_bookmarks bm ON bm.article_id = m.article_id
-      LEFT JOIN evobio_reading_feedback fb ON fb.article_id = m.article_id
+      ${includePrivate ? sql`LEFT JOIN evobio_bookmarks bm ON bm.article_id = m.article_id LEFT JOIN evobio_reading_feedback fb ON fb.article_id = m.article_id` : sql``}
       WHERE p.visibility = 'public'
         AND m.version_status IN ('preprint_only', 'published', 'preprint_and_published')
         ${statusCond}
@@ -779,7 +785,11 @@ export async function queryPaperVersions(opts: {
   };
 }
 
-export async function queryItemIntelligence(articleId: string): Promise<ItemIntelligenceResponse | null> {
+export async function queryItemIntelligence(
+  articleId: string,
+  opts?: { includePrivate?: boolean },
+): Promise<ItemIntelligenceResponse | null> {
+  const includePrivate = opts?.includePrivate ?? (process.env.EVOBIO_WRITE_PROTECT !== "true");
   const [pub] = await sql<{ article_id: string }[]>`
     SELECT article_id FROM publications WHERE article_id = ${articleId} AND visibility = 'public'`;
   if (!pub) return null;
@@ -800,12 +810,14 @@ export async function queryItemIntelligence(articleId: string): Promise<ItemInte
       FROM evobio_paper_metadata m
       LEFT JOIN publications lp ON lp.article_id = m.linked_article_id AND lp.visibility = 'public'
       WHERE m.article_id = ${articleId}`,
-    sql<{
-      relevance_score: number; scientific_score: number | null; strategy: RelevanceStrategy;
-      matched_topics: string[]; cross_domain_bridge: string | null; connection_note: string | null; profile_version: string;
-    }[]>`
-      SELECT relevance_score, scientific_score, strategy, matched_topics, cross_domain_bridge, connection_note, profile_version
-      FROM evobio_research_relevance WHERE article_id = ${articleId}`,
+    includePrivate
+      ? sql<{
+          relevance_score: number; scientific_score: number | null; strategy: RelevanceStrategy;
+          matched_topics: string[]; cross_domain_bridge: string | null; connection_note: string | null; profile_version: string;
+        }[]>`
+          SELECT relevance_score, scientific_score, strategy, matched_topics, cross_domain_bridge, connection_note, profile_version
+          FROM evobio_research_relevance WHERE article_id = ${articleId}`
+      : Promise.resolve([]),
     sql<{ slug: string; name: string; repo: string | null; homepage: string | null; latest_version: string | null; watched: boolean }[]>`
       SELECT slug, name, repo, homepage, latest_version, watched
       FROM evobio_software_packages
@@ -848,31 +860,37 @@ export async function queryItemIntelligence(articleId: string): Promise<ItemInte
         oa_sections_found, enriched_at
       FROM evobio_paper_enrichment
       WHERE article_id = ${articleId}`,
-    sql<{ label: FeedbackLabel; gold_decision: GoldDecision; note: string | null; updated_at: Date }[]>`
-      SELECT label, gold_decision, note, updated_at
-      FROM evobio_reading_feedback WHERE article_id = ${articleId}`,
-    sql<{ note: string | null }[]>`
-      SELECT note FROM evobio_bookmarks WHERE article_id = ${articleId} LIMIT 1`.catch(() => []),
+    includePrivate
+      ? sql<{ label: FeedbackLabel; gold_decision: GoldDecision; note: string | null; updated_at: Date }[]>`
+          SELECT label, gold_decision, note, updated_at
+          FROM evobio_reading_feedback WHERE article_id = ${articleId}`
+      : Promise.resolve([]),
+    includePrivate
+      ? sql<{ note: string | null }[]>`
+          SELECT note FROM evobio_bookmarks WHERE article_id = ${articleId} LIMIT 1`.catch(() => [])
+      : Promise.resolve([]),
     sql<{ author: string | null }[]>`
       SELECT author FROM articles WHERE id = ${articleId} LIMIT 1`.catch(() => []),
-    sql<{
-      id: string;
-      project_id: string | null;
-      article_id: string | null;
-      article_title: string | null;
-      note_type: string;
-      title: string;
-      content: string;
-      tags: string[] | null;
-      pinned: boolean;
-      created_at: Date;
-      updated_at: Date;
-    }[]>`
-      SELECT id, project_id, article_id, article_title, note_type, title, content, tags, pinned, created_at, updated_at
-      FROM evobio_research_notes
-      WHERE article_id = ${articleId}
-      ORDER BY pinned DESC, updated_at DESC
-      LIMIT 30`,
+    includePrivate
+      ? sql<{
+          id: string;
+          project_id: string | null;
+          article_id: string | null;
+          article_title: string | null;
+          note_type: string;
+          title: string;
+          content: string;
+          tags: string[] | null;
+          pinned: boolean;
+          created_at: Date;
+          updated_at: Date;
+        }[]>`
+          SELECT id, project_id, article_id, article_title, note_type, title, content, tags, pinned, created_at, updated_at
+          FROM evobio_research_notes
+          WHERE article_id = ${articleId}
+          ORDER BY pinned DESC, updated_at DESC
+          LIMIT 30`
+      : Promise.resolve([]),
     loadActivePiMatchers().catch(() => []),
   ]);
 
@@ -915,7 +933,14 @@ export async function queryItemIntelligence(articleId: string): Promise<ItemInte
         }
       : null,
     insights: meta?.insights ?? null,
-    software,
+    software: software.map((s) => ({
+      slug: s.slug,
+      name: s.name,
+      repo: s.repo,
+      homepage: s.homepage,
+      latestVersion: s.latest_version,
+      watched: s.watched,
+    })),
     dataResources: dataResources.map((d) => ({
       id: d.id,
       accession: d.accession,
@@ -924,7 +949,7 @@ export async function queryItemIntelligence(articleId: string): Promise<ItemInte
       url: d.url,
       organism: d.organism,
     })),
-    topics,
+    topics: [...topics],
     enrichment: enrichment
       ? {
           enrichmentStatus: enrichment.enrichment_status,
@@ -1033,19 +1058,23 @@ function mapTrendRow(r: TrendRow): ResearchTrendItem {
 
 const ALL_HORIZONS: readonly TrendHorizonKey[] = ["1m", "6m", "1y", "2y"];
 const HORIZON_BLOCK_META: Record<TrendHorizonKey, { label: string; windowLabel: string }> = {
-  "1m": { label: "每月对比（1M）", windowLabel: "近 30 天 vs 前 30 天" },
+  "1m": { label: "每月对比（1M）", windowLabel: "近 30 天 vs 前 90 天月均" },
   "6m": { label: "每半年对比（6M）", windowLabel: "近 6 个月 vs 前 6 个月" },
   "1y": { label: "每年对比（1Y）", windowLabel: "近 1 年 vs 前 1 年" },
   "2y": { label: "每两年对比（2Y）", windowLabel: "近 2 年 vs 前 2 年" },
 };
 
 const TREND_DAILY_CACHE_TTL_MS = 180_000;
-let trendDailyCache: { at: number; map: Map<string, Array<{ day: string; count: number }>> } | null = null;
-let trendDailyInflight: Promise<Map<string, Array<{ day: string; count: number }>>> | null = null;
+interface TrendDailyBundle {
+  map: Map<string, Array<{ day: string; count: number }>>;
+  earliestMs: number | null;
+}
+let trendDailyCache: { at: number; bundle: TrendDailyBundle } | null = null;
+let trendDailyInflight: Promise<TrendDailyBundle> | null = null;
 
-async function loadTrendDailyCountsMap(): Promise<Map<string, Array<{ day: string; count: number }>>> {
+async function loadTrendDailyCountsMap(): Promise<TrendDailyBundle> {
   const now = Date.now();
-  if (trendDailyCache && now - trendDailyCache.at < TREND_DAILY_CACHE_TTL_MS) return trendDailyCache.map;
+  if (trendDailyCache && now - trendDailyCache.at < TREND_DAILY_CACHE_TTL_MS) return trendDailyCache.bundle;
   if (!trendDailyInflight) {
     trendDailyInflight = sql<{ topic_slug: string; day: string; n: number }[]>`
       SELECT
@@ -1057,13 +1086,19 @@ async function loadTrendDailyCountsMap(): Promise<Map<string, Array<{ day: strin
       GROUP BY 1, 2`
       .then((rows) => {
         const map = new Map<string, Array<{ day: string; count: number }>>();
+        let earliestMs: number | null = null;
         for (const r of rows) {
           const arr = map.get(r.topic_slug) ?? [];
           arr.push({ day: r.day, count: r.n });
           map.set(r.topic_slug, arr);
+          const ms = Date.parse(`${r.day.slice(0, 10)}T00:00:00Z`);
+          if (Number.isFinite(ms) && (earliestMs === null || ms < earliestMs)) {
+            earliestMs = ms;
+          }
         }
-        trendDailyCache = { at: Date.now(), map };
-        return map;
+        const bundle: TrendDailyBundle = { map, earliestMs };
+        trendDailyCache = { at: Date.now(), bundle };
+        return bundle;
       })
       .finally(() => {
         trendDailyInflight = null;
@@ -1147,10 +1182,11 @@ export async function queryTrends(opts: {
     const base = baseMap.get(r.slug);
     const rolling = base?.period_metrics?.rolling ?? null;
     const mh = computeMultiHorizonMetrics({
-      localDailyCounts: localDateRows.get(r.slug) ?? [],
+      localDailyCounts: localDateRows.map.get(r.slug) ?? [],
       baselineMonthlyCounts: base?.monthly_counts ?? null,
       baselineYearlyCounts: base?.yearly_counts ?? null,
       baselineRollingCounts: rolling,
+      corpusEarliestMs: localDateRows.earliestMs,
       now,
     });
     const cocoon = classifyCocoonSignal({

@@ -33,9 +33,9 @@ const displayDate = (value: string) => `${beijingDate(value)} ${beijingTime(valu
 test("the last pool selection survives clearing, damaged storage and failed saves are harmless", async () => {
   const { state, values, setDenied } = await reader();
   assert.equal(state.readLastPoolFilters(), null);
-  state.saveLastPoolFilters({ fields: ["video", "coding", "video"], minScore: 55 });
+  state.saveLastPoolFilters({ fields: ["pangenome", "wgd", "pangenome"], minScore: 60 });
   state.saveLastPoolFilters({});
-  assert.deepEqual(state.readLastPoolFilters(), { fields: ["coding", "video"], minScore: 55 });
+  assert.deepEqual(state.readLastPoolFilters(), { fields: ["wgd", "pangenome"], minScore: 60 });
   values.set(state.KEYS.poolFilters, "time.unknown.101");
   assert.equal(state.readLastPoolFilters(), null);
   setDenied(true);

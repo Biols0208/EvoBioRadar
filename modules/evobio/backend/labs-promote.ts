@@ -306,11 +306,11 @@ export async function promotePiWorkToLibrary(input: PromotePiWorkInput): Promise
         )
         VALUES (
           ${articleId}, ${rel.relevanceScore}, ${null}, ${rel.strategy}, ${rel.matchedTopics},
-          ${rel.crossDomainBridge}, ${`大佬 PI 代表作（${input.piName}）`}, ${activeProfile.version}, now()
+          ${rel.crossDomainBridge}, ${`大佬 PI 代表作（${input.piName}）`}, ${rel.profileVersion}, now()
         )
         ON CONFLICT (article_id) DO NOTHING`;
-    } catch {
-      // Non-fatal: relevance scoring shouldn't block library promotion.
+    } catch (err) {
+      console.warn("[evobio.labs-promote] relevance write failed:", articleId, err instanceof Error ? err.message : err);
     }
   } else {
     // Existing article: make sure evobio_paper_metadata row exists so generateInsightForArticle works

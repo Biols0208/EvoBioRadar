@@ -2,6 +2,7 @@
 // + optional cheapest-model batch title translation (translate_dataset_titles).
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { modelCallsEnabled } from "@aihot/backend/config";
 import { sql } from "@aihot/backend/db";
 import { modelRoute } from "@aihot/backend/editorial/models";
 import { guardedFetch } from "@aihot/backend/lib/http-fetch";
@@ -17,7 +18,7 @@ const DatasetTitleBatchSchema = z.object({
 });
 
 export async function translatePendingDatasetTitles(limit = 25): Promise<{ translated: number; skipped?: string }> {
-  if (process.env.MODEL_CALLS_ENABLED !== "true") {
+  if (!modelCallsEnabled()) {
     return { translated: 0, skipped: "model_calls_disabled" };
   }
   const rows = await sql<{ id: string; title: string }[]>`

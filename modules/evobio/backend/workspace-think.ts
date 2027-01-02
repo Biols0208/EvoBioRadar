@@ -3,6 +3,7 @@
 // enriches attached project items (papers / clips / hot items), and tracks every call in receipts.
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { modelCallsEnabled } from "@aihot/backend/config";
 import { sql } from "@aihot/backend/db";
 import { modelRoute } from "@aihot/backend/editorial/models";
 import { chatJson, MODELS } from "@aihot/backend/providers/llm";
@@ -40,7 +41,7 @@ export async function getWorkspaceThinkStatus(): Promise<WorkspaceThinkStatusRes
   const route = await modelRoute("research_think");
   const spec = MODELS[route.model];
   return {
-    enabled: process.env.MODEL_CALLS_ENABLED === "true",
+    enabled: modelCallsEnabled(),
     configuredModel: route.model,
     actualModelName: spec?.model || process.env.LLM_MODEL || "",
     isThinkMode: isSpecThinkMode(spec),
@@ -91,7 +92,7 @@ export async function runProjectDeepThink(
   if (!project) {
     return { ok: false, ...emptyBase, error: "未找到该项目。" };
   }
-  if (process.env.MODEL_CALLS_ENABLED !== "true") {
+  if (!modelCallsEnabled()) {
     return { ok: false, ...emptyBase, error: "当前 MODEL_CALLS_ENABLED 未开启，请在 .env 中设为 true 后重试。" };
   }
   if ((input.mode === "qa" || input.mode === "rebuttal") && !input.question?.trim()) {
